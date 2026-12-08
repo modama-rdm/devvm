@@ -695,6 +695,15 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
 - Without root, the user must be in the `libvirt` group; otherwise devvm prints how to
   join it (or to log in again if the group was added after login). Usage text needs no
   group.
+- Before the group, devvm looks for the packages of the README's prerequisites in the
+  system's folders (`virsh`, `virt-install`, `qemu-img`, and the group `libvirt` that
+  `libvirt-daemon-system` makes). When one is missing, it names the install first, with
+  the README's `apt install` line, and the group only after it, as the next step;
+  without `site.env`, `devvm setup` comes last. This also holds under root, which needs
+  the packages but not the group. [uellue-bot/devvm#17, field test of 2026-12-07:
+  `usermod: group 'libvirt' does not exist` after devvm named the group first] The line
+  names `qemu-utils`, which holds `qemu-img` and is only a Recommends of
+  `qemu-system-x86`. [review of the field-test fixes, 2026-12-07]
 - Under `sudo`, only libvirt runs as root; files, downloads, git and SSH run as
   `SUDO_USER` (`as_user`).
 - `PATH` is reset to the system directories: `virt-install` needs the system Python
@@ -729,6 +738,13 @@ fresh clone in `~/.local/share/devvm`; it never replaces a non-symlink. `devvm u
 is `git pull --ff-only` in the clone, `devvm version` is `git describe`. On a clone
 checked out at a tag or commit (the README's way to a fixed version) both skip the pull,
 which has no branch to follow, and succeed. [uellue-bot/devvm#10, trial of 2026-12-01]
+`devvm --version` prints the commit of the clone, its committer date, and whether it is
+a release as `werkstatt-update --status` judges it (HEAD the tip of `stable` of `origin`
+or an ancestor of it) or a candidate, from local refs only: `refs/werkstatt-update/release`
+(the release `werkstatt-update` took last), else `refs/remotes/origin/stable`; without
+either, "not known". No network, and no libvirt or site settings needed. `devvm version`
+stays `git describe`. [uellue-bot/devvm#16, asked for by the principal during the field
+test of 2026-12-07]
 The command is named for what it does, not for its language (`devvm`, not
 `devvm.sh`). [c071b47]
 

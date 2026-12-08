@@ -41,6 +41,48 @@ libvirt_group_hint() {
     echo "then log in again (or start a shell with: newgrp libvirt)." >&2
 }
 
+# The system's folders of programs, which devvm runs with (virt-install needs the system
+# Python; see the export of PATH below); the packages are looked for there
+SYSTEM_PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly SYSTEM_PATH; fi
+# What of the README's prerequisites is not installed: the programs, and the group libvirt
+# that libvirt-daemon-system makes; comma-separated, empty when nothing is missing
+missing_packages() {
+    local t missing=()
+    for t in virsh virt-install qemu-img; do
+        PATH=$SYSTEM_PATH command -v "$t" > /dev/null || missing+=("$t")
+    done
+    getent group libvirt > /dev/null || missing+=("the group libvirt")
+    local IFS=,
+    printf '%s' "${missing[*]}" | sed 's/,/, /g'
+}
+# Whether a prerequisite of a command that uses libvirt is missing: the packages, or (not
+# as root) the membership in the group libvirt
+prerequisites_missing() {
+    [ -n "$(missing_packages)" ] || { [ "$(id -u)" != 0 ] && ! in_libvirt_group; }
+}
+# Every missing prerequisite in the order they can be fixed: the install first, since
+# the group libvirt does not exist before it (uellue-bot/devvm#17), then the group, then
+# devvm setup when the site's settings are missing
+prerequisites_hint() {
+    local missing
+    missing=$(missing_packages)
+    if [ -n "$missing" ]; then
+        echo "$PROG needs libvirt, virt-install and qemu-img, which are not all installed (missing: $missing)." >&2
+        echo "Install them first (Debian):" >&2
+        echo "    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd" >&2
+        if [ "$(id -u)" != 0 ]; then
+            echo "then add $USER_NAME to the libvirt group: sudo usermod -aG libvirt $USER_NAME," >&2
+            echo "and log in again (or start a shell with: newgrp libvirt)." >&2
+        fi
+    elif [ "$(id -u)" != 0 ] && ! in_libvirt_group; then
+        libvirt_group_hint
+    else
+        return 0
+    fi
+    [ -f "$SITE_ENV" ] || echo "Then, once: $PROG setup" >&2
+}
+
 # Site-specific settings of the invoking user, shared by all projects, created by `setup`
 # Read-only: a project's config.env must not point devvm to a site file of its own,
 # which could allow `ssh -A` or name the agent account (the lines read by site_value);
@@ -237,7 +279,9 @@ cmd_setup() {
         setup_write "$pool" "$pubkey" "$agent" "$account"
         echo "Wrote $SITE_ENV"
     fi
-    if in_libvirt_group; then
+    if [ -n "$(missing_packages)" ]; then
+        prerequisites_hint
+    elif in_libvirt_group; then
         echo "$USER_NAME is in the libvirt group, no sudo needed"
     else
         libvirt_group_hint
@@ -447,8 +491,32 @@ cmd_version() {
     require_clone
     as_user git -C "$HERE" describe --tags --always --dirty
 }
+# devvm --version (uellue-bot/devvm#16): the commit of the clone devvm runs from, its
+# date, and whether it is a release as werkstatt-update --status judges it (HEAD is the
+# tip of stable of origin or an ancestor of it), from the clone's own refs only: the
+# release werkstatt-update took last, else origin/stable as a first install fetched it.
+# No network.
+version_line() {
+    local head date stable='' ref where
+    require_clone
+    head=$(as_user git -C "$HERE" rev-parse --verify HEAD)
+    date=$(as_user git -C "$HERE" log -1 --format=%cs HEAD)
+    for ref in refs/werkstatt-update/release refs/remotes/origin/stable; do
+        stable=$(as_user git -C "$HERE" rev-parse --verify --quiet "$ref^{commit}" || true)
+        [ -z "$stable" ] || break
+    done
+    where="as this clone last fetched it; werkstatt-update --status asks GitHub"
+    if [ -z "$stable" ]; then
+        echo "devvm $head of $date; whether it is a release is not known: the clone holds no stable of origin"
+    elif as_user git -C "$HERE" merge-base --is-ancestor HEAD "$stable"; then
+        echo "devvm $head of $date, a release: on stable of origin ($where)"
+    else
+        echo "devvm $head of $date, a candidate: not on stable of origin ($where)"
+    fi
+}
 
 case "${1:-}" in
+    --version) no_args --version "${@:2}"; version_line; exit 0 ;;
     setup) no_args setup "${@:2}"; cmd_setup; exit 0 ;;
     init) no_args init "${@:2}"; cmd_init; exit 0 ;;
     update) no_args update "${@:2}"; cmd_update; exit 0 ;;
@@ -458,8 +526,8 @@ esac
 NO_COMMAND=
 if [ $# -eq 0 ] || [[ ${1:-} =~ ^(-h|--help|help)$ ]]; then
     NO_COMMAND=1   # only the usage text follows, which needs no libvirt or site config
-elif [ "$(id -u)" != 0 ] && ! in_libvirt_group; then
-    libvirt_group_hint
+elif prerequisites_missing; then
+    prerequisites_hint
     exit 1
 fi
 
@@ -794,7 +862,9 @@ named after the branch, unless set with: $PROG use VM
   setup             write the site settings to ~/.config/devvm/site.env
   init              create .devvm/config.env for the project
   update            update devvm itself (git pull in $HERE)
-  version           print devvm's version
+  version           print devvm's version (git describe)
+  --version         print the commit devvm runs from, its date, and whether it is a
+                    release (on stable of origin as the clone last fetched it)
   help | -h | --help  this text
   ls [-a]           list the VMs of this project, with -a all VMs on this host;
                     * marks the one of this checkout

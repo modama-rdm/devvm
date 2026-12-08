@@ -33,4 +33,60 @@ test_update_on_a_detached_clone() {
     assert_contains "$(cat "$TMP/out")" "devvm "
 }
 
+# devvm --version (uellue-bot/devvm#16): the commit devvm runs from, its date, and
+# whether it is a release, from the clone's own refs only, as werkstatt-update keeps them.
+# A clone of two commits holds the devvm under test; nothing reaches a network.
+version_clone() {
+    mkdir "$TMP/v"
+    cp "$DEVVM" "$TMP/v/devvm"
+    git_q -C "$TMP/v" init -q -b main
+    git_q -C "$TMP/v" add devvm
+    GIT_COMMITTER_DATE=2026-12-01T10:00:00Z git_q -C "$TMP/v" commit -q -m one
+    GIT_COMMITTER_DATE=2026-12-02T10:00:00Z git_q -C "$TMP/v" commit -q --allow-empty -m two
+    git -C "$TMP/v" checkout -q --detach
+}
+
+test_version_of_a_release() {
+    version_clone
+    git -C "$TMP/v" update-ref refs/remotes/origin/stable HEAD
+    local out head
+    out=$("$TMP/v/devvm" --version)
+    head=$(git -C "$TMP/v" rev-parse HEAD)
+    assert_contains "$out" "devvm $head"
+    assert_contains "$out" "2026-12-02"
+    assert_contains "$out" "a release"
+    assert_contains "$out" "werkstatt-update --status"
+    # An older release, an ancestor of stable, is a release too
+    git -C "$TMP/v" checkout -q --detach HEAD~1
+    assert_contains "$("$TMP/v/devvm" --version)" "a release"
+}
+
+test_version_of_a_candidate() {
+    version_clone
+    git -C "$TMP/v" update-ref refs/remotes/origin/stable HEAD~1
+    assert_contains "$("$TMP/v/devvm" --version)" "a candidate"
+    # The release werkstatt-update took last counts before origin/stable
+    git -C "$TMP/v" update-ref refs/werkstatt-update/release HEAD
+    assert_contains "$("$TMP/v/devvm" --version)" "a release"
+}
+
+test_version_without_a_stable_branch() {
+    version_clone
+    assert_contains "$("$TMP/v/devvm" --version)" "not known"
+}
+
+test_version_needs_no_libvirt() {
+    # Answered before the check of the prerequisites, which a fresh workstation fails
+    version_clone
+    mkdir "$TMP/bin"
+    cat > "$TMP/bin/id" <<'EOF'
+#!/bin/sh
+case "$1" in -u) echo 1000 ;; -un) echo dev ;; *) echo dev users ;; esac
+EOF
+    chmod +x "$TMP/bin/id"
+    PATH=$TMP/bin:$PATH "$TMP/v/devvm" --version > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+    assert_not_contains "$(cat "$TMP/out")" "usermod"
+    assert_fails "$TMP/v/devvm" --version extra
+}
+
 run_tests
