@@ -21,10 +21,13 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
 ## Prerequisites
 
 - KVM, libvirt, `virt-install` and `qemu-img` on the host, and `virtiofsd` for shared
-  folders (Debian: `apt install qemu-system-x86 libvirt-daemon-system virtinst virtiofsd`)
+  folders (Debian: `apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd`;
+  `qemu-img` is in `qemu-utils`, which `qemu-system-x86` only recommends)
 - Membership in the `libvirt` group, so that `devvm` needs no `sudo`:
-  `sudo usermod -aG libvirt $USER`, then log in again. `devvm setup` checks
-  this and prints the command if it is missing. Running `devvm` with `sudo`
+  `sudo usermod -aG libvirt $USER`, then log in again. `devvm setup` and every
+  command that uses libvirt check both and print what is missing in the order to fix
+  it: the install first (the group `libvirt` exists only after it), then the group,
+  then `devvm setup` when it has not run yet. Running `devvm` with `sudo`
   works as well; files and SSH then still belong to the invoking user.
 
 ## Installation
@@ -39,7 +42,11 @@ devvm setup
 ```
 
 `devvm update` pulls the latest version into the clone (`git pull --ff-only`), and
-`devvm version` shows the installed one. For a fixed version, check out a tag in the
+`devvm version` shows the installed one. `devvm --version` prints the commit devvm runs
+from, that commit's date, and whether it is a release (the tip of `stable` of `origin`
+or an ancestor of it) or a candidate, from the clone's own refs and without the network:
+the release `werkstatt-update` took last, else `origin/stable` as the clone last fetched
+it (`werkstatt-update --status` asks GitHub). For a fixed version, check out a tag in the
 clone. `devvm` finds its own files (`defaults.env`, `cloud-init/`, `guest/`) next to
 itself, also through the symlink; it acts on the repository of the current directory,
 not on its own clone.

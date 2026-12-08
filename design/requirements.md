@@ -105,7 +105,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   without editing `site.env`. [Werkstatt's change w1-werkstatt-commands, requirements D1
   and D2; the principal, 2026-12-04: "sounds reasonable, let's try it that way!"]
 - **F12 Installation and update** from a git clone, without root, also from one checked out at a tag or commit.
-  [c071b47; uellue-bot/devvm#10, trial of 2026-12-01]
+  [c071b47; uellue-bot/devvm#10, trial of 2026-12-01] `devvm --version` says which
+  commit runs, its date, and whether it is a release or a candidate, without the
+  network. [uellue-bot/devvm#16, field test of 2026-12-07]
 - **F13 Lifecycle**: list, status, start, stop (both wait until done), destroy, and
   pruning of unused base images. [4ba05da, 00393ca] Save to disk, so that a VM frees
   its RAM and CPUs and survives a host reboot, and restore; status and ls show the
@@ -160,7 +162,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   0; the error after a long usage text; a confirmation without a terminal fails and says
   how to skip it (`destroy`, `reset`, `test`); devvm's own words instead of virsh's
   output; a hint repeats `-n NAME` where the user gave it. [HT, 00393ca, a15003f;
-  uellue-bot/devvm#10, trial of 2026-12-01]
+  uellue-bot/devvm#10, trial of 2026-12-01] Hints for missing prerequisites come in the
+  order to follow them: the install of the packages before the group `libvirt`.
+  [uellue-bot/devvm#17, field test of 2026-12-07]
 - **N6 Fail early and loudly**: commands on a missing VM fail at once, not after
   timeouts; a network that cannot be started stops `create` with libvirt's message
   before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; failed provisioning

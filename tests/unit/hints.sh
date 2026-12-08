@@ -76,4 +76,82 @@ test_confirm_without_a_terminal() {
     assert_eq "$(cat "$TMP/out")" "Destroy x? (no terminal to confirm; use destroy -y)"
 }
 
+# uellue-bot/devvm#17 (field test of 2026-12-07): on a fresh Debian the hint to join the
+# group libvirt came before libvirt was installed, and usermod failed. A folder of
+# stand-in tools is the system's PATH; getent and id answer as on that Debian.
+stub_system() {   # TOOLS that are installed
+    local t
+    mkdir -p "$TMP/sys"
+    for t in "$@"; do printf '#!/bin/sh\n' > "$TMP/sys/$t"; chmod +x "$TMP/sys/$t"; done
+    SYSTEM_PATH=$TMP/sys
+    in_libvirt_group() { return 1; }
+    id() { echo "$USER_NAME users"; }
+}
+
+test_missing_packages_are_named_before_the_group() {
+    . "$DEVVM"
+    stub_system virt-install
+    getent() { return 2; }   # no group libvirt: libvirt-daemon-system is not installed
+    local out install group
+    out=$(prerequisites_hint 2>&1)
+    assert_contains "$out" "virsh"
+    assert_contains "$out" "qemu-img"
+    assert_contains "$out" "the group libvirt"
+    assert_not_contains "$out" "virt-install,"
+    # qemu-img is in qemu-utils, which qemu-system-x86 only recommends (review of the field-test fixes)
+    assert_contains "$out" "    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd"
+    assert_contains "$out" "sudo usermod -aG libvirt $USER_NAME"
+    # The install first, the group after it
+    install=$(grep -n "apt install" <<< "$out" | cut -d: -f1)
+    group=$(grep -n "usermod" <<< "$out" | cut -d: -f1)
+    [ "$install" -lt "$group" ] || fail "the group before the install: $out"
+}
+
+test_with_the_packages_only_the_group_is_named() {
+    . "$DEVVM"
+    stub_system virsh virt-install qemu-img
+    getent() { echo "libvirt:x:120:"; }
+    local out
+    out=$(prerequisites_hint 2>&1)
+    assert_not_contains "$out" "apt install"
+    assert_contains "$out" "sudo usermod -aG libvirt $USER_NAME"
+    assert_not_contains "$out" "$PROG setup"
+}
+
+test_the_command_names_what_is_missing() {
+    # devvm as a command, for a user outside the group libvirt (id answers so)
+    mkdir "$TMP/bin"
+    cat > "$TMP/bin/id" <<'EOF'
+#!/bin/sh
+case "$1" in -u) echo 1000 ;; -un) echo dev ;; *) echo dev users ;; esac
+EOF
+    chmod +x "$TMP/bin/id"
+    PATH=$TMP/bin:$PATH assert_fails "$DEVVM" ls
+    if [ -n "$(bash -c '. "$1"; missing_packages' _ "$DEVVM")" ]; then
+        assert_contains "$(head -n 3 "$TMP/out")" "sudo apt install"
+    else
+        assert_not_contains "$(cat "$TMP/out")" "apt install"
+    fi
+    assert_contains "$(cat "$TMP/out")" "sudo usermod -aG libvirt dev"
+}
+
+test_without_site_settings_setup_is_the_last_step() {
+    . "$DEVVM"
+    stub_system
+    getent() { return 2; }
+    rm "$SITE_ENV"
+    local out
+    out=$(prerequisites_hint 2>&1)
+    assert_contains "$(tail -n 1 <<< "$out")" "$PROG setup"
+}
+
+test_nothing_missing_is_said_by_nothing() {
+    . "$DEVVM"
+    stub_system virsh virt-install qemu-img
+    getent() { echo "libvirt:x:120:"; }
+    in_libvirt_group() { return 0; }
+    if prerequisites_missing; then fail "nothing is missing"; fi
+    assert_eq "$(prerequisites_hint 2>&1)" ""
+}
+
 run_tests
