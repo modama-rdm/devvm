@@ -55,7 +55,15 @@ environment. They are read in this order, later ones win:
    `DEVVM_POOL_DIR` for images and disks, `DEVVM_SSH_PUBKEY_FILE`, the key that may
    log in (devvm uses the private key beside it, the same path without `.pub`; if that
    is missing, the key must be in `~/.ssh` or in ssh-agent), and the site's limits
-   (below). Create it once: `devvm setup`
+   (below). Create it once: `devvm setup`, which also asks whether VMs are agent
+   machines by default (`DEVVM_AGENT_DEFAULT`) and, if so, the login of the account they
+   work as (`DEVVM_AGENT_ACCOUNT`; see "Agent machines"). Run it again to change these
+   answers: it offers the values in the file, keeps every other line as it is, writes
+   once at the end and says which lines changed, or that nothing did. With the answers
+   on standard input (no terminal), an empty line or none takes the offered value. A
+   path you type must be absolute, without `'`, whitespace or control characters; setup
+   writes the values in single quotes, and refuses a link at `site.env` (it writes only
+   a file of its own).
 3. `.devvm/config.env` of the project, if present
 4. the environment, per command: `DEVVM_RAM_MB=32768 devvm create`. Under `sudo`, pass
    them after `sudo`: `sudo DEVVM_RAM_MB=32768 devvm create`.
@@ -160,6 +168,10 @@ source=build,target=build,type=volume
 - A relative target is relative to the workspace in the VM. `${localWorkspaceFolder}`,
   `${localWorkspaceFolderBasename}`, `${containerWorkspaceFolder}` and
   `${localEnv:VAR}` are substituted; use single quotes in `config.env`.
+
+Before it makes anything, right after the VM's size, `create` prints each shared folder
+with its path in the VM and whether the VM may write to it ("writable" or "read-only"),
+or that the VM shares no folder with the host.
 
 Mounts are set up when the VM is created; to change them, re-create it. `create` refuses
 a mount whose source folder does not exist and says where `DEVVM_MOUNTS` is set. A shared
@@ -280,7 +292,7 @@ line; change it to `no` or limit it to other hosts. `devvm ssh -X`, `-Y` and
 `-A` are refused; to allow `-A` on this workstation, add the line
 `DEVVM_SSH_FORWARD_AGENT=1` to `~/.config/devvm/site.env` (a project's `config.env` or
 the environment do not count). `devvm ssh -A` then forwards, with a warning; a plain
-`devvm ssh` still does not. Port forwardings (`-L`, `-R`, and such lines in your
+`devvm ssh` still does not, and an agent machine (below) never gets one. Port forwardings (`-L`, `-R`, and such lines in your
 `~/.ssh/config`) are left as they are: a `RemoteForward` there still gives a VM a way
 to a port of your workstation, and forwarding a Unix socket
 (`devvm ssh -R /tmp/a.sock:$SSH_AUTH_SOCK`) does what `-A` does and is not refused, so
@@ -289,7 +301,9 @@ the refusal of `-A` is no more than that. devvm guards its own connections only:
 (the owner, 2026-12-03). `-K` (GSSAPI delegation) is not covered either. The line in `site.env` is read from the file of your
 account; a `HOME` set to a folder with another `site.env`, or an exported shell function
 in your own environment that changes what `ssh` does, is your own doing and is
-accepted. A project's `commands.sh` is code that devvm runs and could set the line too.
+accepted. A plain assignment of the line in a project's `commands.sh` stops devvm, but
+`commands.sh` is code that devvm runs and can do anything else, such as define its own
+`ssh`.
 
 Try it: `devvm ssh -A true` is refused, and with `ForwardAgent yes` for all hosts in
 your `~/.ssh/config` and an agent running, `devvm ssh 'echo ${SSH_AUTH_SOCK:-none}'`
@@ -454,6 +468,105 @@ error.
 What the question does not protect against: a definition trusted without reading it
 (`--trust-unread-definition`, or a quick `y`), and whoever can write the answers file or
 the pool. The `.devvm/` of a checkout runs unasked, as before.
+
+## Agent machines
+
+An agent machine is a VM in which a coding agent works with `sudo`, and which holds
+nothing of yours: no folder of this workstation, no forwarded SSH agent, no git identity
+and no shared Claude token. It is made from a remote, never from a checkout:
+
+```
+devvm -n agent-1 create --agent --from https://github.com/me/project
+```
+
+`create --agent` without `--from` stops before it makes anything; so does `create` with
+both `--agent` and `--no-agent`. `DEVVM_AGENT_DEFAULT=1` in `site.env` (`devvm setup`
+asks for it) makes `--agent` the default of `create --from`, and `create` without
+`--from` then stops and names `--no-agent`, which makes an ordinary VM. Only `site.env`
+counts for this line, not a project's `config.env` or the environment.
+
+What an agent machine is, is decided once: `create` writes a mark into the VM's libvirt
+metadata on this workstation, where nothing in the VM reaches it, before the snapshot
+`clean`, so `reset` keeps it. Every later command reads the mark first, before any
+project file, and goes by it whatever `site.env`, the current folder or the environment
+say then; no option changes it. If the mark cannot be written, `create` removes the VM,
+its disk and its host key, and says that no VM was left behind; this also happens when
+`create` is interrupted before the mark is written. A VM made as an agent machine that
+still runs without the mark (`create` was killed, or could not remove it) is not used as
+an ordinary VM: `status` says so, `destroy` removes it, and every other command stops. If
+libvirt cannot say whether a VM is marked, the command stops instead of treating it as an
+ordinary VM.
+
+For an agent machine:
+
+- `create` shares no folder, whatever `DEVVM_SHARE_WORKSPACE` says, and stops on a
+  `type=bind` entry of `DEVVM_MOUNTS`, naming it (volumes are fine); it prints that the
+  VM shares no folder with the host because it is an agent machine.
+- `create` copies no git identity into the VM.
+- `devvm ssh -A` is refused, also where `DEVVM_SSH_FORWARD_AGENT=1` allows it for other
+  VMs.
+- No command reads the current folder's `.devvm/`: only the definition stored for the
+  VM (see "A VM from a remote"). A checkout whose settings or branch name an agent machine
+  is told to address it with `-n`.
+- `destroy` also removes the VM's host key, so that a machine made again under the same
+  name gets a new one; `create` never takes a host key left by an earlier VM of that
+  name.
+
+What holds against a project's files: a plain assignment in the stored definition or a
+checkout's `.devvm/` (`config.env`, `commands.sh`) cannot change the mark, its
+namespace (`META_URI`), or a line that counts from `site.env` alone
+(`DEVVM_SSH_FORWARD_AGENT`, `DEVVM_AGENT_*`, `DEVVM_ENROL_*`, the shared token's line);
+devvm stops with bash's "readonly variable" error instead, or, for the mark in
+`config.env`, does not use the value. `DEVVM_LIBVIRT_URI` in `config.env` does choose
+the libvirt: devvm reads the mark in that libvirt, refuses a VM that is marked there
+but not in the libvirt of `site.env` (or the reverse), and acts on that libvirt alone;
+`commands.sh` cannot change it. What does not hold: such a file is shell code that runs in devvm on this
+workstation and can do anything there, for example define its own `virsh`; the guard for
+the stored definition is the question of `create --from` about its content.
+
+**setup-dev on an agent machine** runs your site's enrolment in it instead of devvm's own
+installs: devvm copies no git identity, installs nothing itself and prints no hint about
+Claude; the enrolment's own last lines say what comes next. A site names its enrolment
+in `~/.config/devvm/site.env`, and only there (the environment and a project's
+`config.env` do not count, and `setup-dev` says that it ignored such a line):
+
+```
+DEVVM_ENROL_REMOTE=https://github.com/me/site-enrolment   # a Git remote
+DEVVM_ENROL_COMMIT=<40 hexadecimal digits>                 # the full commit id, no branch or tag
+DEVVM_ENROL_SCRIPT=bin/enrol                               # an executable file in that commit
+DEVVM_ENROL_PARAMS=/home/me/.config/devvm/enrol-params     # optional: a file of name=value lines, no secret
+```
+
+`setup-dev` fetches exactly that commit on this workstation (into the pool's
+`definitions.git`), runs nothing of it here, and unpacks its tree in the VM at
+`/var/lib/devvm/enrolment/<commit>/`, owned by root and not writable by the VM's user;
+the parameter file goes unread to `/var/lib/devvm/enrolment/params`. Then it runs, as
+the VM's user, in that folder:
+
+```
+./bin/enrol --vm NAME --commit ID --checkout ~/REPOSITORY --upstream REMOTE [--params FILE] [--claude-token-stdin]
+```
+
+`--checkout` is where `create --from` clones the work repository in the VM (also when
+that clone failed), `--upstream` the remote given with `--from`. The enrolment's output
+is shown as printable ASCII, and its exit status is `setup-dev`'s. `setup-dev` may run
+again, at the same or another commit; the tree is then replaced. It stops before it
+fetches or sends anything when one of the first three lines is missing, when the commit
+is not a full id, or when the script is not an executable file of that commit.
+
+The Claude token is per machine and named on the command:
+
+```
+devvm -n agent-1 setup-dev --claude-token-file ~/tokens/agent-1     # mode 600
+```
+
+It goes to the enrolment on standard input, never as an argument (`--claude-token-stdin`
+tells it so); without the option the enrolment is run without it, and standard input is
+empty. A token file that others can read is refused (`chmod 600`). The file stays on this
+workstation, and `setup-dev` says so: removing it is yours. `DEVVM_CLAUDE_TOKEN_FILE`, the
+token shared by every VM, stops `setup-dev` on an agent machine wherever it is set: remove
+that line on a workstation for agent machines. `--claude-token-file` is for agent
+machines only.
 
 ## Development with Claude Code
 

@@ -33,14 +33,45 @@ written by `devvm setup`) < `<project>/.devvm/config.env` < environment. The sit
 `DEVVM_MAX_VCPUS/RAM_MB/DISK_GB` are restored after the project file is read, so a
 project cannot raise them; `create` refuses a larger VM. [00393ca]
 
+`devvm setup` asks, in this order: the pool directory, the public key, whether VMs are
+agent machines by default (`[y/N]`, written as `DEVVM_AGENT_DEFAULT='1'` or `'0'` under a
+comment that names `--no-agent`), and only after a yes the agent account's login
+(`DEVVM_AGENT_ACCOUNT`; letters, digits, inner hyphens; empty: no line). It asks
+nothing about `DEVVM_SSH_FORWARD_AGENT` (forwarding is discouraged, and a question
+would offer it). Prompts are printed also without a terminal, and an empty answer or
+the end of the input takes the offered value. With no `site.env` it writes the file
+whole. With one, it offers the file's values (read by sourcing it in a subshell), asks
+no "overwrite?", and writes once at the end, through a file beside it, only the asked
+lines whose value changed: replaced where they stand, or added at the end with their
+comment; every other line, comments and order stay; a value that equals the file's,
+also a missing `DEVVM_AGENT_DEFAULT` answered no, changes nothing. It says which lines
+changed, or that nothing did, in which case the file is not written. As `site.env` is
+sourced, an answer cannot become code: a path that was changed must be absolute and
+hold no `'`, whitespace or control character (a value as it stands in the file is not
+checked again: review of 2026-12-03, a pool under `user@example.org/` was refused with
+every offer accepted), the login as above, the default `y`, `n` or empty; anything
+else stops `setup` before anything is written, and the message says what to type. Every value is written in single quotes
+(`DEVVM_AGENT_DEFAULT='1'`). A link at `site.env` stops `setup` before it asks: it
+writes only a file of its own there, neither the link's target nor over the link. Against dropping
+the question: it was the one place that told a person they were about to change a
+working configuration. [the principal, 2026-12-02: "`devvm setup` would be a good place
+to settle the defaults with the user, no?"; Werkstatt's change d7-devvm-agent-machine,
+decisions 10 to 13, of which 11, 11a and 12 are the directing session's and 11a is not
+yet read by the principal]
+
 Implementation: the exported environment is saved (`export -p`), the files are sourced,
 then the saved environment is re-applied.
 
 Order at start-up: `defaults.env`, `site.env`; then the VM's name as far as it is known
-without a project file (`-n`, `DEVVM_VM_NAME` in the environment, `devvm use`); if the
+without a project file (`-n`, `DEVVM_VM_NAME` in the environment, `devvm use`), and for
+a command (not the usage) the mark of an agent machine of that VM (section "Agent
+machines"); if the
 pool holds `<name>.definition/` for it, that is the project, and for `create --from` there
-is none; otherwise the current checkout's `config.env`, the name from the settings or
-the branch, and `commands.sh`. A name from the settings or the branch that has a stored
+is none; a marked VM without one has no project; otherwise the current checkout's
+`config.env`, the name from the settings or the branch, and `commands.sh`. A name from
+the settings or the branch, or a libvirt other than the one the mark was read from, has
+its mark read before `commands.sh`; a marked VM named so stops every command but `ls`
+and `use`, naming `-n`. A name from the settings or the branch that has a stored
 definition stops every command but usage, `ls` and `use`, naming `-n`: the checkout's
 files were read already. [uellue-bot/devvm#3, Werkstatt's change d3-create-from-remote,
 decision 6]
@@ -89,7 +120,12 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    fails, print libvirt's message and the likeliest cause (a host on the network's own
    subnet) and stop, before any disk is made. [uellue-bot/devvm#10, trial of
    2026-12-01]
-2. Plan the mounts (below); shares need `virtiofsd` on the host.
+2. Plan the mounts (below) and print them right after the size, before anything is
+   made: one line per shared folder with host path, path in the VM and "writable" or
+   "read-only", or that the VM shares no folder with the host; volumes as "on the VM's
+   disk". They used to be printed after the VM existed, with only read-only ones marked.
+   [uellue-bot/devvm#2, third proposal; Werkstatt's change d7-devvm-agent-machine,
+   decision 14] Shares need `virtiofsd` on the host.
 3. Download the Debian cloud image of `DEVVM_IMAGE_RELEASE` into `<pool>/base/` once,
    verified against the release's `SHA512SUMS`. A bump is deliberate; `prune` deletes
    images that no disk and no setting uses.
@@ -135,8 +171,9 @@ d3-create-from-remote, whose design gives each decision its source]:
    the NUL, which a "yes" then ran (review of the code, F3, reproduced); the difference
    is shown with `--text` as well.
 4. Print remote, owner (from the address: a GitHub account, "as far as the address
-   shows" for another host, "a folder of this workstation" for a path; for the account
-   of `DEVVM_AGENT_ACCOUNT` what trusting it means) and commit, also when nothing is
+   shows" for another host, "a folder of this workstation" for a path, "cannot tell"
+   for a path with a part `.`, `..` or an empty one, which GitHub resolves; for the
+   account of `DEVVM_AGENT_ACCOUNT` what trusting it means) and commit, also when nothing is
    asked. Trusted means: a line of the answers file with this remote (a trailing `/` or
    `.git` ignored) and this tree id. Otherwise: `--trust-unread-definition` trusts it
    as "unread"; `-y` or no terminal stops, naming a terminal and
@@ -169,11 +206,85 @@ d3-create-from-remote, whose design gives each decision its source]:
    libvirt cannot say, it stays (without it, later commands would read the current
    folder's `.devvm/` for that VM).
 
+`--agent` and `--no-agent` choose the kind (section "Agent machines"); the file
+`source` records it as `agent=1` or `agent=0` for step 6, which writes the mark.
+
 For such a VM: `status` shows the definition's remote and commit; `destroy` removes
 `<pool>/<vm>.definition/`; `push` and `fetch` refuse; `test` refuses without
 `--no-reset` (after a reset no push brings the checkout up to date) and pushes nothing;
 a relative mount source is an error. The question is a trial (the owner: "Let's try
 that!").
+
+### Agent machines
+
+[uellue-bot/devvm#7; Werkstatt's change d7-devvm-agent-machine, whose design gives each
+decision its source; the principal's answers 74 and 76 there]
+
+- **The kind.** `devvm -n VM create --agent --from REMOTE` makes an agent machine,
+  `--no-agent` an ordinary VM; both together stop `create`. Without either, the site's
+  `DEVVM_AGENT_DEFAULT` decides (1: agent machine), read from `site.env` alone with
+  `site_value`, as `DEVVM_SSH_FORWARD_AGENT` and `DEVVM_AGENT_ACCOUNT` are. An agent
+  machine is made from a remote only: `create --agent` without `--from`, and `create`
+  without `--from` where the default is 1, stop before anything is made and name `--from
+  REMOTE` and `--no-agent` (decision 8a). It then always has a stored definition whose
+  content the person was asked about.
+- **The mark.** `create` of the stored definition writes `<agent-machine/>` into the
+  domain's metadata in devvm's namespace (`META_URI`, where an ordinary VM records its
+  shared workspace), `--live --config`, right after `virt-install` and before `wait` and
+  the snapshot `clean`, and reads it back. From the host key until then, the `EXIT` trap
+  (also run on INT, TERM, HUP) removes the VM, its disk, its host key and `known_hosts`,
+  and says whether no VM was left behind. It removes a VM only once this run's
+  `virt-install` has returned with success; stopped while `virt-install` runs, it leaves
+  a VM of that name alone and names `destroy`. A lock per VM name (`flock` on
+  `<pool>/<vm>.create.lock`), taken before `create` checks that the VM does not exist and
+  held until `create` ends, stops a second `create` of the same name. A `SIGKILL` in that
+  window cannot be caught, and the trap may fail to remove the VM. The intent is written first: the stored
+  definition's `agent=1` is in place before `virt-install` starts. At start-up, a VM
+  whose stored definition says `agent=1` but which has no mark allows only `status`
+  (which says so) and `destroy` (which removes it with its host key); every other
+  command stops and names `destroy`. Nothing writes the mark again; `undefine` at `destroy` removes it with the VM; the
+  snapshot holds the domain's definition, so `reset` keeps it (one e2e step checks it).
+- **Read first, fail closed.** For a command (not the usage), start-up reads the mark of
+  the VM named by `-n`, the environment or `devvm use` before any project file:
+  `virsh list --all --name`, then `virsh metadata --uri META_URI` (C locale). A VM that
+  is not listed has none. A read that succeeds with exactly `<agent-machine/>` (blank
+  lines aside) means an agent machine; one that succeeds with anything else that does not
+  name `agent-machine` (an ordinary VM's workspace, or the empty line of libvirt 11.3.0
+  without the element) an ordinary VM. A read that fails means an ordinary VM only when
+  all it printed, blank lines aside, is libvirt's `error: metadata not found: Requested
+  metadata element is not present`; any other result of either call stops the command
+  and says so. A marked VM never reads the current folder's `.devvm/`. The
+  result is kept in `VM_MARK`, unset at the top (an exported value is not taken), set
+  again after the project's `config.env` (an assignment there does not count), and
+  read-only before `commands.sh` when devvm runs as a command. A VM named by the
+  checkout's settings or branch has its mark read after the project's `config.env`, and
+  is then refused if marked. The libvirt for this read is the environment's
+  `DEVVM_LIBVIRT_URI` if exported, else `site.env`'s; if the project's file names
+  another, the mark is read there too, a VM marked in one and not in the other stops
+  the command, and otherwise the mark of the libvirt acted on counts (review of
+  2026-12-03: a VM in the second libvirt only, unmarked, with `agent=1` in its stored
+  definition, was used as an ordinary VM). The read names its libvirt with `virsh -c`.
+  `DEVVM_LIBVIRT_URI` and `LIBVIRT_DEFAULT_URI` are read-only from then on, and
+  `VIRSH_DEFAULT_CONNECT_URI`, which virsh prefers to `LIBVIRT_DEFAULT_URI`, is unset at
+  the top and after the project's file, and read-only (review of 2026-12-03). The lines that count from `site.env` alone are read-only right after
+  `site_value` reads them, and the mark's namespace `META_URI` is read-only from the top.
+  What holds: a plain assignment in a project's file (the stored definition or a
+  checkout's `config.env` or `commands.sh`) cannot change the mark, its namespace, the
+  libvirt it was read from, or those lines; bash stops devvm with its "readonly
+  variable" error, except for `VM_MARK` in `config.env`, which is set again after it.
+  What does not hold:
+  such a file is shell code in devvm's own process (it can define a function `virsh`, or
+  anything else); the guard for the stored definition is the question of `create --from`
+  (decision 8b).
+- **What an agent machine does not get.** No share whatever `DEVVM_SHARE_WORKSPACE`
+  says, and a `type=bind` entry of `DEVVM_MOUNTS` stops `create` naming it (volumes are
+  kept); `create` prints "shares no folder with the host, since it is an agent machine".
+  No git identity from `create`. `devvm ssh -A` is refused whatever
+  `DEVVM_SSH_FORWARD_AGENT` says. `destroy` removes the host key, and `create` removes a
+  host key left by an earlier VM of the name before it makes its own (issue 7: with the
+  key kept, a machine made again cannot be told from the old one). The hints after
+  `create` name `setup-dev`, say that no git identity and no Claude token were placed,
+  and name no `claude`.
 
 ### cloud-init
 
@@ -267,17 +378,19 @@ that!").
   in the configuration beats `-o ForwardAgent=no`, so every connection (`vm_ssh`,
   `vm_git`) asks `ssh -G` first, once per run for the same arguments; only `no` passes
   without the site's line, `yes` means `-A`, any other value is refused, naming the line.
-  `-V` and `-Q` print no configuration and are told so. Into an agent machine (d7) `-A`
-  is refused whatever the line says; until d7 exists, `vm_is_agent_machine` answers no.
+  `-V` and `-Q` print no configuration and are told so. Into an agent machine (section
+  "Agent machines") `-A` is refused whatever the line says.
   Port forwardings are not touched (the README documents `-L`); a Unix-socket forward
   (`-R /tmp/a.sock:$SSH_AUTH_SOCK`) does what `-A` does and is not refused: documented,
   not guarded [owner, 2026-12-03]. devvm guards its own connections only; a person's own
   `ssh` to the VM's address takes whatever their configuration says: "we just let them"
   [owner, 2026-12-03]. `HOME` set
   to a folder with another `site.env`, or an exported shell function in the user's own
-  environment that changes the answer, is the user's own doing and accepted. A project's
-  `commands.sh` is code that devvm runs and can set the line; guarding that is the trust
-  question of `create --from` (d3). `-K` (GSSAPI delegation) is outside the three
+  environment that changes the answer, is the user's own doing and accepted. A plain
+  assignment of the line in a project's `commands.sh` stops devvm (the line is
+  read-only once read), but `commands.sh` is code that devvm runs and can do anything
+  else, such as define its own `ssh`; guarding that is the trust question of
+  `create --from` (d3). `-K` (GSSAPI delegation) is outside the three
   options. `SSH_PREFIX` is set empty at the top and never taken from the environment.
   [uellue-bot/devvm#4; owner, 2026-12-02; review of the draft]
 
@@ -501,6 +614,49 @@ Read from the current checkout, or for a VM made with `create --from` from
   was annoying [#1]. The host's own login is not copied: host and VM would share one
   session; a separate token can be revoked separately. [be74a09]
 
+### setup-dev on an agent machine
+
+In place of all of the above, the site's enrolment, through rows I1 to I9 of Werkstatt's
+change d7-6-enrolment-interface (the table is the contract; its design gives each row's
+source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
+
+- I1: `DEVVM_ENROL_REMOTE`, `DEVVM_ENROL_COMMIT`, `DEVVM_ENROL_SCRIPT`, optional
+  `DEVVM_ENROL_PARAMS`, read with `site_value` from `site.env` alone; at start-up a
+  different value of the environment or a project's file is replaced by the site's and
+  noted, and `setup-dev` says it ignored it. A missing one of the first three, a commit
+  that is not 40 lower-case hexadecimal digits, a script path with other than `[A-Za-z0-9._+-/]`
+  or a part `.` or `..`, a remote of another form than `create --from` takes, stop before
+  anything is fetched or sent.
+- I2: the commit is fetched (`--depth=1`, by id) into the pool's `definitions.git` under
+  `refs/devvm/enrolment/<commit>`, under its lock, unless it is there; the script must be
+  a `100755` blob of that commit. `git archive` of the commit goes over SSH to `sudo bash`
+  in the VM, which unpacks it to `<commit>.new`, owned by root, `go-w`, and moves it to
+  `/var/lib/devvm/enrolment/<commit>/`, replacing an earlier one (I7). The parameter file
+  goes unread to `/var/lib/devvm/enrolment/params`, mode 644; without the line an
+  earlier one is removed.
+- I3: as the VM's user, `cd` to the tree, `./<script> --vm <name> --commit <id>
+  --checkout ~/<repo> --upstream <remote>` [`--params <file>`] [`--claude-token-stdin`],
+  each value quoted for the VM's shell; `<repo>` and `<remote>` from the stored
+  definition (`repo`, `remote`); without a definition `setup-dev` stops.
+- I4: with `--claude-token-file FILE` the file's content is the standard input,
+  otherwise `/dev/null`; ssh gets no `-t`, and every connection of `setup-dev` gets `-o
+  RequestTTY=no`, which wins over `RequestTTY` in the person's ssh configuration (one e2e
+  step sets `RequestTTY force`). FILE must be a readable regular file that
+  group and others cannot read (decision 2, where an ordinary VM only warns).
+  `DEVVM_CLAUDE_TOKEN_FILE` set anywhere (the variable after all settings, or the line
+  of `site.env`) stops `setup-dev` before anything is sent (answer 54). The file stays,
+  and `setup-dev` names it (decision 6). `--claude-token-file` on an ordinary VM is
+  refused, naming `DEVVM_CLAUDE_TOKEN_FILE`.
+- I5, I6: what comes back from the VM on every connection of `setup-dev` (unpacking the
+  tree, copying or removing the parameters, the enrolment), output and error output
+  together, at most `ENROL_MAX_BYTES` (1 MiB) per connection, every byte other than tab,
+  newline and printable ASCII shown as `?` (`tr -c`, which passes on what it has, also
+  without a newline); each connection is limited in time like the look of
+  `unpushed_report` (`timeout`: 300 s per step, 3600 s for the enrolment, which then
+  ends with status 124 and a message); no hint of devvm's that names `claude`; the status
+  of the remote command is `setup-dev`'s.
+- I8: no git identity, no token but I4's, nothing of `guest/setup-dev.sh`.
+
 ## Privileges
 
 - `setup` makes the pool searchable by others (`o+x`) and walks the folders above it
@@ -522,7 +678,7 @@ From the hallway test [HT, 00393ca]: commands without arguments refuse any;
 `-h/--help/help` print the usage on stdout with exit 0; an unknown command prints the
 usage, then the error, exit 1; one message for a missing VM (`require_vm`); `stop` and
 `start` wait (until off, until SSH answers); `status` is a short summary, `-v` adds
-`virsh dominfo`; confirmations (`destroy`, `reset` and `test` with unpushed work, `setup` overwrite) fail without a terminal
+`virsh dominfo`; confirmations (`destroy`, `reset` and `test` with unpushed work) fail without a terminal
 and say how to skip them (`-y`). [a15003f]
 
 From the hallway test of 2026-11-07 (a first user following only the output): a

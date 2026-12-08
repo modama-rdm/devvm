@@ -1,0 +1,410 @@
+#!/bin/bash
+# setup-dev on an agent machine runs the site's enrolment through the interface of rows I1
+# to I9 (Werkstatt's changes d7-6-enrolment-interface and d7-devvm-agent-machine,
+# uellue-bot/devvm#7). The enrolment is a stand-in: a script in a local Git repository
+# that records how it was called and what it could see. The VM is a local shell: what
+# devvm sends with vm_ssh runs there, with standard input, and HOME as the VM user's.
+# shellcheck disable=SC1090,SC2016,SC2030,SC2031,SC2034,SC2317  # SC2317: stubs, called indirectly
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/../lib.sh"
+
+VM=d7vm
+UPSTREAM=https://github.com/egg-bot/project
+
+# The stand-in enrolment: bin/enrol records its arguments, user, folder, standard input,
+# whether that is a terminal, the DEVVM_* and CLAUDE* variables it sees, and whether it
+# can write its own tree; it says "enrolment ran" and prints a control character. egg.sh
+# leaves a marker. A second commit makes bin/enrol end with status 7.
+make_enrolment() {
+    local w=$TMP/enrol
+    git_q init -q -b main "$w"
+    mkdir "$w/bin"
+    cat > "$w/bin/enrol" <<'EOF'
+#!/bin/bash
+r=$HOME/enrol-record
+{
+    printf 'arg=[%s]\n' "$@"
+    echo "user=$(id -un)"
+    echo "pwd=$PWD"
+    echo "tty=$([ -t 0 ] && echo yes || echo no)"
+    echo "stdin=[$(cat)]"
+    env | sed -n 's/^\(DEVVM_[A-Za-z_]*\|CLAUDE_CODE_OAUTH_TOKEN\)=.*/env=\1/p'
+} > "$r"
+echo "enrolment ran"
+printf 'colour \033[31mred\n'
+EOF
+    printf '#!/bin/sh\ntouch "$HOME/egg-ran"\n' > "$w/egg.sh"
+    chmod +x "$w/bin/enrol" "$w/egg.sh"
+    echo "not executable" > "$w/README"
+    git_q -C "$w" add -A
+    git_q -C "$w" commit -q -m one
+    COMMIT=$(git -C "$w" rev-parse HEAD)
+    echo 'exit 7' >> "$w/bin/enrol"
+    git_q -C "$w" commit -q -am seven
+    COMMIT7=$(git -C "$w" rev-parse HEAD)
+    git_q clone -q --bare "$w" "$TMP/enrol.git"
+}
+
+set_site() { printf '%s\n' "$@" >> "$HOME/.config/devvm/site.env"; }
+
+enrol_site() {   # the four lines of a site that names the stand-in; COMMIT by default
+    set_site "DEVVM_ENROL_REMOTE=$TMP/enrol.git" "DEVVM_ENROL_COMMIT=${1:-$COMMIT}" \
+        DEVVM_ENROL_SCRIPT=bin/enrol "DEVVM_ENROL_PARAMS=$TMP/params"
+    printf 'bot_login=egg-bot\nprincipal_login=egg\n' > "$TMP/params"
+}
+
+# A VM made with create --from, from the bot's fork, with a stored definition; marked
+# as an agent machine unless KIND is "ordinary"
+stored_vm() {   # [KIND]
+    local d=$TMP/pool/$VM.definition
+    mkdir -p "$d/.devvm"
+    printf '%s\n' "# test" "remote=$UPSTREAM" "commit=0123456789012345678901234567890123456789" \
+        "work=$UPSTREAM" "branch=" "repo=project" "agent=$([ "${1:-}" = ordinary ] && echo 0 || echo 1)" > "$d/source"
+    MARK='<agent-machine/>'
+    [ "${1:-}" != ordinary ] || MARK=''
+    export MARK
+}
+
+# devvm sourced for the VM, libvirt and the VM as stubs. Sourced in a function, devvm
+# makes the values of the environment local to it: a test of the environment sources
+# devvm itself and calls stubs.
+load() {
+    . "$DEVVM" -n $VM
+    stubs
+}
+stubs() {
+    virsh() {
+        [ "$1" != -c ] || shift 2   # the libvirt that devvm names
+        case $1 in
+            list) echo "$VM" ;;
+            metadata) if [ -n "$MARK" ]; then echo "$MARK"; else echo "error: metadata not found: Requested metadata element is not present" >&2; return 1; fi ;;
+        esac
+    }
+    require_vm() { :; }
+    mkdir -p "$TMP/vmhome"
+    ENROL_DIR=$TMP/vm/enrolment
+    # Records each connection: the prefix (e.g. timeout), the ssh options, the command
+    vm_ssh() {
+        local opts=()
+        while [ "${1:-}" = -o ]; do opts+=("$1" "$2"); shift 2; done
+        printf '%s\n' "prefix=[${SSH_PREFIX:-}] options=[${opts[*]}] $*" >> "$TMP/vm-commands"
+        (cd "$TMP/vmhome" && HOME=$TMP/vmhome bash -c "$*")
+    }
+    vm_run() { echo "vm_run $*" >> "$TMP/vm-commands"; }
+    # The test is not root: sudo runs the command as it is, chown does nothing
+    sudo() { "$@"; }
+    chown() { :; }
+    export -f sudo chown
+    export TMP
+}
+
+token_file() {   # a made-up token of the right form, mode 600
+    (umask 077; echo "sk-ant-oat01-MADE-UP-FOR-A-TEST-0000000000000000" > "$TMP/claude-token")
+    echo "$TMP/claude-token"
+}
+
+# setup-dev as the script runs it, errexit on; output in $TMP/out, status in RC
+setup_dev() {
+    RC=0
+    set +e
+    (set -e; cmd_setup_dev "$@") > "$TMP/out" 2>&1 < /dev/null
+    RC=$?
+    set -e
+}
+record() { cat "$TMP/vmhome/enrol-record"; }
+
+test_a_stub_enrolment_sees_exactly_the_interface() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev --claude-token-file "$(token_file)"
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    out=$(record)
+    # Row I3, the call
+    assert_contains "$out" "arg=[--vm]
+arg=[$VM]
+arg=[--commit]
+arg=[$COMMIT]
+arg=[--checkout]
+arg=[$TMP/vmhome/project]
+arg=[--upstream]
+arg=[$UPSTREAM]
+arg=[--params]
+arg=[$ENROL_DIR/params]
+arg=[--claude-token-stdin]"
+    assert_contains "$out" "user=$(id -un)"
+    assert_contains "$out" "pwd=$ENROL_DIR/$COMMIT"
+    # Row I4: the token, the one line of standard input, no terminal
+    assert_contains "$out" "stdin=[sk-ant-oat01-MADE-UP-FOR-A-TEST-0000000000000000]"
+    assert_contains "$out" "tty=no"
+    assert_not_contains "$out" "env="
+    # Row I2: the tree of the commit, not writable but by its owner; the parameters as given
+    cmp "$ENROL_DIR/$COMMIT/bin/enrol" <(git -C "$TMP/enrol.git" show "$COMMIT:bin/enrol") || fail "the tree differs"
+    [ -z "$(find "$ENROL_DIR/$COMMIT" -perm /022)" ] || fail "writable by others: $(find "$ENROL_DIR/$COMMIT" -perm /022)"
+    cmp "$ENROL_DIR/params" "$TMP/params" || fail "the parameter file differs"
+    # The token never as an argument
+    assert_not_contains "$(cat "$TMP/vm-commands")" "MADE-UP"
+    # Row I5: output passed on as printable ASCII, no hint that names claude
+    assert_contains "$(cat "$TMP/out")" "enrolment ran"
+    assert_contains "$(cat "$TMP/out")" "colour ?[31mred"
+    assert_not_contains "$(cat "$TMP/out")" "claude "
+    assert_not_contains "$(cat "$TMP/out")" "then: claude"
+    # Decision 6: the token file stays, and devvm says so
+    assert_contains "$(cat "$TMP/out")" "$TMP/claude-token stays on this workstation"
+    [ -e "$TMP/claude-token" ] || fail "the token file is gone"
+    # Row I8: none of guest/setup-dev.sh
+    assert_not_contains "$(cat "$TMP/vm-commands")" vm_run
+}
+
+test_no_token_is_not_an_error() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    assert_not_contains "$(record)" "--claude-token-stdin"
+    assert_contains "$(record)" "stdin=[]"
+    assert_not_contains "$(cat "$TMP/out")" "Log in"
+    assert_not_contains "$(cat "$TMP/out")" "DEVVM_CLAUDE_TOKEN_FILE"
+}
+
+test_upstream_is_the_remote_of_create_also_the_bots_fork() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev
+    assert_contains "$(record)" "arg=[--upstream]
+arg=[$UPSTREAM]"
+    assert_not_contains "$(cat "$TMP/out")" "trust"
+}
+
+test_the_enrolments_exit_status_is_setup_devs() {
+    make_enrolment
+    enrol_site "$COMMIT7"
+    stored_vm
+    load
+    setup_dev
+    assert_eq "$RC" 7 "status of setup-dev: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "enrolment ran"
+}
+
+test_a_second_call_at_another_commit() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev
+    assert_eq "$RC" 0 "first call: $(cat "$TMP/out")"
+    # The same commit again, then the other one; the parameter file is gone without the line
+    setup_dev
+    assert_eq "$RC" 0 "second call at the same commit: $(cat "$TMP/out")"
+    DEVVM_ENROL_COMMIT=$COMMIT7 DEVVM_ENROL_PARAMS=''
+    setup_dev
+    assert_eq "$RC" 7 "call at the other commit: $(cat "$TMP/out")"
+    grep -q 'exit 7' "$ENROL_DIR/$COMMIT7/bin/enrol" || fail "the tree of the second commit is missing"
+    [ ! -e "$ENROL_DIR/params" ] || fail "the parameter file of the first call is left"
+    assert_not_contains "$(record)" "--params"
+}
+
+test_no_enrolment_named_stops_and_names_what_is_missing() {
+    make_enrolment
+    set_site "DEVVM_ENROL_REMOTE=$TMP/enrol.git" DEVVM_ENROL_SCRIPT=bin/enrol
+    stored_vm
+    load
+    setup_dev
+    [ "$RC" -ne 0 ] || fail "setup-dev went on"
+    assert_contains "$(cat "$TMP/out")" DEVVM_ENROL_COMMIT
+    assert_not_contains "$(cat "$TMP/out")" DEVVM_ENROL_REMOTE
+    [ ! -e "$TMP/vm-commands" ] || fail "something was sent: $(cat "$TMP/vm-commands")"
+}
+
+test_a_commit_that_is_not_a_full_id_stops_before_the_fetch() {
+    make_enrolment
+    local c
+    for c in main v1 "${COMMIT:0:12}" "${COMMIT^^}"; do
+        rm -rf "$TMP/pool/definitions.git" "$HOME/.config/devvm/site.env.new"
+        grep -v DEVVM_ENROL "$HOME/.config/devvm/site.env" > "$TMP/site.env.new" || true
+        cp "$TMP/site.env.new" "$HOME/.config/devvm/site.env"
+        enrol_site "$c"
+        stored_vm
+        load
+        setup_dev
+        [ "$RC" -ne 0 ] || fail "setup-dev went on with $c"
+        assert_contains "$(cat "$TMP/out")" "full commit id"
+        [ ! -e "$TMP/pool/definitions.git" ] || fail "fetched with $c"
+        [ ! -e "$TMP/vm-commands" ] || fail "something was sent with $c"
+    done
+}
+
+test_a_script_that_is_not_in_the_tree_or_not_executable_stops() {
+    make_enrolment
+    local s
+    for s in nosuch README ../x /bin/sh; do
+        grep -v DEVVM_ENROL_SCRIPT "$HOME/.config/devvm/site.env" > "$TMP/site.env.new" || true
+        cp "$TMP/site.env.new" "$HOME/.config/devvm/site.env"
+        set_site "DEVVM_ENROL_REMOTE=$TMP/enrol.git" "DEVVM_ENROL_COMMIT=$COMMIT" "DEVVM_ENROL_SCRIPT=$s"
+        stored_vm
+        load
+        setup_dev
+        [ "$RC" -ne 0 ] || fail "setup-dev went on with $s"
+        assert_contains "$(cat "$TMP/out")" "DEVVM_ENROL_SCRIPT"
+        [ ! -e "$TMP/vmhome/enrol-record" ] || fail "an enrolment ran with $s"
+    done
+}
+
+# The harmless input of the change for DEVVM_ENROL_SCRIPT (D 27, 31, 34)
+test_the_environment_does_not_name_the_enrolment() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    export DEVVM_ENROL_SCRIPT=egg.sh
+    . "$DEVVM" -n $VM
+    stubs
+    [ "$DEVVM_ENROL_SCRIPT" = bin/enrol ] || fail "DEVVM_ENROL_SCRIPT=$DEVVM_ENROL_SCRIPT"
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    [ ! -e "$TMP/vmhome/egg-ran" ] || fail "egg.sh ran"
+    assert_contains "$(cat "$TMP/out")" "enrolment ran"
+    assert_contains "$(cat "$TMP/out")" "ignored DEVVM_ENROL_SCRIPT=egg.sh from the environment"
+}
+
+test_the_stored_definition_does_not_name_the_enrolment() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    printf '%s\n' DEVVM_ENROL_SCRIPT=egg.sh "DEVVM_ENROL_COMMIT=$COMMIT7" > "$TMP/pool/$VM.definition/.devvm/config.env"
+    load
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    [ ! -e "$TMP/vmhome/egg-ran" ] || fail "egg.sh ran"
+    assert_contains "$(record)" "arg=[$COMMIT]"
+    assert_contains "$(cat "$TMP/out")" "ignored DEVVM_ENROL_SCRIPT=egg.sh from $TMP/pool/$VM.definition/.devvm/config.env"
+    assert_contains "$(cat "$TMP/out")" "ignored DEVVM_ENROL_COMMIT=$COMMIT7"
+}
+
+test_the_shared_token_line_stops_setup_dev() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    local where
+    for where in site environment project; do
+        grep -v DEVVM_CLAUDE_TOKEN_FILE "$HOME/.config/devvm/site.env" > "$TMP/site.env.new" || true
+        cp "$TMP/site.env.new" "$HOME/.config/devvm/site.env"
+        : > "$TMP/pool/$VM.definition/.devvm/config.env"
+        rm -f "$TMP/vm-commands"
+        case $where in
+            site) set_site "DEVVM_CLAUDE_TOKEN_FILE=$(token_file)" ;;
+            environment) export DEVVM_CLAUDE_TOKEN_FILE; DEVVM_CLAUDE_TOKEN_FILE=$(token_file) ;;
+            project) echo "DEVVM_CLAUDE_TOKEN_FILE=$(token_file)" > "$TMP/pool/$VM.definition/.devvm/config.env" ;;
+        esac
+        (
+            . "$DEVVM" -n $VM
+            stubs
+            setup_dev --claude-token-file "$(token_file)"
+            [ "$RC" -ne 0 ] || fail "setup-dev went on with the line in the $where"
+            assert_contains "$(cat "$TMP/out")" "--claude-token-file"
+            assert_contains "$(cat "$TMP/out")" "DEVVM_CLAUDE_TOKEN_FILE"
+            [ ! -e "$TMP/vm-commands" ] || fail "something was sent: $(cat "$TMP/vm-commands")"
+        )
+        unset DEVVM_CLAUDE_TOKEN_FILE
+    done
+}
+
+test_a_token_file_others_can_read_is_refused() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    local f mode
+    f=$(token_file)
+    for mode in 640 604 644; do
+        chmod "$mode" "$f"
+        setup_dev --claude-token-file "$f"
+        [ "$RC" -ne 0 ] || fail "setup-dev went on with mode $mode"
+        assert_contains "$(cat "$TMP/out")" "chmod 600"
+        [ ! -e "$TMP/vm-commands" ] || fail "something was sent with mode $mode"
+    done
+}
+
+test_an_ordinary_vm_does_not_run_the_enrolment() {
+    make_enrolment
+    enrol_site
+    stored_vm ordinary
+    load
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/vm-commands")" "vm_run $ROOT/guest/setup-dev.sh"
+    [ ! -e "$TMP/vmhome/enrol-record" ] || fail "the enrolment ran"
+}
+
+test_the_token_option_is_for_agent_machines() {
+    stored_vm ordinary
+    load
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev took the option for an ordinary VM"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_CLAUDE_TOKEN_FILE"
+    [ ! -e "$TMP/vm-commands" ] || fail "something was sent"
+}
+
+test_setup_dev_takes_no_other_argument() {
+    stored_vm
+    load
+    setup_dev x
+    [ "$RC" -ne 0 ] || fail "setup-dev took x"
+    assert_eq "$(wc -l < "$TMP/out")" 1 "lines"
+}
+
+# Row I5 for every step: what the VM sends back while the tree is unpacked and the
+# parameters are copied reaches the terminal as printable ASCII, as the enrolment's does
+test_what_every_step_gets_back_from_the_vm_is_printable_ascii() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    tar() { printf 'from the VM: \033]0;title\007\033[2Jcleared\n'; command tar "$@"; }
+    mv() { printf 'params: \033]0;title\007\n'; command mv "$@"; }
+    export -f tar mv
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "from the VM: ?]0;title??[2Jcleared"
+    assert_contains "$(cat "$TMP/out")" "params: ?]0;title?"
+    ! LC_ALL=C grep -q $'[\001-\010\013-\037\177-\377]' "$TMP/out" || fail "control bytes: $(cat -v "$TMP/out")"
+}
+
+test_what_comes_back_from_the_vm_is_bounded_in_size() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    ENROL_MAX_BYTES=100
+    tar() { head -c 5000 /dev/zero | tr '\0' x; echo; command tar "$@"; }
+    export -f tar
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    ! grep -q 'x\{101\}' "$TMP/out" || fail "more than 100 bytes: $(grep -o 'xx*' "$TMP/out" | wc -L)"
+    grep -q 'x\{90\}' "$TMP/out" || fail "the first 100 bytes are missing"
+    assert_contains "$(cat "$TMP/out")" "enrolment ran"
+}
+
+# Row I4: no terminal, whatever the person's ssh configuration says (RequestTTY force);
+# every connection limited in time
+test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev --claude-token-file "$(token_file)"
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    local line n=0
+    while IFS= read -r line; do
+        n=$((n + 1))
+        assert_contains "$line" "options=[-o RequestTTY=no]"
+        assert_contains "$line" "prefix=[timeout "
+    done < "$TMP/vm-commands"
+    [ "$n" -ge 3 ] || fail "only $n connections: $(cat "$TMP/vm-commands")"
+}
+
+run_tests
