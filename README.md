@@ -53,7 +53,9 @@ environment. They are read in this order, later ones win:
    packages)
 2. `~/.config/devvm/site.env` of the invoking user, for all projects:
    `DEVVM_POOL_DIR` for images and disks, `DEVVM_SSH_PUBKEY_FILE`, the key that may
-   log in, and the site's limits (below). Create it once: `devvm setup`
+   log in (devvm uses the private key beside it, the same path without `.pub`; if that
+   is missing, the key must be in `~/.ssh` or in ssh-agent), and the site's limits
+   (below). Create it once: `devvm setup`
 3. `.devvm/config.env` of the project, if present
 4. the environment, per command: `DEVVM_RAM_MB=32768 devvm create`. Under `sudo`, pass
    them after `sudo`: `sudo DEVVM_RAM_MB=32768 devvm create`.
@@ -66,7 +68,10 @@ limit it exceeds; a project's `config.env` cannot raise them. By default there i
 limit. `create` prints the size of the VM it creates.
 
 `DEVVM_POOL_DIR` needs about 100 GB of free space per VM, must be writable by you and
-traversable by the `libvirt-qemu` user; `setup` creates it or tells you how. The Debian
+traversable by the `libvirt-qemu` user, which includes every folder above it: under a
+home folder of mode 0700, run `chmod o+x` on that folder or put the pool outside the home
+folder (`setup` names the first folder that others cannot search). `setup` creates the
+pool or tells you how. The Debian
 cloud image is pinned to a release (`DEVVM_IMAGE_RELEASE`) and verified against the
 release's `SHA512SUMS`; bump it deliberately, test runs are then reproducible. After a
 bump, `devvm prune` deletes downloaded images that no VM uses any more.
@@ -252,7 +257,8 @@ The first push creates the checkout on that branch and initialises the submodule
 their URLs. Later pushes of other branches only create them; check them out in the VM
 as usual. Pushing to the branch that is checked out in the VM updates its working tree
 if that is clean, and is refused otherwise; a push that is not a fast-forward is refused
-as well.
+as well, and devvm then names `devvm fetch`: fetch the VM's commits, merge or rebase,
+push again. `fetch` before the first push says that the VM has no checkout yet.
 
 SSH to the VM is verified, not trust-on-first-use: `create` generates an ed25519 host
 key in `DEVVM_POOL_DIR` and hands it to cloud-init, and all connections check against it

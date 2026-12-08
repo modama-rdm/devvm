@@ -66,14 +66,20 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 ## create
 
 1. Refuse if the VM or its disk exists, the public key is unreadable, or a size limit
-   is exceeded. Print the size.
+   is exceeded. Print the size. Start libvirt's network if it is not active; if that
+   fails, print libvirt's message and the likeliest cause (a host on the network's own
+   subnet) and stop, before any disk is made. [uellue-bot/devvm#10, trial of
+   2026-12-01]
 2. Plan the mounts (below); shares need `virtiofsd` on the host.
 3. Download the Debian cloud image of `DEVVM_IMAGE_RELEASE` into `<pool>/base/` once,
    verified against the release's `SHA512SUMS`. A bump is deliberate; `prune` deletes
    images that no disk and no setting uses.
 4. Generate the VM's ed25519 host key in the pool, unless it exists (kept across
    re-creates), and write `known_hosts` from it.
-5. Disk: a qcow2 overlay on the base image.
+5. Disk: a qcow2 overlay on the base image. If `create` fails before `virt-install` has
+   defined the VM, the disk is removed again (in the one `EXIT` trap, which also removes
+   the cloud-init folder), so that a second `create` does not meet "run destroy first".
+   [uellue-bot/devvm#10, trial of 2026-12-01]
 6. `virt-install --import` with `--cpu host-passthrough`, virtio disk and network on
    libvirt's NAT network, `--cloud-init` with the rendered user-data, `--graphics none`
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
@@ -149,6 +155,11 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 - All connections use `UserKnownHostsFile=<pool>/<name>.known_hosts`,
   `HostKeyAlias=<name>`, `StrictHostKeyChecking=yes`: verified from the first
   connection and independent of the DHCP address. [README]
+- The private key beside `DEVVM_SSH_PUBKEY_FILE` (the same path without `.pub`), when it
+  exists, is passed with `-i` to every connection, also git's. Without it, ssh offers
+  only the keys of `~/.ssh` and of an agent, so a key elsewhere would fail with
+  "Permission denied"; `wait` and `start` then say where ssh looked.
+  [uellue-bot/devvm#10, trial of 2026-12-01]
 - The address comes from libvirt's DHCP lease.
 - `vm_run SCRIPT ARGS` sends a local script as an argument of `bash -c`, not on stdin:
   a command in it that reads stdin (`docker compose exec` without `-T`) would swallow
@@ -292,6 +303,11 @@ takes precedence, since it predates the built-in command.
 
 ## Privileges
 
+- `setup` makes the pool searchable by others (`o+x`) and walks the folders above it
+  from `/`: the first one others cannot search (a home folder of mode 0700) is named in
+  a warning, with the two ways out (`chmod o+x` on it, or a pool outside the home
+  folder); without that, qemu fails at the first `create` with a permission error.
+  [uellue-bot/devvm#10, trial of 2026-12-01]
 - Without root, the user must be in the `libvirt` group; otherwise devvm prints how to
   join it (or to log in again if the group was added after login). Usage text needs no
   group.
@@ -315,12 +331,22 @@ message that names a missing file says how to create it (`test` without
 names `create`; `start` on a running VM says "already running"; the help lists
 `setup-dev` with the commands for all VMs. [owner, 2026-11-07]
 
+From the trial of 2026-12-01 [uellue-bot/devvm#10]: a hint that names a command for the
+VM spells `-n NAME` when the name came from `-n` or the environment (`create`'s,
+`next_steps`' and `setup-dev`'s), because the VM of the checkout is another one then.
+A rejected `push` (also the one inside `test`) adds a line that names `fetch`; `fetch`
+looks for the checkout in the VM first and says there is none yet, with `push` as the
+way to make it, instead of git's "does not appear to be a git repository".
+
 ## Install and update
 
 `install.sh` links `devvm` into `~/.local/bin`, from the clone it runs in or from a
 fresh clone in `~/.local/share/devvm`; it never replaces a non-symlink. `devvm update`
-is `git pull --ff-only` in the clone, `devvm version` is `git describe`. The command is
-named for what it does, not for its language (`devvm`, not `devvm.sh`). [c071b47]
+is `git pull --ff-only` in the clone, `devvm version` is `git describe`. On a clone
+checked out at a tag or commit (the README's way to a fixed version) both skip the pull,
+which has no branch to follow, and succeed. [uellue-bot/devvm#10, trial of 2026-12-01]
+The command is named for what it does, not for its language (`devvm`, not
+`devvm.sh`). [c071b47]
 
 ## Tests and CI
 

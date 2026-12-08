@@ -86,6 +86,21 @@ cmd_setup() {
         exit 1
     fi
     chmod o+x "$pool" 2>/dev/null || true   # libvirt-qemu must be able to traverse it
+    # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
+    # the first one others cannot search
+    local dir='' parts
+    IFS=/ read -ra parts <<< "$pool"
+    for f in "${parts[@]}"; do
+        [ -n "$f" ] || continue
+        dir=$dir/$f
+        [ "$dir" = "$pool" ] && break
+        if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
+            echo "Warning: libvirt-qemu cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
+            echo "Either run: chmod o+x $dir" >&2
+            echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
+            break
+        fi
+    done
     as_user mkdir -p "$(dirname "$SITE_ENV")"
     as_user tee "$SITE_ENV" > /dev/null <<EOF
 # Site-specific settings for devvm, written by \`devvm setup\` on $(date -I).
@@ -172,7 +187,11 @@ require_clone() {
 }
 cmd_update() {
     require_clone
-    as_user git -C "$HERE" pull --ff-only
+    if as_user git -C "$HERE" symbolic-ref -q HEAD > /dev/null; then
+        as_user git -C "$HERE" pull --ff-only
+    else
+        echo "Checked out at a fixed version, nothing to pull; check out another tag or a branch to change it" >&2
+    fi
     echo "devvm $(cmd_version)"
 }
 cmd_version() {
@@ -280,6 +299,7 @@ VM_GID=$(id -g "$USER_NAME")
 # The name is a libvirt domain, a file name stem, a hostname and an ssh alias
 [ -z "$DEVVM_VM_NAME" ] || [[ $DEVVM_VM_NAME =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "Invalid VM name: $DEVVM_VM_NAME" >&2; exit 1; }
 case "$DEVVM_POOL_DIR" in *[[:space:]]*|"") echo "DEVVM_POOL_DIR must be an absolute path without whitespace" >&2; exit 1 ;; esac
+case "$DEVVM_SSH_PUBKEY_FILE" in *[[:space:]]*) echo "DEVVM_SSH_PUBKEY_FILE must be a path without whitespace (ssh gets the private key beside it by path); move the key pair or link it to such a path" >&2; exit 1 ;; esac
 
 # virt-install needs the system python (python3-gi); e.g. conda envs on PATH break it
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -294,6 +314,14 @@ BASE_DIR=$DEVVM_POOL_DIR/base
 HOSTKEY=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.hostkey
 KNOWN_HOSTS=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.known_hosts
 SSH_OPTS="-o UserKnownHostsFile=$KNOWN_HOSTS -o HostKeyAlias=$DEVVM_VM_NAME -o StrictHostKeyChecking=yes"
+# ssh offers only the keys of ~/.ssh and of an agent unless told: name the private key
+# that lies beside the public one, wherever it is (setup refuses whitespace in the path)
+SSH_KEY=${DEVVM_SSH_PUBKEY_FILE%.pub}
+if [ "$SSH_KEY" != "$DEVVM_SSH_PUBKEY_FILE" ] && [ -f "$SSH_KEY" ]; then
+    SSH_OPTS="$SSH_OPTS -i $SSH_KEY"
+else
+    SSH_KEY=
+fi
 
 # Project commands: .devvm/commands.sh defines project_cmd_<name> functions (with -
 # in <name> written as _) and may append lines to PROJECT_USAGE
@@ -815,22 +843,51 @@ vm_workspace_host() {
 
 # What to do with a new VM, for the two uses: interactive development and test runs
 next_steps() {
-    local ws=$GUEST_WS
+    local ws=$GUEST_WS p
+    p=$(prog_for_vm)
     echo
     echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\" to return to. Next, depending on the use:"
     echo "  Interactive development:"
     if [ "$DEVVM_SHARE_WORKSPACE" != 1 ]; then
-        echo "    $PROG push               the branch checked out here, to ~/$DEVVM_VM_REPO in the VM"
+        echo "    $p push               the branch checked out here, to ~/$DEVVM_VM_REPO in the VM"
     fi
-    echo "    $PROG setup-dev          git identity from the host, install Claude Code"
-    echo "    $PROG snapshot dev       optional: a baseline that keeps Claude Code ($PROG reset dev)"
-    echo "    $PROG ssh                log in, then: claude"
+    echo "    $p setup-dev          git identity from the host, install Claude Code"
+    echo "    $p snapshot dev       optional: a baseline that keeps Claude Code ($p reset dev)"
+    echo "    $p ssh                log in, then: claude"
     echo "  Test runs:"
     if [ -n "${DEVVM_TEST_COMMAND:-}" ]; then
-        echo "    $PROG test [ARGS...]     reset to \"clean\" and run: $DEVVM_TEST_COMMAND [ARGS...]"
+        echo "    $p test [ARGS...]     reset to \"clean\" and run: $DEVVM_TEST_COMMAND [ARGS...]"
     else
-        echo "    $PROG test [ARGS...]     after setting DEVVM_TEST_COMMAND in .devvm/config.env, see README"
-        echo "    or by hand: $PROG reset, then $PROG ssh '...' (runs in $ws)"
+        echo "    $p test [ARGS...]     after setting DEVVM_TEST_COMMAND in .devvm/config.env, see README"
+        echo "    or by hand: $p reset, then $p ssh '...' (runs in $ws)"
+    fi
+}
+
+# The command as a hint for this VM has to spell it: with -n NAME when the name was given
+# with -n or in the environment, as the checkout's own VM is another one
+prog_for_vm() {
+    case $VM_NAME_FROM in
+        option|environment) echo "$PROG -n $DEVVM_VM_NAME" ;;
+        *) echo "$PROG" ;;
+    esac
+}
+
+# The VM's network must be running before a disk is made for the VM. libvirt's own
+# message says why not; the usual reason is a host that is itself on the network's subnet.
+ensure_network() {
+    local err info
+    # The output first, then grep: grep -q exits at its match and, under pipefail, the
+    # virsh still writing would fail the pipeline. C locale: libvirt's words are translated.
+    info=$(LC_ALL=C virsh net-info "$DEVVM_NETWORK" 2>/dev/null || true)
+    if grep -q '^Active: *yes' <<< "$info"; then
+        return
+    fi
+    if ! err=$(LC_ALL=C virsh net-start "$DEVVM_NETWORK" 2>&1); then
+        case "$err" in *"already active"*) return ;; esac
+        echo "$err" >&2
+        echo "Cannot start network $DEVVM_NETWORK. If this host is itself on the subnet of that" >&2
+        echo "network (a VM often is), give the network another subnet: virsh net-edit $DEVVM_NETWORK" >&2
+        exit 1
     fi
 }
 
@@ -839,6 +896,7 @@ cmd_create() {
     case "${1:-}" in
         --no-wait) no_wait=1 ;;
         "") ;;
+        -n|--vm) echo "Unknown option for create: $1; -n goes before the command: $PROG -n ${2:-NAME} create" >&2; exit 1 ;;
         *) echo "Unknown option for create: $1" >&2; exit 1 ;;
     esac
     if virsh dominfo "$DEVVM_VM_NAME" &>/dev/null; then
@@ -847,6 +905,7 @@ cmd_create() {
     fi
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
     check_limits
+    ensure_network
     echo "Creating $DEVVM_VM_NAME: $DEVVM_VCPUS vCPUs, $DEVVM_RAM_MB MB RAM, $DEVVM_DISK_GB GB disk"
     plan_mounts
     local fs_opts=() i
@@ -883,9 +942,15 @@ cmd_create() {
     local ci_dir
     ci_dir=$(mktemp -d)
     # Expanded now: ci_dir is local and gone when the EXIT trap runs. The directory
-    # holds the VM's private host key, so it must not be left behind.
+    # holds the VM's private host key, so it must not be left behind. The disk goes too,
+    # while NEW_DISK is set (from its making until virt-install has defined the VM): a
+    # disk without a VM would make the next create say "run destroy first". Not when the
+    # VM is defined after all (virt-install interrupted late): the disk is then its.
+    # NEW_DISK is set empty first, and the trap deletes only the disk of this VM (DISK),
+    # never another path that NEW_DISK may hold from the environment.
+    NEW_DISK=
     # shellcheck disable=SC2064
-    trap "rm -rf -- '$ci_dir'" EXIT
+    trap "rm -rf -- '$ci_dir'; [ \"\${NEW_DISK:-}\" != \"\$DISK\" ] || virsh dominfo \"\$DEVVM_VM_NAME\" &>/dev/null || rm -f -- \"\${DISK:?}\"" EXIT
     # Host key: kept across re-creates, so a VM of this name keeps its identity
     if [ ! -f "$HOSTKEY" ]; then
         as_user ssh-keygen -q -t ed25519 -N '' -C "$DEVVM_VM_NAME host key" -f "$HOSTKEY"
@@ -894,8 +959,8 @@ cmd_create() {
     render "$HERE/cloud-init/meta-data.tmpl" > "$ci_dir/meta-data"
     write_known_hosts
 
+    NEW_DISK=$DISK
     as_user qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_DIR/$IMAGE_FILE" "$DISK" "${DEVVM_DISK_GB}G"
-    virsh net-start "$DEVVM_NETWORK" &>/dev/null || true
     virt-install --name "$DEVVM_VM_NAME" --vcpus "$DEVVM_VCPUS" --memory "$DEVVM_RAM_MB" \
         --cpu host-passthrough --osinfo "$DEVVM_OS_VARIANT" \
         --disk path="$DISK",bus=virtio \
@@ -906,6 +971,7 @@ cmd_create() {
         --video virtio 2>&1 |  # without any display device the Debian kernel resets right after GRUB
         # virt-install's hint to finish an installation at the console does not apply
         { grep -v -e '^Domain is still running' -e '^You can reconnect to the console' || true; }
+    NEW_DISK=   # the VM exists now, and destroy removes its disk
     if [ "$DEVVM_SHARE_WORKSPACE" = 1 ]; then
         virsh metadata "$DEVVM_VM_NAME" --uri "$META_URI" --key devvm --live --config \
             --set "<workspace host=\"$REPO_ROOT\" guest=\"$GUEST_WS\"/>" > /dev/null
@@ -921,7 +987,7 @@ cmd_create() {
         echo "  volume ${VOL_NAME[i]} at ${VOL_TGT[i]}"
     done
     if [ -n "$no_wait" ]; then
-        echo "Next: $PROG wait && $PROG snapshot"
+        echo "Next: $(prog_for_vm) wait && $(prog_for_vm) snapshot"
         return
     fi
     cmd_wait
@@ -945,7 +1011,13 @@ probe_ssh() {   # TRIES
             *"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION"*)
                 echo "$err" >&2; return 2 ;;   # not a timing problem, retrying will not help
             *"Permission denied"*)
-                echo "SSH is up, but the key cannot be used without interaction (passphrase?)." >&2
+                if [ -n "$SSH_KEY" ]; then
+                    echo "SSH is up, but the key cannot be used without interaction (passphrase?)." >&2
+                else
+                    echo "SSH is up, but ssh finds no private key for $DEVVM_SSH_PUBKEY_FILE: it looks beside it" >&2
+                    echo "for the same path without .pub (the file must end in .pub), and otherwise only in" >&2
+                    echo "the .ssh folder of your home and in ssh-agent." >&2
+                fi
                 echo interactive; return ;;
         esac
         if [ "$(virsh domstate "$DEVVM_VM_NAME")" = "shut off" ]; then
@@ -1524,7 +1596,12 @@ cmd_push() {
     new=$(vm_ssh "{ test -d $r/.git || { git init -q -b $b $r &&
         git -C $r config receive.denyCurrentBranch updateInstead; }; } &&
         { git -C $r rev-parse -q --verify HEAD > /dev/null || echo new; }")
-    vm_git push "$DEVVM_VM_USER@$ip:$DEVVM_VM_REPO" "$ref:refs/heads/$branch"
+    vm_git push "$DEVVM_VM_USER@$ip:$DEVVM_VM_REPO" "$ref:refs/heads/$branch" || {
+        local rc=$?
+        echo "If git rejected the push because the VM's branch has commits that are not here:" >&2
+        echo "get them with: $(prog_for_vm) fetch (they arrive as $DEVVM_VM_NAME/$branch), merge or rebase, push again." >&2
+        exit "$rc"
+    }
     if [ "$new" = new ]; then
         vm_ssh "cd $r && git reset -q --hard &&
             { git submodule update --init || echo 'Warning: not all submodules could be fetched' >&2; }"
@@ -1532,10 +1609,17 @@ cmd_push() {
 }
 
 cmd_fetch() {
-    local ip
+    local ip rc=0
     require_repo
     require_unshared fetch
     ip=$(require_ip)
+    # Exit 1 is the test's answer; any other (ssh's 255) is a connection problem, already shown
+    vm_ssh "test -d $(printf %q "$DEVVM_VM_REPO")/.git" || rc=$?
+    if [ "$rc" = 1 ]; then
+        echo "No checkout ~/$DEVVM_VM_REPO in $DEVVM_VM_NAME yet; nothing to fetch. Make it with: $(prog_for_vm) push" >&2
+        exit 1
+    fi
+    [ "$rc" = 0 ] || exit "$rc"
     vm_git fetch "$DEVVM_VM_USER@$ip:$DEVVM_VM_REPO" "+refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
 }
 
@@ -1606,8 +1690,10 @@ cmd_setup_dev() {
         as_user cat "$DEVVM_CLAUDE_TOKEN_FILE" |
             vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --claude-token-stdin
     fi
-    echo "Next: $PROG ssh, then: claude. Optionally, to keep Claude Code across resets:"
-    echo "      $PROG snapshot dev, and later $PROG reset dev instead of reset"
+    local p
+    p=$(prog_for_vm)
+    echo "Next: $p ssh, then: claude. Optionally, to keep Claude Code across resets:"
+    echo "      $p snapshot dev, and later $p reset dev instead of reset"
 }
 
 # Sourced, e.g. by the unit tests: the functions and settings, no command

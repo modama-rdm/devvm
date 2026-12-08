@@ -76,7 +76,8 @@ free to do all of that, while its mistakes must not hit the host [README].
   kaizen recommends, Matt Pocock's skills and OpenSpec, without an opt-out ("let's push
   it on people a bit unless they complain") [owner, 2026-11-06]. The token exists
   because "logging in to claude over and over again was annoying". [be74a09, fab53b7, #1, S]
-- **F12 Installation and update** from a git clone, without root. [c071b47]
+- **F12 Installation and update** from a git clone, without root, also from one checked out at a tag or commit.
+  [c071b47; uellue-bot/devvm#10, trial of 2026-12-01]
 - **F13 Lifecycle**: list, status, start, stop (both wait until done), destroy, and
   pruning of unused base images. [4ba05da, 00393ca] Save to disk, so that a VM frees
   its RAM and CPUs and survives a host reboot, and restore; status and ls show the
@@ -96,9 +97,13 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **N5 Predictable CLI** (from the hallway test): one devvm message instead of raw
   libvirt errors; commands refuse arguments they do not take; help on stdout with exit
   0; the error after a long usage text; a confirmation without a terminal fails and says
-  how to skip it (`destroy`, `reset`, `test`); devvm's own words instead of virsh's output. [HT, 00393ca, a15003f]
+  how to skip it (`destroy`, `reset`, `test`); devvm's own words instead of virsh's
+  output; a hint repeats `-n NAME` where the user gave it. [HT, 00393ca, a15003f;
+  uellue-bot/devvm#10, trial of 2026-12-01]
 - **N6 Fail early and loudly**: commands on a missing VM fail at once, not after
-  timeouts; failed provisioning makes `create` fail, with the end of the log; a waiting
+  timeouts; a network that cannot be started stops `create` with libvirt's message
+  before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; failed provisioning
+  makes `create` fail, with the end of the log; a waiting
   command says what it waits for. A missing mount source triggers "an actionable error
   message and abort", whose remedy is to "remove the setting or fix the path", at
   `create` and before libvirt starts or reverts the VM. [4ba05da, b9afb11, S]
