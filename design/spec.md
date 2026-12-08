@@ -299,7 +299,10 @@ decision its source; the principal's answers 74 and 76 there]
   host key left by an earlier VM of the name before it makes its own (issue 7: with the
   key kept, a machine made again cannot be told from the old one). The hints after
   `create` name `setup-dev`, say that no git identity and no Claude token were placed,
-  and name no `claude`.
+  and name no `claude`. With `DEVVM_NEXT_HINTS=0` (default 1, `defaults.env`) the
+  "Next:" hints of `create --agent` and `add-work` are left out, for a tool that runs the
+  next step itself [Werkstatt's uellue-bot/werkstatt#46: devvm's "Next: … setup-dev" lines
+  in the middle of `werkstatt create` read like an instruction to the person].
 - **Further work repositories** [Werkstatt's change w2-several-repositories, D4; the
   principal, question 6 there: "sounds about right!"]. `devvm -n VM add-work REMOTE
   [--branch B]`, on a VM whose stored definition says `agent=1` and that is marked,
@@ -702,7 +705,11 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   tree, copying or removing the parameters, the enrolment), output and error output
   together, at most `ENROL_MAX_BYTES` (1 MiB) per connection, every byte other than tab,
   newline and printable ASCII shown as `?` (`tr -c`, which passes on what it has, also
-  without a newline); each connection is limited in time like the look of
+  without a newline; `head -c` and `tr` run under `stdbuf -o0`, so that each line shows
+  as the enrolment prints it, not when a stdio buffer fills or the enrolment ends
+  [Werkstatt's uellue-bot/werkstatt#46: "It would be great if I could see what is going on
+  since I have to wait a bit", the principal, 2026-12-07]); each connection is limited in
+  time like the look of
   `unpushed_report` (`timeout`: 300 s per step, 3600 s for the enrolment, which then
   ends with status 124 and a message); no hint of devvm's that names `claude`; the status
   of the remote command is `setup-dev`'s.

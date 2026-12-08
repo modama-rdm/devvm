@@ -78,6 +78,18 @@ test_add_work_clones_and_records_the_repository() {
     assert_contains "$(cat "$TMP/out")" "setup-dev"
 }
 
+# Werkstatt's uellue-bot/werkstatt#46: werkstatt create runs setup-dev itself right after
+test_add_work_without_the_next_hint() {
+    stored_vm
+    lib=$(make_remote lib)
+    load
+    DEVVM_NEXT_HINTS=0
+    add_work "$lib"
+    assert_eq "$RC" 0 "add-work: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Cloned ~/lib"
+    assert_not_contains "$(cat "$TMP/out")" "Next:"
+}
+
 test_add_work_takes_a_branch() {
     stored_vm
     lib=$(make_remote lib)
