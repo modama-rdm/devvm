@@ -28,6 +28,7 @@ free to do all of that, while its mistakes must not hit the host [README].
 | Test runner (human, script, CI) | Runs the project's tests from a known VM state and gets their exit status | 5baa2a1 |
 | Tester of a fixed commit | Keeps a long-lived VM that shares nothing with the host and receives commits by push | README, c3df199 |
 | Developer with a long-lived VM | Keeps one VM for weeks or months, across a series of branches in the same checkout, and addresses it by a name of its own | user, 2026-11-04 |
+| Agent that pushes by itself | Works in a VM made from a Git remote, with no checkout on the workstation; the VM clones its work repository and pushes from inside | uellue-bot/devvm#3 |
 | Host owner | Limits the size of the VMs that projects may create | 00393ca |
 | devvm developer | Develops and tests devvm inside a devvm VM, with nested VMs ("self-hosting") | 9671719, #1 |
 
@@ -38,7 +39,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   VMs are addressed by name. [1b229a0, README] The name is a default, not a lifetime:
   a VM may outlive its branch and be kept under a name of its own, set once per
   checkout (`devvm use`); the documentation must not suggest otherwise (a colleague
-  read "disposable" and "one per branch" as short-lived). [user, 2026-11-04]
+  read "disposable" and "one per branch" as short-lived). [user, 2026-11-04] A VM made
+  from a remote (`create --from`) has no checkout and so no branch to be named after:
+  its name is given with `-n`. [uellue-bot/devvm#3]
 - **F2 Shared checkout, like a devcontainer.** The checkout is shared read-write with
   the VM at `/workspaces/<folder>`. Files have the same owner on both sides, and commits
   made in the VM are commits in the host repository. [c3df199]
@@ -47,7 +50,10 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **F4 Further mounts** in devcontainer `mounts` syntax: host folders (read-write or
   read-only) and folders on the VM's disk ("volumes"). [c3df199]
 - **F5 Unshared mode.** A VM can also share nothing and get commits by `push` from the
-  host, which in turn `fetch`es the VM's branches. [8d96122, c3df199]
+  host, which in turn `fetch`es the VM's branches. [8d96122, c3df199] A second unshared
+  mode: a VM made from a Git remote (`create --from`) with nothing of the workstation's
+  checkouts; it clones its work repository itself, and `push` and `fetch` refuse.
+  [uellue-bot/devvm#3]
 - **F6 Ready to use after `create`**: base image, packages, the project's provisioning,
   and a snapshot "clean" to return to. `create` reports progress and the next steps.
   [b9afb11]
@@ -63,7 +69,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   F7's does (`-y` skips the question; `--no-reset` neither looks nor asks).
   [5baa2a1, uellue-bot/devvm#6, measured 2026-12-01]
 - **F9 Project configuration** committed with the project: settings, a provisioning
-  script and project-specific commands. [8d96122]
+  script and project-specific commands. [8d96122] It is read from the checkout of the
+  current folder; for a VM made from a remote, from the copy of the remote's `.devvm/`
+  stored for that VM in the pool, and from nowhere else. [uellue-bot/devvm#3]
 - **F10 Layered settings**: defaults < site < project < environment, with one exception:
   the site's size limits cannot be raised by a project. The owner: "an important point
   for a site is to set an upper limit for storage, CPU and RAM to not exhaust the host's
@@ -129,7 +137,14 @@ free to do all of that, while its mistakes must not hit the host [README].
   while CI reports success is a defect. The e2e test includes `setup-dev`, accepting the
   network dependency and the longer CI run. [5baa2a1, e71de32, f1ba365, S]
 - **N9 Trust model**: a project's `.devvm/` is code that runs on the host and in the VM,
-  like a Makefile; use devvm only in repositories you trust. [README]
+  like a Makefile; use devvm only in repositories you trust. [README] For `create
+  --from`, a remote's `.devvm/` runs on the host only after the person said, at a
+  terminal, that they trust exactly that content, or passed
+  `--trust-unread-definition`; a changed content asks again. The owner: "Maybe instead
+  add a 'do you trust this folder / remote' question like Claude does it? and `-y` to
+  override?", and on the bot's fork: "Warn, say what is what, but no refusal." A
+  checkout's `.devvm/` runs as before. [owner, 2026-12-02 and 2026-12-03, quoted in
+  Werkstatt's change d3-create-from-remote]
 
 ## Ways of working
 
