@@ -96,7 +96,7 @@ test_ssh_to_a_saved_or_paused_vm_says_so() {
 test_reset_discards_a_saved_state_before_the_revert() {
     . "$DEVVM"
     stub_vm "shut off" saved
-    out=$(cmd_reset)
+    out=$(cmd_reset -y)   # a saved VM cannot be looked into: -y skips the question
     assert_contains "$out" "Discarded the saved state"
     [ ! -e "$TMP/saved" ] || fail "the save image survived the reset"
     [ "$(grep -n managedsave-remove "$TMP/calls" | cut -d: -f1)" -lt \

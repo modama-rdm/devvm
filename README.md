@@ -81,7 +81,7 @@ devvm ls          # VMs of this project, * marks the one of this checkout; -a: a
 devvm create      # download and verify the base image, create and boot the VM, wait for
                   # cloud-init and the project's provisioning, snapshot "clean"
 devvm ssh         # log in
-devvm reset       # revert to "clean"
+devvm reset       # revert to "clean"; lists unpushed work in the VM first and asks, -y in scripts
 devvm destroy     # remove VM, disk and snapshots; asks first, -y in scripts
 ```
 
@@ -315,6 +315,23 @@ things freely inside the VM. Use `devvm reset dev` (or `devvm reset` for the cle
 snapshot, without Claude Code) to return the VM to a known state if something goes
 wrong; the shared worktree keeps its state, which git can restore.
 
+Before it reverts, `reset` looks into the running VM at every git repository directly in
+the VM user's home folder (and their linked worktrees). It lists changed or untracked
+files and commits that no remote-tracking ref contains (as the VM last saw its remotes;
+devvm does not fetch there), and asks. A repository without a remote, such as the
+checkout that `push` fills, is compared with the host repository: branches the host does
+not have are listed as "not fetched to the host" (`devvm fetch` brings them), and outside
+a host repository as "cannot be compared". If the VM is shut off, saved or paused, or
+git fails in a repository, `reset` says so and asks as well. Nothing found: no question.
+Names from the VM are shown as printable ASCII, every other character (an umlaut, say) as
+`?`, runs of spaces squeezed and each line cut at 200 characters. The VM has 30 seconds
+and 64 KiB to answer; if it does not, that is "cannot look" and `reset` asks. Without a terminal the question fails, so scripts say `devvm reset -y`. A detached
+HEAD with commits on no branch ("detached HEAD: N commits on no branch") and stashes
+("N stashes") are listed as well. Not looked at: files outside any repository, and the
+shared checkout, which is the host's. So if no repository has unpushed work, such files
+are lost without a question; when the list is not empty, the question says that
+everything else changed in the VM since the snapshot is lost as well.
+
 ## Test runs
 
 `devvm test` runs the project's tests in its VM, from the clean snapshot. Configure the
@@ -325,7 +342,9 @@ DEVVM_TEST_COMMAND="uv run pytest"
 ```
 
 ```
-devvm test                        # reset to "clean", run the tests in the checkout
+devvm test                        # reset to "clean" (asks first if the VM holds unpushed
+                                  # work, see "reset"), run the tests in the checkout
+devvm test -y ...                 # without the question; -y after -- goes to the tests
 devvm test -k slow tests/unit     # arguments are passed on, quoted as given
 devvm test --no-reset ...         # without the reset, for quick iterations
 devvm test --snapshot dev ...     # from another snapshot

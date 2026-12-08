@@ -54,10 +54,14 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **F7 Snapshots**: create, update, list, delete, and `reset` to one; after `reset` the
   VM's clock is current. Updating exists because a snapshot can be taken too early
   ("I have now a dev2 since dev was taken too early"); listing shows names, which "would
-  be relevant"; `snapshot --help` must not create a snapshot named `--help`.
-  [4ba05da, cee2fca, S]
+  be relevant"; `snapshot --help` must not create a snapshot named `--help`; `reset`
+  says what is unpushed in the VM (changed files, commits on no remote) and asks before
+  it reverts, and asks when it cannot look; `-y` skips the question. [4ba05da, cee2fca,
+  S, uellue-bot/devvm#6, measured 2026-12-01]
 - **F8 Test runs**: `devvm test` resets to a snapshot, runs the project's test command
-  with the given arguments in the checkout, and exits with its status. [5baa2a1]
+  with the given arguments in the checkout, and exits with its status; its reset asks as
+  F7's does (`-y` skips the question; `--no-reset` neither looks nor asks).
+  [5baa2a1, uellue-bot/devvm#6, measured 2026-12-01]
 - **F9 Project configuration** committed with the project: settings, a provisioning
   script and project-specific commands. [8d96122]
 - **F10 Layered settings**: defaults < site < project < environment, with one exception:
@@ -92,7 +96,7 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **N5 Predictable CLI** (from the hallway test): one devvm message instead of raw
   libvirt errors; commands refuse arguments they do not take; help on stdout with exit
   0; the error after a long usage text; a confirmation without a terminal fails and says
-  how to skip it; devvm's own words instead of virsh's output. [HT, 00393ca, a15003f]
+  how to skip it (`destroy`, `reset`, `test`); devvm's own words instead of virsh's output. [HT, 00393ca, a15003f]
 - **N6 Fail early and loudly**: commands on a missing VM fail at once, not after
   timeouts; failed provisioning makes `create` fail, with the end of the log; a waiting
   command says what it waits for. A missing mount source triggers "an actionable error
