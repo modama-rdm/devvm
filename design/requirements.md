@@ -82,6 +82,13 @@ free to do all of that, while its mistakes must not hit the host [README].
   pruning of unused base images. [4ba05da, 00393ca] Save to disk, so that a VM frees
   its RAM and CPUs and survives a host reboot, and restore; status and ls show the
   state. [user request, 2026-11-04]
+- **F14 Copying files**: `devvm cp` copies one file or folder into or out of a VM, with
+  the rules of `docker cp`: "follow docker here, as far as practical / applicable"
+  [owner, 2026-12-02; uellue-bot/devvm#5]. Without a shared folder there is no other
+  quick way, and plain `scp` fails on the host key [uellue-bot/devvm#5]. Out of a VM, a
+  folder is merged into an existing one as docker does, and `cp` stops where something
+  would be written through a link that already lies in the destination [owner,
+  2026-12-02, choice (a) of question d5-a].
 
 ## Non-functional requirements
 
@@ -114,8 +121,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   message and abort", whose remedy is to "remove the setting or fix the path", at
   `create` and before libvirt starts or reverts the VM. [4ba05da, b9afb11, S]
 - **N7 Few dependencies**: bash, git, libvirt, `virt-install`, `qemu-img`, and
-  `virtiofsd` for shares. The tests are plain bash; `shellcheck` and `python3-yaml` are
-  optional. [README]
+  `virtiofsd` for shares; for `cp` (F14), GNU `tar`, `cp` and `find` on the host and
+  `tar` and `cp` in the VM, all of Debian's base system. The tests are plain bash;
+  `shellcheck` and `python3-yaml` are optional. [README; d5]
 - **N8 Tested**: lint, unit tests without VMs, and an end-to-end test with real VMs,
   also in CI on a KVM runner. New behaviour comes with tests. A test that skips in CI
   while CI reports success is a defect. The e2e test includes `setup-dev`, accepting the

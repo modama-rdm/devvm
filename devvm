@@ -190,6 +190,37 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# docker cp's split of an argument: a VM's path is NAME:PATH or :PATH, unless it is
+# absolute or the part before the colon starts with a dot (./a:b is a local path)
+cp_vm_part() {   # ARG; prints NAME:, or nothing for a local path
+    case $1 in
+        /*|.*) return 0 ;;
+        *:*) echo "${1%%:*}:" ;;
+    esac
+}
+cp_two_vms() {
+    echo "$PROG cp: copying between two VMs is not offered: copy out to this workstation, then into the other VM." >&2
+    exit 1
+}
+
+# cp names its VM in an argument; settings are chosen by the VM's name here at start-up,
+# before the command is known, so devvm starts again with -n NAME [d5, decision 6]
+if [ "${1:-}" = cp ]; then
+    if [ -n "$(cp_vm_part "${2:-}")" ] && [ -n "$(cp_vm_part "${3:-}")" ]; then cp_two_vms; fi
+    for cp_arg in "${@:2:2}"; do
+        cp_name=$(cp_vm_part "$cp_arg")
+        cp_name=${cp_name%:}
+        [ -n "$cp_name" ] || continue
+        [[ $cp_name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "Invalid VM name: $cp_name" >&2; exit 1; }
+        if [ -z "$OPT_VM_NAME" ]; then
+            exec "$0" -n "$cp_name" "$@"
+        elif [ "$cp_name" != "$OPT_VM_NAME" ]; then
+            echo "$PROG cp: $cp_arg names the VM $cp_name, but -n names $OPT_VM_NAME" >&2
+            exit 1
+        fi
+    done
+fi
+
 # devvm updates itself from the git clone it runs from, see install.sh
 require_clone() {
     as_user git -C "$HERE" rev-parse --is-inside-work-tree > /dev/null 2>&1 ||
@@ -382,6 +413,11 @@ named after the branch, unless set with: $PROG use VM
   ssh [CMD...]      log in to the VM or run CMD there, both in the workspace;
                     no agent, X11 or local command is forwarded, -A is refused unless
                     DEVVM_SSH_FORWARD_AGENT=1 is in site.env (README)
+  cp VM:SRC DEST, cp SRC VM:DEST
+                    copy a file or folder out of or into the VM, as docker cp does
+                    (SRC/. for a folder's contents; :PATH for this checkout's VM); a
+                    relative path in the VM is relative to the VM user's home folder.
+                    Out of a VM, it stops at a link in the destination (README)
   ip                print the VM's IP address
   status [-v]       show VM state, size, workspace and snapshots; -v adds virsh's details
   start             boot the VM, restore a saved one, or continue a paused one; wait
@@ -1719,6 +1755,401 @@ cmd_fetch() {
     vm_git fetch "$DEVVM_VM_USER@$ip:$DEVVM_VM_REPO" "+refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
 }
 
+# cp: one file or folder between the workstation and a VM, by the rules of docker cp
+# [uellue-bot/devvm#5; the owner: "follow docker here, as far as practical / applicable"],
+# as a tar stream through vm_ssh. What comes out of a VM is unpacked into a new empty
+# folder first, checked, and only then merged into the destination (design/spec.md, "cp").
+
+# Where a source lands by docker's rules; prints the path, or fails with a message. KIND
+# is d for a folder, f for anything else (a link is copied as a link); CONTENTS is 1 for
+# SRC/. (the folder's contents). Also runs in the VM, for a copy into it.
+cp_target() {   # DEST KIND CONTENTS NAME
+    local dest=$1 kind=$2 contents=$3 name=$4 base
+    base=${dest%/}
+    [ -n "$base" ] || base=/
+    if [ -d "$dest" ]; then
+        if [ "$kind" = d ] && [ "$contents" = 1 ]; then echo "$dest"; else echo "${dest%/}/$name"; fi
+    elif [ -e "$base" ] || [ -L "$base" ]; then
+        if [ "$kind" = d ]; then echo "cannot copy a folder onto the file $base" >&2; return 1; fi
+        if [ "$base" != "$dest" ]; then echo "$base is not a folder" >&2; return 1; fi
+        echo "$dest"
+    elif [ "$base" != "$dest" ] && [ "$kind" != d ]; then
+        echo "the folder $dest does not exist" >&2; return 1
+    elif [ ! -d "$(dirname -- "$base")" ]; then
+        echo "the folder $(dirname -- "$base") does not exist; cp does not create it" >&2; return 1
+    else
+        echo "$base"
+    fi
+}
+
+# The links among what was unpacked into ROOT, the folder the copy goes into; COPY is the
+# copied entry in ROOT, "." for a folder's contents. As docker cp does, a relative link
+# whose target lies outside ROOT is refused (tried with Docker 26.1.5: "invalid
+# symlink"); an absolute one, or one that leads out of COPY, is kept. Prints a line
+# "refused: REL -> TARGET" or "kept: REL -> TARGET" for each; returns 1 if one is
+# refused, 2 if the links cannot be listed. ROOT itself is resolved with its links
+# followed: DEST can pass through a link of the person's, and the check must be made
+# where the copy really lands (review of 2026-12-03: x/d/../n slipped past it). Below
+# ROOT it is lexical, as docker's check is: the links are not followed. Also runs in
+# the VM.
+cp_links() {   # ROOT COPY
+    local root copy rel t abs line refused=0
+    root=$(realpath -e -- "$1") || return 2
+    copy=$(realpath -m -s -- "$root/$2") || return 2
+    while IFS= read -r -d '' rel; do
+        t=$(readlink -- "$root/$rel") || return 2
+        # One line each: a newline in a name or target is printed as ?, as vm_text does
+        line="${rel//$'\n'/?} -> ${t//$'\n'/?}"
+        case $t in
+            /*) echo "kept: $line" ;;
+            *)
+                abs=$(realpath -m -s -- "$root/$(dirname -- "$rel")/$t") || return 2
+                case $abs/ in
+                    "$copy"/*) ;;
+                    "$root"/*) echo "kept: $line" ;;
+                    *) echo "refused: $line"; refused=1 ;;
+                esac ;;
+        esac
+    done < <(find "$root" -type l -printf '%P\0')
+    wait "$!" || return 2
+    [ "$refused" = 0 ]
+}
+
+# Runs in the VM, as the argument of bash -c: sends PATH, or the contents of the folder
+# PATH if CONTENTS is 1, as a tar stream. A relative PATH is relative to the home folder.
+CP_OUT_SCRIPT=$(cat <<'EOS'
+p=$1 contents=$2
+if [ "$contents" = 1 ]; then
+    [ -d "$p" ] || exit 4
+    exec tar -C "$p" -cf - .
+fi
+[ -e "$p" ] || [ -L "$p" ] || exit 3
+exec tar -C "$(dirname -- "$p")" -cf - -- "$(basename -- "$p")"
+EOS
+)
+
+# Runs in the VM after cp_target, as the argument of bash -c: unpacks the tar stream on
+# stdin into a new folder beside the destination, then brings it to its place. What it
+# overwrites is the VM's own [d5, decision 5].
+CP_IN_SCRIPT=$(cat <<'EOS'
+set -euo pipefail
+dest=$1 kind=$2 contents=$3 name=$4
+target=$(cp_target "$dest" "$kind" "$contents" "$name")
+if [ -d "$dest" ]; then where=$dest; else where=$(dirname -- "$target"); fi
+stage=$(mktemp -d -- "$where/.devvm-cp.XXXXXX")
+trap 'chmod -R u+rwX -- "$stage"; rm -rf -- "${stage:?}"' EXIT
+entry=$name copy=$name
+if [ "$contents" = 1 ]; then entry=c copy=.; mkdir "$stage/c"; fi
+tar -x -C "$stage${contents:+/c}" --warning=no-timestamp
+rc=0
+links=$(cp_links "$stage${contents:+/c}" "$copy") || rc=$?
+if [ "$rc" = 2 ]; then
+    echo "stopped: the links in what was sent cannot be listed; nothing was written."
+    exit 1
+elif [ "$rc" != 0 ]; then
+    echo "stopped: a relative link leads out of the folder the copy goes into, which docker cp refuses too; nothing was written:"
+    printf '%s\n' "$links" | sed -n 's/^refused: //p'
+    exit 1
+fi
+cp -a --remove-destination -T -- "$stage/$entry" "$target"
+if [ -n "$links" ]; then
+    echo "kept as links that lead out of what was copied:"
+    printf '%s\n' "$links" | sed 's/^kept: //'
+fi
+EOS
+)
+
+CP_STAGE='' CP_TMP=''   # the new folder for what comes from the VM; a folder for messages
+cp_cleanup() {
+    if [ -n "$CP_STAGE" ]; then
+        # A folder the VM sent without write permission cannot be emptied otherwise
+        as_user chmod -R u+rwX -- "$CP_STAGE" 2> /dev/null || true
+        as_user rm -rf -- "${CP_STAGE:?}"
+    fi
+    [ -z "$CP_TMP" ] || rm -rf -- "${CP_TMP:?}"
+    CP_STAGE='' CP_TMP=''
+}
+
+# Text from the VM, from FILE, as data: at most 20 lines, of printable ASCII only
+cp_print_vm_text() {   # FILE
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '  %s\n' "$(fit "$(vm_text "$line")")" >&2
+    done < <(head -c 8192 "$1" | head -n 20)
+}
+
+cp_usage() {
+    echo "Usage: $PROG [-n VM] cp VM:SRC DEST, or $PROG [-n VM] cp SRC VM:DEST" >&2
+    echo "(:PATH for the VM of this checkout; a local path with a colon starts with / or ./)" >&2
+    exit 1
+}
+
+# The last part of SRC, which is the name of what is copied; not ".", ".." or "/"
+cp_source_name() {   # SRC
+    local name
+    name=$(basename -- "$1")
+    case $name in
+        ""|.|..|/)
+            echo "$PROG cp: name a file or folder as SRC, not \"$1\"; for the contents of a folder, end it with /." >&2
+            exit 1 ;;
+    esac
+    echo "$name"
+}
+
+cp_out() {   # PATH (in the VM) DEST
+    local src=$1 dest=$2 contents='' name=c entry base where n odd kind target rel ps=(0 0)
+    if [[ $src == */. ]]; then
+        contents=1
+        src=${src%/.}
+        [ -n "$src" ] || src=/
+    else
+        # Its own check: errexit is off where cp is called in a condition, and with an
+        # empty name the VM would send its whole /
+        name=$(cp_source_name "$src") || exit 1
+    fi
+    # The destination as typed must not be a link: an earlier copy from the VM can have
+    # left it, and a copy through it would write wherever it leads [d5, decision 4c].
+    # Every trailing / and /. goes first: x/d// and x/d/. lead through the link x/d too.
+    base=$dest
+    while :; do
+        case $base in
+            */) base=${base%/} ;;
+            */.) base=${base%/.} ;;
+            *) break ;;
+        esac
+    done
+    [ -n "$base" ] || base=/
+    # From here on, DEST is the path without them; a trailing / still means a folder
+    [ "$base" = "$dest" ] || [ "$base" = / ] || dest=$base/
+    if [ -L "$base" ]; then
+        echo "$PROG cp: stopped: $base is a link; cp writes nothing through a link in the destination, and nothing was written." >&2
+        # The path it leads to is printed as it is only where it exists, as the person's
+        # own; otherwise it may be a name the VM chose
+        local leads_to
+        leads_to=$(readlink -f -- "$base" || true)
+        if [ -d "$leads_to" ]; then
+            echo "If you mean the folder it leads to, type that folder: $leads_to" >&2
+        elif [ -e "$leads_to" ]; then
+            echo "If you mean the file it leads to, type that file: $leads_to" >&2
+        else
+            echo "It leads to $(vm_text "$(readlink -m -- "$base" || true)"), which does not exist." >&2
+        fi
+        exit 1
+    fi
+    # The folder the copy writes into, as shown in messages: without a trailing /
+    if [ -d "$dest" ]; then where=$base; else where=$(dirname -- "$base"); fi
+    [ -d "$where" ] || { echo "$PROG cp: the folder $where does not exist; cp does not create it" >&2; exit 1; }
+    if ! as_user test -w "$where"; then
+        echo "$PROG cp: cannot write into the folder $where; nothing was copied." >&2
+        exit 1
+    fi
+
+    # Unpacked by the invoking user, never root under sudo, into a new empty folder [d5,
+    # decision 3]. Owner and mode are not taken from the stream, so that a setuid or setgid
+    # bit is not kept, also where devvm runs as root itself (review of 2026-12-03)
+    CP_STAGE=$(as_user mktemp -d -- "${where%/}/.devvm-cp.XXXXXX") || {
+        echo "$PROG cp: cannot make a new folder in $where; nothing was copied." >&2
+        exit 1
+    }
+    entry=$name
+    if [ "$contents" = 1 ]; then entry=c; as_user mkdir "$CP_STAGE/c"; fi
+    if vm_ssh "bash -c $(printf %q "$CP_OUT_SCRIPT") devvm-cp $(printf '%q ' "$src" "$contents")" 2> "$CP_TMP/vm" |
+            as_user tar -x -C "$CP_STAGE${contents:+/c}" --warning=no-timestamp \
+                --no-same-owner --no-same-permissions 2> "$CP_TMP/tar"; then
+        :
+    else
+        ps=("${PIPESTATUS[@]}")
+    fi
+    # The VM's script exits 3 for a missing source, 4 for SRC/. that is no folder
+    if [ "${ps[0]}" = 3 ] || [ "${ps[0]}" = 4 ]; then
+        if [ "${ps[0]}" = 3 ]; then
+            echo "$PROG cp: no file or folder $src in $DEVVM_VM_NAME; nothing was copied." >&2
+        else
+            echo "$PROG cp: no folder $src in $DEVVM_VM_NAME; nothing was copied." >&2
+        fi
+        case $src in
+            *[*?[]*) echo "Wildcards are not expanded: copy the folder, or FOLDER/. for what is in it." >&2 ;;
+        esac
+        exit 1
+    fi
+    # A warning of tar's (e.g. a leading / removed from a member's name) is a stop too
+    if [ "${ps[0]}" != 0 ] || [ "${ps[1]}" != 0 ] || [ -s "$CP_TMP/tar" ]; then
+        echo "$PROG cp: $src could not be copied out of $DEVVM_VM_NAME; nothing was written. The VM and tar said:" >&2
+        cp_print_vm_text "$CP_TMP/vm"
+        cp_print_vm_text "$CP_TMP/tar"
+        exit 1
+    fi
+    [ ! -s "$CP_TMP/vm" ] || cp_print_vm_text "$CP_TMP/vm"
+
+    # Exactly the one entry that was asked for
+    n=$(find "$CP_STAGE" -mindepth 1 -maxdepth 1 -printf . | wc -c)
+    if [ "$n" != 1 ] || { [ ! -e "$CP_STAGE/$entry" ] && [ ! -L "$CP_STAGE/$entry" ]; }; then
+        echo "$PROG cp: what $DEVVM_VM_NAME sent is not just $name; nothing was written." >&2
+        exit 1
+    fi
+    # The checks below need every entry: a folder that its owner cannot read (mode 000)
+    # would hide what is in it, so find's failure is a stop too
+    if ! find "$CP_STAGE" ! -type f ! -type d ! -type l -printf '%P\0' > "$CP_TMP/odd" 2> "$CP_TMP/find" ||
+            ! find "$CP_STAGE/$entry" -printf '%y %P\0' > "$CP_TMP/places" 2>> "$CP_TMP/find" ||
+            ! find "$CP_STAGE" ! -type l \( -type d ! -perm -u=rx -o ! -type d ! -perm -u=r \) \
+                -printf '%P\0' > "$CP_TMP/unreadable" 2>> "$CP_TMP/find"; then
+        echo "$PROG cp: what $DEVVM_VM_NAME sent cannot be read through; nothing was written. find said:" >&2
+        cp_print_vm_text "$CP_TMP/find"
+        exit 1
+    fi
+    # Only regular files, folders and links [d5, decision 4e]: a FIFO makes the next
+    # recursive read of its folder hang
+    odd=$(head -z -n 1 "$CP_TMP/odd" | tr -d '\0')
+    if [ -n "$odd" ]; then
+        [ "$contents" != 1 ] || odd=$src/${odd#c/}
+        echo "$PROG cp: stopped: $(fit "$(vm_text "$odd")") from $DEVVM_VM_NAME is no file, folder or link; nothing was written." >&2
+        exit 1
+    fi
+    # A folder its owner cannot search (e.g. 600) or a file they cannot read: find lists
+    # it, but cp would fail in the middle of the merge
+    odd=$(head -z -n 1 "$CP_TMP/unreadable" | tr -d '\0')
+    if [ -n "$odd" ]; then
+        [ "$contents" != 1 ] || odd=$src/${odd#c/}
+        echo "$PROG cp: stopped: $(fit "$(vm_text "$odd")") from $DEVVM_VM_NAME cannot be read (its mode lacks r, or x for a folder); nothing was written." >&2
+        exit 1
+    fi
+    # Links that lead out of the folder the copy goes into, as docker cp refuses them
+    local copy=$entry rc=0
+    [ "$contents" != 1 ] || copy=.
+    cp_links "$CP_STAGE${contents:+/c}" "$copy" > "$CP_TMP/links" 2> "$CP_TMP/find" || rc=$?
+    if [ "$rc" = 2 ]; then
+        echo "$PROG cp: the links in what $DEVVM_VM_NAME sent cannot be listed; nothing was written. find said:" >&2
+        cp_print_vm_text "$CP_TMP/find"
+        exit 1
+    elif [ "$rc" != 0 ]; then
+        echo "$PROG cp: stopped: a relative link from $DEVVM_VM_NAME leads out of the folder the copy goes into, which docker cp refuses too; nothing was written:" >&2
+        sed -n 's/^refused: //p' "$CP_TMP/links" > "$CP_TMP/refused"
+        cp_print_vm_text "$CP_TMP/refused"
+        exit 1
+    fi
+    if [ -d "$CP_STAGE/$entry" ] && [ ! -L "$CP_STAGE/$entry" ]; then kind=d; else kind=f; fi
+    target=$(cp_target "$dest" "$kind" "$contents" "$name" 2> "$CP_TMP/target") || {
+        echo "$PROG cp: $(cat "$CP_TMP/target"); nothing was written." >&2
+        exit 1
+    }
+    # Every place where a file or folder would be written, the entry's own included: a
+    # link there stops the copy [d5, decision 4a]. Folders come before what is in them,
+    # so a link at any depth is met before anything below it. A link from the VM
+    # replaces a link of the same name (cp --remove-destination) and is not followed.
+    local line type t clash existing=()
+    while IFS= read -r -d '' line; do
+        type=${line%% *} rel=${line#* }
+        t=$target${rel:+/$rel}
+        clash=''
+        if [ "$type" = l ]; then
+            # replaced, unless a folder lies there (cp cannot put a link in its place)
+            [ -L "$t" ] || [ ! -d "$t" ] || clash="a folder, where the copy has a link"
+        elif [ -L "$t" ]; then
+            echo "$PROG cp: stopped: $target$(fit "$(vm_text "${rel:+/$rel}")") is a link in the destination, where the copy would write; nothing was written." >&2
+            echo "Remove the link, or copy to another place." >&2
+            exit 1
+        elif [ "$type" = d ]; then
+            if [ -d "$t" ]; then existing+=("$rel"); elif [ -e "$t" ]; then clash="a file, where the copy has a folder"; fi
+        elif [ -d "$t" ]; then
+            clash="a folder, where the copy has a file"
+        fi
+        # cp -a would write part and then refuse (review of 2026-12-03)
+        if [ -n "$clash" ]; then
+            echo "$PROG cp: stopped: $target$(fit "$(vm_text "${rel:+/$rel}")") is $clash; nothing was written." >&2
+            exit 1
+        fi
+    done < "$CP_TMP/places"
+    # A folder that exists keeps its mode: cp -a would give it the VM's (review of
+    # 2026-12-03: ./x at 700 became 775)
+    for rel in "${existing[@]}"; do
+        as_user chmod --reference="$target${rel:+/$rel}" -- "$CP_STAGE/$entry${rel:+/$rel}"
+    done
+    if ! as_user cp -a --remove-destination -T -- "$CP_STAGE/$entry" "$target" 2> "$CP_TMP/cp"; then
+        echo "$PROG cp: copying into $target failed; part of it may have been written. cp said:" >&2
+        cp_print_vm_text "$CP_TMP/cp"
+        exit 1
+    fi
+    if [ -s "$CP_TMP/links" ]; then
+        echo "$PROG cp: kept as links that lead out of what was copied (not followed):" >&2
+        sed 's/^kept: //' "$CP_TMP/links" > "$CP_TMP/kept"
+        cp_print_vm_text "$CP_TMP/kept"
+    fi
+}
+
+cp_in() {   # SRC PATH (in the VM)
+    local src=$1 dest=$2 contents='' name=c kind=d tar_args ps=(0 0)
+    [ -n "$dest" ] || { echo "$PROG cp: name a path in the VM after the colon" >&2; exit 1; }
+    if [[ $src == */. ]]; then
+        contents=1
+        src=${src%/.}
+        [ -n "$src" ] || src=/
+        [ -d "$src" ] || { echo "$PROG cp: no folder $src on this workstation; nothing was copied." >&2; exit 1; }
+        tar_args=(-C "$src" -cf - .)
+    else
+        name=$(cp_source_name "$src") || exit 1   # its own check, as in cp_out
+        [ -e "$src" ] || [ -L "$src" ] || { echo "$PROG cp: no file or folder $src on this workstation; nothing was copied." >&2; exit 1; }
+        [ -d "$src" ] && [ ! -L "$src" ] || kind=f
+        tar_args=(-C "$(dirname -- "$src")" -cf - -- "$name")
+    fi
+    if as_user tar "${tar_args[@]}" 2> "$CP_TMP/tar" |
+            vm_ssh "bash -c $(printf %q "$(declare -f cp_target cp_links); $CP_IN_SCRIPT") devvm-cp $(printf '%q ' "$dest" "$kind" "$contents" "$name")" > "$CP_TMP/vm" 2>&1; then
+        :
+    else
+        ps=("${PIPESTATUS[@]}")
+    fi
+    if [ "${ps[0]}" != 0 ] || [ "${ps[1]}" != 0 ]; then
+        echo "$PROG cp: $src could not be copied into $DEVVM_VM_NAME:" >&2
+        if [ -s "$CP_TMP/vm" ]; then cp_print_vm_text "$CP_TMP/vm"; else sed 's/^/  /' "$CP_TMP/tar" >&2; fi
+        exit 1
+    fi
+    [ ! -s "$CP_TMP/vm" ] || cp_print_vm_text "$CP_TMP/vm"
+}
+
+cmd_cp() {
+    local arg from_vm to_vm rest
+    for arg in "$@"; do
+        case $arg in
+            -*)
+                echo "$PROG cp: cp takes no options (such as -r, -a or -L): it copies a folder with everything in it, as it is, and a link as a link. A local path that starts with - is written ./$arg." >&2
+                exit 1 ;;
+        esac
+    done
+    [ $# -eq 2 ] || cp_usage
+    from_vm=$(cp_vm_part "$1")
+    to_vm=$(cp_vm_part "$2")
+    # Exactly one side in a VM
+    if [ -n "$from_vm" ] && [ -n "$to_vm" ]; then cp_two_vms; fi
+    [ -n "$from_vm" ] || [ -n "$to_vm" ] || cp_usage
+    # No shell expands the path in the VM: devvm passes it as it is
+    for arg in "$@"; do
+        [ -n "$(cp_vm_part "$arg")" ] || continue
+        rest=${arg#*:}
+        # shellcheck disable=SC2088  # a literal ~ is what is looked for
+        case $rest in
+            "~"|"~/"*)
+                rest=${rest#\~}; rest=${rest#/}
+                echo "$PROG cp: ~ is not expanded in the VM, and a relative path there is relative to the VM user's home folder already: type $(cp_vm_part "$arg")${rest:-.}" >&2
+                exit 1 ;;
+        esac
+    done
+    require_vm
+    require_ip > /dev/null   # a VM that is off, saved or paused: the message of devvm ssh
+    # In a subshell, so that the clean-up trap stays this command's
+    (
+        trap cp_cleanup EXIT
+        trap 'exit 1' INT TERM QUIT HUP
+        # The messages of tar, find and cp in plain ASCII: in a UTF-8 locale they quote
+        # with characters that vm_text shows as ???
+        export LC_ALL=C
+        CP_TMP=$(mktemp -d)
+        if [ -n "$from_vm" ]; then
+            cp_out "${1#*:}" "$2"
+        else
+            cp_in "$1" "${2#*:}"
+        fi
+    )
+}
+
 # The project's tests, in a VM reset to a snapshot, with the checkout as on the host:
 # shared, or pushed (the branch checked out here) for a VM without a shared checkout.
 # The command runs in a login shell, with the PATH of an interactive session (e.g.
@@ -1815,6 +2246,7 @@ case "${1:-}" in
     push) shift; [ $# -le 1 ] || { echo "push takes at most one ref, got: $*" >&2; exit 1; }
           require_vm; cmd_push "$@" ;;
     fetch) no_args fetch "${@:2}"; require_vm; cmd_fetch ;;
+    cp) shift; cmd_cp "$@" ;;
     test) shift; cmd_test "$@" ;;
     setup-dev) no_args setup-dev "${@:2}"; require_vm; cmd_setup_dev ;;
     -h|--help|help) usage ;;
