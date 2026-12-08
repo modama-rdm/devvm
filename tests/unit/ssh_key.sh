@@ -7,7 +7,8 @@
 
 stub_ssh() {
     require_ip() { echo 192.0.2.1; }
-    ssh() { printf '%s\n' "$*"; }
+    # -G is the probe of vm_ssh: a configuration that forwards nothing
+    ssh() { case " $* " in *" -G "*) printf 'forwardagent no\nforwardx11 no\npermitlocalcommand no\n' ;; *) printf '%s\n' "$*" ;; esac; }
     mkdir -p "$DEVVM_POOL_DIR"
     : > "$KNOWN_HOSTS"
 }

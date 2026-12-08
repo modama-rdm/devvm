@@ -253,7 +253,8 @@ test_a_stalled_vm_is_cut_off() {
 
 test_vm_ssh_runs_the_prefix_before_ssh() {
     . "$DEVVM"
-    as_user() { echo "$*"; }
+    # ssh -G, the probe of vm_ssh, gets a configuration that forwards nothing
+    as_user() { case " $* " in *" -G "*) printf 'forwardagent no\nforwardx11 no\npermitlocalcommand no\n' ;; *) echo "$*" ;; esac; }
     require_ip() { echo 192.0.2.1; }
     KNOWN_HOSTS=$TMP/kh; touch "$KNOWN_HOSTS"
     assert_contains "$(SSH_PREFIX='timeout 5' vm_ssh true)" "timeout 5 ssh "

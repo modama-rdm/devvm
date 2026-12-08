@@ -116,6 +116,25 @@ EOF
     "$DEVVM" ssh tail -n 1 /var/log/cloud-init-output.log > /dev/null
     assert_eq "$("$DEVVM" ssh "cat ~/provisioned")" provisioned "provisioning"
 
+    step "no agent is forwarded: harmless inputs of uellue-bot/devvm#4"
+    # ssh reads the home of the user database, not $HOME: -F stands for a ~/.ssh/config
+    # that forwards the agent to all hosts; the agent of this test is running
+    printf 'Host *\n    ForwardAgent yes\n' > "$TMP/forwarding_config"
+    [ -n "${SSH_AUTH_SOCK:-}" ] || fail "no agent is running"
+    # shellcheck disable=SC2016  # expanded in the VM
+    local socket_or_none='echo ${SSH_AUTH_SOCK:-none}' has_socket='test -n "$SSH_AUTH_SOCK"'
+    assert_eq "$("$DEVVM" ssh -F "$TMP/forwarding_config" "$socket_or_none")" none "agent socket in the VM"
+    rc=0
+    "$DEVVM" ssh -A true > "$TMP/forward.log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "devvm ssh -A was not refused"
+    assert_contains "$(cat "$TMP/forward.log")" "DEVVM_SSH_FORWARD_AGENT=1"
+    cp "$HOME/.config/devvm/site.env" "$TMP/site.env.before"
+    echo DEVVM_SSH_FORWARD_AGENT=1 >> "$HOME/.config/devvm/site.env"
+    "$DEVVM" ssh -A "$has_socket" 2> "$TMP/forward.log" || fail "-A did not forward where the site allows it"
+    assert_contains "$(cat "$TMP/forward.log")" "every process in the VM can use your keys"
+    assert_eq "$("$DEVVM" ssh -F "$TMP/forwarding_config" "$socket_or_none")" none "agent socket in the VM, without -A, where -A is allowed"
+    cp "$TMP/site.env.before" "$HOME/.config/devvm/site.env"
+
     step "shared workspace"
     assert_eq "$("$DEVVM" ssh pwd)" /workspaces/repo "ssh CMD runs in the workspace"
     "$DEVVM" ssh "touch from-vm"

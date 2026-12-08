@@ -10,6 +10,7 @@
 # create writes into the VM moves to $TMP/ws
 stub_ssh() {
     require_vm() { :; }
+    require_ip() { echo 192.0.2.1; }   # for the check of the arguments, ssh -G
     vm_ssh() { printf '%s\n' "$*" > "$TMP/ssh-args"; (cd "$HOME" && bash -c "$*"); }
     mkdir -p "$TMP/ws"
     WS_PROFILE=$TMP/profile.sh

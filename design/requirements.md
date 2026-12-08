@@ -86,8 +86,14 @@ free to do all of that, while its mistakes must not hit the host [README].
 ## Non-functional requirements
 
 - **N1 The VM protects the host system.** No host credentials go into the VM, except a
-  Claude Code token on opt-in, and no SSH agent forwarding. Upstream pushes happen on
-  the host. [README, be74a09]
+  Claude Code token on opt-in, and no SSH agent forwarding: devvm's connections set
+  `ForwardAgent=no`, `ForwardX11=no` and `PermitLocalCommand=no` against the user's SSH
+  configuration, and `devvm ssh -A` is refused, with one exception: a workstation whose
+  `site.env` has `DEVVM_SSH_FORWARD_AGENT=1` allows `-A`, with a warning. Upstream
+  pushes happen on the host. [README, be74a09, uellue-bot/devvm#4; owner, 2026-12-02:
+  "Make the state off, refused the default, and say how to enable when refused, and
+  short reference why that is maybe not the best idea."; "Warning on `-A` would be
+  enough IMO."]
 - **N2 Verified SSH**, not trust-on-first-use; a re-created VM keeps its identity.
   [README]
 - **N3 Reproducible VMs**: the base image is pinned to a release and checksum-verified.
@@ -146,7 +152,8 @@ From the owner, in the sessions [S]:
 - The share supports no POSIX ACLs or `chattr`; volumes cover that. [c3df199]
 - Mounts are fixed when the VM is created. [README]
 - `devvm ssh CMD` is plain `ssh` apart from its directory: no login shell, arguments
-  re-parsed. [HT, README] It runs in the workspace, where a login starts: a first user
+  re-parsed; arguments that begin with an option are first checked with `ssh -G`, and
+  refused if they switch on agent or X11 forwarding (N1). [HT, README, uellue-bot/devvm#4] It runs in the workspace, where a login starts: a first user
   ran `devvm ssh ./test.sh` and got "No such file or directory". [owner, 2026-11-07,
   hallway test 2026-11-07]
 - Branch names that differ only in non-alphanumeric characters (`a/b`, `a-b`) map to
