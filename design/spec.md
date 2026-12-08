@@ -120,7 +120,8 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 - The host's git `user.name` and `user.email`; login shells `cd` into the workspace,
   through `/etc/profile.d/devvm-workspace.sh`. `devvm ssh CMD` sources the same script
   before CMD, so that it starts where a login does, also on a VM named with `-n`.
-  Arguments that begin with `-` go to ssh unchanged, since only ssh knows where the
+  Arguments that begin with `-` go to ssh, after a check of what ssh makes of them (see
+  "SSH and remote execution"), since only ssh knows where the
   command starts among its options; a VM without the script stays in the home
   directory. [owner, 2026-11-07, hallway test 2026-11-07]
 
@@ -155,6 +156,9 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 - All connections use `UserKnownHostsFile=<pool>/<name>.known_hosts`,
   `HostKeyAlias=<name>`, `StrictHostKeyChecking=yes`: verified from the first
   connection and independent of the DHCP address. [README]
+- All connections, git's too, start with `ForwardAgent=no`, `ForwardX11=no`,
+  `PermitLocalCommand=no`; with `ssh`, the first value obtained holds, so they beat
+  `~/.ssh/config`. [uellue-bot/devvm#4]
 - The private key beside `DEVVM_SSH_PUBKEY_FILE` (the same path without `.pub`), when it
   exists, is passed with `-i` to every connection, also git's. Without it, ssh offers
   only the keys of `~/.ssh` and of an agent, so a key elsewhere would fail with
@@ -164,8 +168,32 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 - `vm_run SCRIPT ARGS` sends a local script as an argument of `bash -c`, not on stdin:
   a command in it that reads stdin (`docker compose exec` without `-T`) would swallow
   the rest of the script. [39a94bc]
-- No agent forwarding: while a forwarded session is open, every process of the VM user,
-  including an agent in another terminal, could push anywhere the key may push. [README]
+- No agent forwarding, enforced: while a forwarded session is open, every process of the
+  VM user, including an agent in another terminal, could push anywhere the key may push.
+  [README] What was tried with OpenSSH 10.0p2 and `ssh -G`: `-o ForwardAgent=no` holds
+  against a configuration file and against a later `-o`; the flags `-A` and `-X` beat
+  `-o` in any order and also after the host or inside a group (`-tA`). So `devvm ssh`
+  with arguments that begin with an option asks `ssh -G` (same options and arguments)
+  and refuses unless forwardx11 and permitlocalcommand are `no` and forwardagent is
+  `no`, or `-A` is allowed: `DEVVM_SSH_FORWARD_AGENT=1`, read from `site.env` only, by a
+  subshell that sources the file itself after the environment is restored, then with a
+  one-line warning. Also tried: a `ForwardAgent` with a socket path or a variable name
+  in the configuration beats `-o ForwardAgent=no`, so every connection (`vm_ssh`,
+  `vm_git`) asks `ssh -G` first, once per run for the same arguments; only `no` passes
+  without the site's line, `yes` means `-A`, any other value is refused, naming the line.
+  `-V` and `-Q` print no configuration and are told so. Into an agent machine (d7) `-A`
+  is refused whatever the line says; until d7 exists, `vm_is_agent_machine` answers no.
+  Port forwardings are not touched (the README documents `-L`); a Unix-socket forward
+  (`-R /tmp/a.sock:$SSH_AUTH_SOCK`) does what `-A` does and is not refused: documented,
+  not guarded [owner, 2026-12-03]. devvm guards its own connections only; a person's own
+  `ssh` to the VM's address takes whatever their configuration says: "we just let them"
+  [owner, 2026-12-03]. `HOME` set
+  to a folder with another `site.env`, or an exported shell function in the user's own
+  environment that changes the answer, is the user's own doing and accepted. A project's
+  `commands.sh` is code that devvm runs and can set the line; guarding that is the trust
+  question of `create --from` (d3). `-K` (GSSAPI delegation) is outside the three
+  options. `SSH_PREFIX` is set empty at the top and never taken from the environment.
+  [uellue-bot/devvm#4; owner, 2026-12-02; review of the draft]
 
 ## wait
 
