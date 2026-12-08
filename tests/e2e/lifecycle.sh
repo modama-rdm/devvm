@@ -140,6 +140,37 @@ EOF
     "$DEVVM" ssh "touch from-vm"
     [ -O from-vm ] || fail "file from the VM missing or not owned by $(id -un)"
 
+    step "cp: a file and a folder into the VM and back out [uellue-bot/devvm#5]"
+    mkdir -p "$TMP/cp/site/sub" "$TMP/cp/site/empty"
+    echo report > "$TMP/cp/report.md"; chmod 640 "$TMP/cp/report.md"
+    echo one > "$TMP/cp/site/with space"
+    printf '#!/bin/sh\n' > "$TMP/cp/site/sub/run"; chmod 755 "$TMP/cp/site/sub/run"
+    ln -s 'with space' "$TMP/cp/site/link"
+    "$DEVVM" cp "$TMP/cp/report.md" :back.md
+    assert_eq "$("$DEVVM" ssh "stat -c '%a %s' ~/back.md")" "640 7" "back.md in the VM"
+    "$DEVVM" cp :back.md "$TMP/cp/again.md"
+    cmp "$TMP/cp/report.md" "$TMP/cp/again.md" || fail "the file came back changed"
+    "$DEVVM" cp "$TMP/cp/site" :site
+    "$DEVVM" cp :site "$TMP/cp/site-back"
+    tree() { (cd "$1" && find . -printf '%p %y %m %l\n' | sort && find . -type f -exec md5sum {} + | sort); }
+    assert_eq "$(tree "$TMP/cp/site-back")" "$(tree "$TMP/cp/site")" "the folder after the round trip"
+
+    step "cp: the second copy through a link stops (harmless input of d5)"
+    mkdir "$TMP/cp/outside-marker"
+    # shellcheck disable=SC2088  # the VM's shell expands the tilde
+    "$DEVVM" ssh "mkdir ~/out && ln -s ../outside-marker ~/out/d"
+    "$DEVVM" cp :out "$TMP/cp/x"
+    assert_eq "$(readlink "$TMP/cp/x/d")" ../outside-marker "the link after the first copy"
+    # shellcheck disable=SC2088
+    "$DEVVM" ssh "rm ~/out/d && mkdir ~/out/d && touch ~/out/d/f ~/out/g"
+    rc=0
+    "$DEVVM" cp :out/. "$TMP/cp/x" > "$TMP/cp.log" 2>&1 || rc=$?
+    cat "$TMP/cp.log"
+    [ "$rc" -ne 0 ] || fail "the second copy did not stop"
+    assert_contains "$(cat "$TMP/cp.log")" "$TMP/cp/x/d is a link"
+    [ -z "$(ls -A "$TMP/cp/outside-marker")" ] || fail "written through the link"
+    [ ! -e "$TMP/cp/x/g" ] || fail "x/g was written"
+
     step "setup-dev: screenshot tools, kaizen and its companions"
     "$DEVVM" setup-dev
     "$DEVVM" ssh dpkg -s xvfb xterm xdotool imagemagick > /dev/null || fail "tools not installed"
