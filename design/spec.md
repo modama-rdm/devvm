@@ -285,6 +285,20 @@ decision its source; the principal's answers 74 and 76 there]
   key kept, a machine made again cannot be told from the old one). The hints after
   `create` name `setup-dev`, say that no git identity and no Claude token were placed,
   and name no `claude`.
+- **Further work repositories** [Werkstatt's change w2-several-repositories, D4; the
+  principal, question 6 there: "sounds about right!"]. `devvm -n VM add-work REMOTE
+  [--branch B]`, on a VM whose stored definition says `agent=1` and that is marked,
+  checks `REMOTE` with `check_remote` and the branch with `plain_ref`, names the checkout
+  with `work_repo_name`, refuses a name equal, letters compared without case, to the
+  definition's `repo` or to an added repository's (nothing is cloned), and clones as
+  `create` does (`git clone [-b B] -- REMOTE ~/<name>`, no prompt, no forwarded agent,
+  output as printable ASCII). It appends `added=<remote> <branch or -> <yes|no>` to the
+  definition's `source` (replaced whole through a new file); the line of a failed clone
+  is replaced where it stands when the same remote is added again, so the order of the
+  repositories, which the enrolment's pairs and Werkstatt's `rules_<n>` follow, stays (review of
+  w2, finding 4). `status` prints a line `Added:` per
+  such line after `Workspace:`. Each line is checked again in those forms where it is
+  read. Nothing of the added repository's `.devvm/` is read.
 
 ### cloud-init
 
@@ -647,7 +661,11 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
 - I3: as the VM's user, `cd` to the tree, `./<script> --vm <name> --commit <id>
   --checkout ~/<repo> --upstream <remote>` [`--params <file>`] [`--claude-token-stdin`],
   each value quoted for the VM's shell; `<repo>` and `<remote>` from the stored
-  definition (`repo`, `remote`); without a definition `setup-dev` stops.
+  definition (`repo`, `remote`); without a definition `setup-dev` stops. Then one pair
+  `--checkout ~/<name> --upstream <remote>` per line `added=` of the definition's
+  `source` (add-work, above), in the file's order, whether or not that clone exists; the
+  lines are checked before anything is fetched or sent, and one out of form stops
+  `setup-dev`. [Werkstatt's change w2-several-repositories, D5]
 - I4: with `--claude-token-file FILE` the file's content is the standard input,
   otherwise `/dev/null`; ssh gets no `-t`, and every connection of `setup-dev` gets `-o
   RequestTTY=no`, which wins over `RequestTTY` in the person's ssh configuration (one e2e

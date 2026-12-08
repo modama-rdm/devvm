@@ -570,7 +570,9 @@ the VM's user, in that folder:
 ```
 
 `--checkout` is where `create --from` clones the work repository in the VM (also when
-that clone failed), `--upstream` the remote given with `--from`. The enrolment's output
+that clone failed), `--upstream` the remote given with `--from`. A machine with further
+repositories (`add-work`, below) gets one more `--checkout ~/NAME --upstream REMOTE` pair
+per repository, after the first, in the order they were added. The enrolment's output
 is shown as printable ASCII, and its exit status is `setup-dev`'s. `setup-dev` may run
 again, at the same or another commit; the tree is then replaced. It stops before it
 fetches or sends anything when one of the first three values is missing, when the commit
@@ -596,6 +598,24 @@ workstation, and `setup-dev` says so: removing it is yours. `DEVVM_CLAUDE_TOKEN_
 token shared by every VM, stops `setup-dev` on an agent machine wherever it is set: remove
 that line on a workstation for agent machines. `--claude-token-file` is for agent
 machines only.
+
+**Several repositories in one agent machine.** The repository named with `--from` defines
+the machine (its `.devvm/` is the one stored and asked about). Further work repositories
+are cloned into the running machine with `add-work`:
+
+```
+devvm -n agent-1 add-work https://github.com/me/lib [--branch BRANCH]
+devvm -n agent-1 setup-dev
+```
+
+`add-work` takes the same forms of remote as `--from` and clones in the VM, as the VM's
+user and without credentials, into `~/<name>`, the remote's last part without `.git`; a
+name the machine already holds (the first repository's, or one added before; letters
+compared without case) is refused before anything is cloned. Nothing of the added
+repository's `.devvm/` is read or run. Each added repository is kept as a line `added=`
+of the definition's file `source`; `status` lists it on a line `Added:`. A clone that
+failed is kept as not cloned, and `add-work` with the same remote tries it again. Run
+`setup-dev` afterwards, so that the enrolment knows the new checkout.
 
 ## Development with Claude Code
 

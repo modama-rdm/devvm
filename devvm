@@ -858,6 +858,11 @@ named after the branch, unless set with: $PROG use VM
                     the Claude token in FILE if given; each --enrol-* option wins over its
                     DEVVM_ENROL_* line of site.env, and the values used are kept for the
                     next setup-dev of this VM (status shows them)
+  add-work REMOTE [--branch BRANCH]
+                    on an agent machine made with create --from: clone one more work
+                    repository into ~/<its name> in the VM, as create clones the first
+                    (a name the machine holds is refused); status lists it, and
+                    setup-dev passes every checkout to the enrolment
 
   For VMs created with DEVVM_SHARE_WORKSPACE=0:
   push [REF]        push REF (default: the branch checked out here) from the host
@@ -1888,6 +1893,93 @@ clone_command() {
     echo "git clone${branch:+ -b $(printf %q "$branch")} -- $(printf %q "$work") ~/$(printf %q "$DEVVM_VM_REPO")"
 }
 
+# The work repositories added with add-work, one line "REMOTE BRANCH CLONED" each, in the
+# order they were added; BRANCH is - for the remote's default branch, CLONED yes or no.
+# Each line is checked again as add-work checked it; one that is not in its form stops.
+# (Werkstatt's change w2-several-repositories, D4)
+added_entries() {
+    local line r b c
+    while IFS= read -r line; do
+        read -r r b c <<< "$line"
+        if [[ $(check_remote added "$r" 2>&1) ]] || { [ "$b" != - ] && ! plain_ref "$b"; } ||
+            { [ "$c" != yes ] && [ "$c" != no ]; } || ! work_repo_name "$r" > /dev/null 2>&1; then
+            echo "A line added= of $DEF_DIR/source is not in its form: $(vm_text "$(fit "$line")")" >&2
+            exit 1
+        fi
+        printf '%s %s %s\n' "$r" "$b" "$c"
+    done < <(sed -n 's/^added=//p' "$DEF_DIR/source" 2> /dev/null || true)
+}
+
+# add-work: clones one more work repository into ~/<name> of an agent machine made with
+# create --from, as create clones the first, and records it in the definition's source;
+# setup-dev then passes it to the enrolment. Refuses a name the machine holds (the
+# definition's repository or an added one, letters compared without case); a clone that
+# failed is recorded, and the same remote can be added again.
+cmd_add_work() {
+    local remote='' branch='' name entries r b c n retry='' clone said='' rc=0 p
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --branch) [ $# -ge 2 ] || { echo "--branch needs a branch" >&2; exit 1; }; branch=$2; shift 2 ;;
+            -*) echo "Unknown option for add-work: $(vm_text "$(fit "$1")") (it takes REMOTE [--branch BRANCH])" >&2; exit 1 ;;
+            *) [ -z "$remote" ] || { echo "add-work takes one REMOTE; a second: $(vm_text "$(fit "$1")")" >&2; exit 1; }
+               remote=$1; shift ;;
+        esac
+    done
+    [ -n "$remote" ] || { echo "add-work needs a REMOTE: $PROG -n VM add-work REMOTE [--branch BRANCH]" >&2; exit 1; }
+    check_remote add-work "$remote"
+    if [ -n "$branch" ] && ! plain_ref "$branch"; then
+        echo "--branch takes a branch name in letters, digits and . _ / -, starting with a letter or digit: $(vm_text "$(fit "$branch")")" >&2
+        exit 1
+    fi
+    name=$(work_repo_name "$remote") || exit 1
+    require_vm
+    if [ -z "$DEF_DIR" ] || [ "$(definition_field agent)" != 1 ] || ! vm_is_agent_machine "$DEVVM_VM_NAME"; then
+        echo "add-work is for an agent machine made with create --agent --from; $DEVVM_VM_NAME is not one. Nothing was cloned." >&2
+        exit 1
+    fi
+    if [ "${name,,}" = "${DEVVM_VM_REPO,,}" ]; then
+        echo "$DEVVM_VM_NAME already has a checkout ~/$DEVVM_VM_REPO, from $(definition_field work); $remote would be cloned there too. Nothing was cloned." >&2
+        exit 1
+    fi
+    entries=$(added_entries) || exit 1
+    while read -r r b c; do
+        [ -n "$r" ] || continue
+        n=$(work_repo_name "$r")
+        [ "${n,,}" = "${name,,}" ] || continue
+        if [ "$(remote_key "$r")" = "$(remote_key "$remote")" ] && [ "$c" = no ]; then
+            retry="$r $b $c"
+            continue
+        fi
+        echo "$DEVVM_VM_NAME already has a checkout ~/$n, from $r (add-work); $remote would be cloned there too. Nothing was cloned." >&2
+        exit 1
+    done <<< "$entries"
+    clone="git clone${branch:+ -b $(printf %q "$branch")} -- $(printf %q "$remote") ~/$(printf %q "$name")"
+    echo "Cloning in the VM: $clone"
+    said=$(vm_ssh "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' $clone" 2>&1 |
+        head -c 65536 | LC_ALL=C tr -c '\011\012\040-\176' '?') || rc=$?
+    [ -z "$said" ] || printf '%s\n' "$said"
+    # The line of an earlier failed clone of this remote is replaced where it stands, so that the
+    # order of the repositories stays (Werkstatt's rules_<n> count on it); a new one is appended
+    local line
+    line="added=$remote ${branch:--} $([ "$rc" = 0 ] && echo yes || echo no)"
+    if ! OLD=${retry:+added=$retry} NEW=$line awk '
+            ENVIRON["OLD"] != "" && $0 == ENVIRON["OLD"] && !done { print ENVIRON["NEW"]; done = 1; next }
+            { print }
+            END { if (!done) print ENVIRON["NEW"] }' "$DEF_DIR/source" | as_user tee "$DEF_DIR/source.new" > /dev/null ||
+        ! as_user mv -f -- "$DEF_DIR/source.new" "$DEF_DIR/source"; then
+        echo "Cannot record ~/$name in $DEF_DIR/source" >&2
+        exit 1
+    fi
+    p=$(prog_for_vm)
+    if [ "$rc" != 0 ]; then
+        echo "git clone in $DEVVM_VM_NAME failed; git said: $(grep -v '^Cloning into' <<< "$said" | tail -n 3 | paste -sd ' ' - | cut -c1-300)" >&2
+        echo "Recorded as not cloned. When the remote can be cloned, run again: $p add-work $(printf %q "$remote")${branch:+ --branch $(printf %q "$branch")}" >&2
+        exit 1
+    fi
+    echo "Cloned ~/$name in $DEVVM_VM_NAME from $remote${branch:+, branch $branch}; status lists it."
+    echo "Next: $p setup-dev, which runs the enrolment with every checkout of $DEVVM_VM_NAME."
+}
+
 # Writes the mark of an agent machine into the VM's libvirt metadata, live and in its
 # definition, and reads it back; stops create if either fails (the EXIT trap then
 # removes the VM)
@@ -2495,6 +2587,19 @@ cmd_status() {
         else
             echo "Workspace:  ~/$DEVVM_VM_REPO, not cloned: create could not clone $(definition_field work)${branch:+, branch $branch}"
         fi
+        # The repositories of add-work (Werkstatt's change w2-several-repositories, D4)
+        local entries r b c n
+        entries=$(added_entries) || exit 1
+        while read -r r b c; do
+            [ -n "$r" ] || continue
+            n=$(work_repo_name "$r")
+            [ "$b" != - ] || b=''
+            if [ "$c" = yes ]; then
+                echo "Added:      ~/$n, cloned in the VM from $r${b:+, branch $b}"
+            else
+                echo "Added:      ~/$n, not cloned: add-work could not clone $r${b:+, branch $b}"
+            fi
+        done <<< "$entries"
         echo "Definition: .devvm/ of $(definition_field remote) at commit $(definition_field commit)"
         echo "            stored in $DEF_DIR"
         # The enrolment setup-dev last used (Werkstatt's change w1-werkstatt-commands, D2)
@@ -3320,6 +3425,15 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
         exit 1
     fi
     upstream=$(definition_field remote) repo=$DEVVM_VM_REPO
+    # D5 of Werkstatt's change w2-several-repositories: a pair per repository of add-work,
+    # in the order they were added, whether or not its clone exists; read before anything
+    # is fetched or sent
+    local entries r b c added_pairs=''
+    entries=$(added_entries) || exit 1
+    while read -r r b c; do
+        [ -n "$r" ] || continue
+        added_pairs+=" --checkout ~/$(printf %q "$(work_repo_name "$r")") --upstream $(printf %q "$r")"
+    done <<< "$entries"
 
     # Row I2: exactly that commit, fetched on the workstation, where nothing of it runs
     as_user mkdir -p "$DEVVM_POOL_DIR"
@@ -3372,6 +3486,7 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
     local call
     call="cd $(printf %q "$dir") && ./$(printf %q "$script") --vm $(printf %q "$DEVVM_VM_NAME") --commit $commit"
     call+=" --checkout ~/$(printf %q "$repo") --upstream $(printf %q "$upstream")"
+    call+=$added_pairs
     [ -z "$params" ] || call+=" --params $(printf %q "$ENROL_DIR/params")"
     echo "Running the enrolment $script of $commit in $DEVVM_VM_NAME"
     if [ -n "$token_file" ]; then
@@ -3480,6 +3595,7 @@ case "${1:-}" in
     cp) shift; cmd_cp "$@" ;;
     test) shift; cmd_test "$@" ;;
     setup-dev) shift; cmd_setup_dev "$@" ;;
+    add-work) shift; cmd_add_work "$@" ;;
     -h|--help|help) usage ;;
     "") usage; exit 1 ;;
     *)
