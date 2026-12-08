@@ -99,6 +99,11 @@ free to do all of that, while its mistakes must not hit the host [README].
   on standard input; the shared token's line stops it. [uellue-bot/devvm#7; the principal
   in Werkstatt's `openspec/stage-3-answers.md`, answers 1 ("Yes!") and 54; Werkstatt's
   changes d7-6-enrolment-interface and d7-devvm-agent-machine, decisions 1 to 3, 6]
+  The enrolment may also be named with options of `setup-dev`, which win over
+  `site.env`; the values used are kept per machine, used by a later `setup-dev` without
+  options, and shown by `status`, so that `werkstatt create` can name the enrolment
+  without editing `site.env`. [Werkstatt's change w1-werkstatt-commands, requirements D1
+  and D2; the principal, 2026-12-04: "sounds reasonable, let's try it that way!"]
 - **F12 Installation and update** from a git clone, without root, also from one checked out at a tag or commit.
   [c071b47; uellue-bot/devvm#10, trial of 2026-12-01]
 - **F13 Lifecycle**: list, status, start, stop (both wait until done), destroy, and
