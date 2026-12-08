@@ -623,7 +623,17 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
 - I1: `DEVVM_ENROL_REMOTE`, `DEVVM_ENROL_COMMIT`, `DEVVM_ENROL_SCRIPT`, optional
   `DEVVM_ENROL_PARAMS`, read with `site_value` from `site.env` alone; at start-up a
   different value of the environment or a project's file is replaced by the site's and
-  noted, and `setup-dev` says it ignored it. A missing one of the first three, a commit
+  noted, and `setup-dev` says it ignored it. The options `--enrol-remote`,
+  `--enrol-commit`, `--enrol-script`, `--enrol-params` each win over their line (D1); the
+  values used are written, once checked and the commit fetched, to `enrolment` beside the
+  stored definition (`remote=`, `commit=`, `script=`, `params=`, the parameter file as an
+  absolute path, a value with a control character refused), and a later `setup-dev` takes
+  per value the option, else that file's line, else `site.env` (D2); `status` shows the
+  file as `Enrolment:`, and it goes with the definition at `destroy`. The options on an
+  ordinary VM are refused. [Werkstatt's change w1-werkstatt-commands, D1 and D2, decided
+  by the principal on 2026-12-04: "sounds reasonable, let's try it that way!"; without D2
+  the README's "run `setup-dev` again" after a reset would stop for want of an
+  enrolment] A missing one of the first three, a commit
   that is not 40 lower-case hexadecimal digits, a script path with other than `[A-Za-z0-9._+-/]`
   or a part `.` or `..`, a remote of another form than `create --from` takes, stop before
   anything is fetched or sent.

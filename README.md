@@ -534,8 +534,9 @@ the stored definition is the question of `create --from` about its content.
 **setup-dev on an agent machine** runs your site's enrolment in it instead of devvm's own
 installs: devvm copies no git identity, installs nothing itself and prints no hint about
 Claude; the enrolment's own last lines say what comes next. A site names its enrolment
-in `~/.config/devvm/site.env`, and only there (the environment and a project's
-`config.env` do not count, and `setup-dev` says that it ignored such a line):
+in `~/.config/devvm/site.env` or on the command line of `setup-dev`, and only there (the
+environment and a project's `config.env` do not count, and `setup-dev` says that it
+ignored such a line):
 
 ```
 DEVVM_ENROL_REMOTE=https://github.com/me/site-enrolment   # a Git remote
@@ -543,6 +544,20 @@ DEVVM_ENROL_COMMIT=<40 hexadecimal digits>                 # the full commit id,
 DEVVM_ENROL_SCRIPT=bin/enrol                               # an executable file in that commit
 DEVVM_ENROL_PARAMS=/home/me/.config/devvm/enrol-params     # optional: a file of name=value lines, no secret
 ```
+
+or
+
+```
+devvm -n agent-1 setup-dev --enrol-remote https://github.com/me/site-enrolment \
+    --enrol-commit <40 hexadecimal digits> --enrol-script bin/enrol \
+    --enrol-params /home/me/.config/devvm/enrol-params
+```
+
+Each option wins over its line; `--enrol-params ''` names no parameter file. `setup-dev`
+keeps the four values it used with the machine's stored definition, and a later
+`setup-dev` of that machine takes, per value, the option, else the kept value, else the
+line of `site.env`; so `devvm -n agent-1 setup-dev` after a reset runs the same
+enrolment again. `devvm -n agent-1 status` shows them on the line `Enrolment:`.
 
 `setup-dev` fetches exactly that commit on this workstation (into the pool's
 `definitions.git`), runs nothing of it here, and unpacks its tree in the VM at
@@ -558,7 +573,7 @@ the VM's user, in that folder:
 that clone failed), `--upstream` the remote given with `--from`. The enrolment's output
 is shown as printable ASCII, and its exit status is `setup-dev`'s. `setup-dev` may run
 again, at the same or another commit; the tree is then replaced. It stops before it
-fetches or sends anything when one of the first three lines is missing, when the commit
+fetches or sends anything when one of the first three values is missing, when the commit
 is not a full id, or when the script is not an executable file of that commit.
 
 The Claude token is per machine and named on the command. Make it on this workstation,

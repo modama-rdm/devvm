@@ -198,11 +198,10 @@ test_a_second_call_at_another_commit() {
     load
     setup_dev
     assert_eq "$RC" 0 "first call: $(cat "$TMP/out")"
-    # The same commit again, then the other one; the parameter file is gone without the line
+    # The same commit again, then the other one; the parameter file is gone without one
     setup_dev
     assert_eq "$RC" 0 "second call at the same commit: $(cat "$TMP/out")"
-    DEVVM_ENROL_COMMIT=$COMMIT7 DEVVM_ENROL_PARAMS=''
-    setup_dev
+    setup_dev --enrol-commit "$COMMIT7" --enrol-params ''
     assert_eq "$RC" 7 "call at the other commit: $(cat "$TMP/out")"
     grep -q 'exit 7' "$ENROL_DIR/$COMMIT7/bin/enrol" || fail "the tree of the second commit is missing"
     [ ! -e "$ENROL_DIR/params" ] || fail "the parameter file of the first call is left"
@@ -405,6 +404,192 @@ test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
         assert_contains "$line" "prefix=[timeout "
     done < "$TMP/vm-commands"
     [ "$n" -ge 3 ] || fail "only $n connections: $(cat "$TMP/vm-commands")"
+}
+
+# Requirement D1 of Werkstatt's change w1-werkstatt-commands: the four values as options
+# of setup-dev, each winning over its line of site.env
+enrol_options() {   # the four options that name the stand-in at COMMIT
+    printf 'bot_login=egg-bot\nprincipal_login=egg\n' > "$TMP/params"
+    ENROL_OPTS=(--enrol-remote "$TMP/enrol.git" --enrol-commit "$COMMIT"
+        --enrol-script bin/enrol --enrol-params "$TMP/params")
+}
+
+test_the_enrolment_named_by_options_without_site_lines() {
+    make_enrolment
+    enrol_options
+    stored_vm
+    load
+    setup_dev "${ENROL_OPTS[@]}"
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    assert_contains "$(record)" "arg=[--commit]
+arg=[$COMMIT]"
+    assert_contains "$(record)" "arg=[--params]"
+    cmp "$ENROL_DIR/params" "$TMP/params" || fail "the parameter file differs"
+}
+
+test_each_option_wins_over_its_site_line() {
+    make_enrolment
+    printf 'other=1\n' > "$TMP/params.site"
+    set_site "DEVVM_ENROL_REMOTE=$TMP/nosuch.git" "DEVVM_ENROL_COMMIT=$COMMIT7" \
+        DEVVM_ENROL_SCRIPT=egg.sh "DEVVM_ENROL_PARAMS=$TMP/params.site"
+    enrol_options
+    stored_vm
+    load
+    setup_dev "${ENROL_OPTS[@]}"
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    assert_contains "$(record)" "arg=[$COMMIT]"
+    [ ! -e "$TMP/vmhome/egg-ran" ] || fail "the script of site.env ran"
+    cmp "$ENROL_DIR/params" "$TMP/params" || fail "the parameter file is not the option's"
+}
+
+test_options_are_checked_as_the_lines_are() {
+    make_enrolment
+    stored_vm
+    load
+    local bad
+    for bad in "--enrol-commit main" "--enrol-commit ${COMMIT:0:12}" "--enrol-script ../x" \
+        "--enrol-remote http://example.org/x" "--enrol-params $TMP/nosuch"; do
+        enrol_options
+        rm -f "$TMP/vm-commands"
+        # shellcheck disable=SC2086
+        setup_dev "${ENROL_OPTS[@]}" $bad
+        [ "$RC" -ne 0 ] || fail "setup-dev went on with $bad"
+        [ ! -e "$TMP/vm-commands" ] || fail "something was sent with $bad"
+        [ ! -e "$TMP/pool/$VM.definition/enrolment" ] || fail "stored with $bad"
+    done
+    setup_dev --enrol-commit
+    [ "$RC" -ne 0 ] || fail "setup-dev took --enrol-commit without a value"
+    assert_contains "$(cat "$TMP/out")" "--enrol-commit needs"
+}
+
+# The form of the remote is checked before anything is fetched, from an option and from the
+# stored values alike (a mutant that survived the review of w1)
+test_the_remotes_form_is_checked_from_an_option_and_the_stored_values() {
+    make_enrolment
+    stored_vm
+    load
+    local remote
+    for remote in "http://example.org/x" "ext::sh -c touch% $TMP/x" "-oProxyCommand=x"; do
+        enrol_options
+        setup_dev "${ENROL_OPTS[@]}" --enrol-remote "$remote"
+        [ "$RC" -ne 0 ] || fail "setup-dev went on with $remote"
+        assert_contains "$(cat "$TMP/out")" "--enrol-remote takes https://HOST/PATH"
+        [ ! -e "$TMP/pool/definitions.git" ] || fail "something was fetched with $remote"
+    done
+    printf '%s\n' "remote=http://example.org/x" "commit=$COMMIT" "script=bin/enrol" "params=" \
+        > "$TMP/pool/$VM.definition/enrolment"
+    setup_dev
+    [ "$RC" -ne 0 ] || fail "setup-dev went on with the stored remote"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_ENROL_REMOTE as stored for $VM"
+    [ ! -e "$TMP/pool/definitions.git" ] || fail "something was fetched with the stored remote"
+}
+
+# A relative --enrol-params is stored as an absolute path, so that a later setup-dev from
+# another folder finds it (a mutant that survived the review of w1)
+test_a_relative_parameter_file_is_stored_absolute() {
+    make_enrolment
+    stored_vm
+    load
+    enrol_options
+    mkdir -p "$TMP/here"
+    cp "$TMP/params" "$TMP/here/params"
+    (cd "$TMP/here" && setup_dev --enrol-remote "$TMP/enrol.git" --enrol-commit "$COMMIT" \
+        --enrol-script bin/enrol --enrol-params params; echo "$RC" > "$TMP/rc")
+    assert_eq "$(cat "$TMP/rc")" 0 "setup-dev: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/pool/$VM.definition/enrolment")" "params=$TMP/here/params"
+    setup_dev
+    assert_eq "$RC" 0 "the later setup-dev from another folder: $(cat "$TMP/out")"
+    cmp "$ENROL_DIR/params" "$TMP/here/params" || fail "the parameter file differs"
+}
+
+test_a_value_with_a_line_break_is_refused() {
+    make_enrolment
+    stored_vm
+    load
+    enrol_options
+    local odd=$TMP/a$'\n'commit=x
+    mkdir -p "$odd"
+    printf 'x=1\n' > "$odd/params"
+    setup_dev "${ENROL_OPTS[@]}" --enrol-params "$odd/params"
+    [ "$RC" -ne 0 ] || fail "setup-dev took a line break"
+    assert_contains "$(cat "$TMP/out")" "--enrol-params"
+    [ ! -e "$TMP/vm-commands" ] || fail "something was sent"
+    [ ! -e "$TMP/pool/$VM.definition/enrolment" ] || fail "stored"
+}
+
+test_the_options_are_for_agent_machines() {
+    make_enrolment
+    stored_vm ordinary
+    load
+    enrol_options
+    setup_dev "${ENROL_OPTS[@]}"
+    [ "$RC" -ne 0 ] || fail "setup-dev took the options for an ordinary VM"
+    assert_contains "$(cat "$TMP/out")" "agent machine"
+    [ ! -e "$TMP/vm-commands" ] || fail "something was sent"
+}
+
+# Requirement D2: the values used are stored with the definition, used by a later call
+# without options before site.env, and shown by status
+test_a_later_call_without_options_uses_the_stored_values() {
+    make_enrolment
+    enrol_options
+    stored_vm
+    load
+    setup_dev "${ENROL_OPTS[@]}"
+    assert_eq "$RC" 0 "first call: $(cat "$TMP/out")"
+    rm -f "$TMP/vmhome/enrol-record"
+    # site.env names another commit and script now: the stored ones count
+    set_site "DEVVM_ENROL_REMOTE=$TMP/enrol.git" "DEVVM_ENROL_COMMIT=$COMMIT7" DEVVM_ENROL_SCRIPT=egg.sh
+    load
+    setup_dev
+    assert_eq "$RC" 0 "second call: $(cat "$TMP/out")"
+    assert_contains "$(record)" "arg=[$COMMIT]"
+    assert_contains "$(record)" "arg=[--params]"
+    [ ! -e "$TMP/vmhome/egg-ran" ] || fail "the script of site.env ran"
+    # An option still wins over a stored value, and is stored in its place
+    setup_dev --enrol-commit "$COMMIT7"
+    assert_eq "$RC" 7 "third call: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/pool/$VM.definition/enrolment")" "commit=$COMMIT7"
+    assert_contains "$(cat "$TMP/pool/$VM.definition/enrolment")" "script=bin/enrol"
+}
+
+test_values_of_site_env_are_stored_too() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    assert_eq "$(cat "$TMP/pool/$VM.definition/enrolment")" "remote=$TMP/enrol.git
+commit=$COMMIT
+script=bin/enrol
+params=$TMP/params"
+}
+
+test_status_shows_the_stored_values() {
+    make_enrolment
+    enrol_options
+    stored_vm
+    load
+    setup_dev "${ENROL_OPTS[@]}"
+    assert_eq "$RC" 0 "setup-dev: $(cat "$TMP/out")"
+    virsh() {
+        [ "$1" != -c ] || shift 2
+        case $1 in
+            list) echo "$VM" ;;
+            metadata) echo "$MARK" ;;
+            dominfo) printf 'CPU(s):         2\nMax memory:     2097152 KiB\n' ;;
+            *) : ;;
+        esac
+    }
+    vm_state() { echo running; }
+    vm_ip() { echo 10.0.0.2; }
+    vm_workspace() { :; }
+    list_snapshots() { :; }
+    missing_shares() { :; }
+    out=$(cmd_status)
+    assert_contains "$out" "Enrolment:  bin/enrol of $TMP/enrol.git at commit $COMMIT"
+    assert_contains "$out" "parameters $TMP/params"
 }
 
 run_tests
