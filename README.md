@@ -120,7 +120,9 @@ size in libvirt's directory on the host (`/var/lib/libvirt/qemu/save`); `reset`
 discards it. `start` also continues a paused VM (`virsh suspend`, or libvirt pausing
 it, for instance on a full disk). The words are libvirt's: its `suspend` pauses in RAM.
 `status` shows state, IP, size, workspace and snapshots (`-v` adds libvirt's details).
-`devvm --help` prints the commands. Commands that take no arguments refuse them, and
+`devvm --help` prints the commands; outside a git repository it fails with "Not in a
+git repository, no default VM: pass -n VM" (a known defect), and `devvm -n VM --help`
+works anywhere. Commands that take no arguments refuse them, and
 commands on a VM that does not exist say so.
 
 `reset` also sets the VM's clock, which otherwise resumes at the time of the snapshot.
@@ -443,7 +445,10 @@ difference to the one you trusted and asks again, and the same content from anot
 remote asks too. Without a terminal, `create --from` stops before it makes anything
 and names the two ways on: the same command in a terminal, or
 `--trust-unread-definition`, which trusts whatever the definition holds without
-showing it and remembers it as "unread". `-y` never answers the question.
+showing it and remembers it as "unread". `-y` never answers the question. A commit
+without a `.devvm/` has nothing to trust: `create --from` asks nothing, needs no
+terminal, prints "The commit has no .devvm/: the VM gets devvm's defaults and this site's
+settings." and goes on.
 
 The question names the remote's owner as far as its address shows. When the owner is
 the agent account that `DEVVM_AGENT_ACCOUNT=<login>` in `site.env` names, it also says
@@ -510,7 +515,9 @@ For an agent machine:
   is told to address it with `-n`.
 - `destroy` also removes the VM's host key, so that a machine made again under the same
   name gets a new one; `create` never takes a host key left by an earlier VM of that
-  name.
+  name. The file `DEVVM_POOL_DIR/<vm>.create.lock` stays in the pool after `destroy`; it
+  is harmless: a running `create` of that name holds it, which is why `destroy` does not
+  remove it.
 
 What holds against a project's files: a plain assignment in the stored definition or a
 checkout's `.devvm/` (`config.env`, `commands.sh`) cannot change the mark, its
@@ -554,11 +561,18 @@ again, at the same or another commit; the tree is then replaced. It stops before
 fetches or sends anything when one of the first three lines is missing, when the commit
 is not a full id, or when the script is not an executable file of that commit.
 
-The Claude token is per machine and named on the command:
+The Claude token is per machine and named on the command. Make it on this workstation,
+logged in to the Claude account the machine is to use, with `claude setup-token` (it
+needs a Claude subscription and is valid for a long time), and keep it in a file only
+you can read:
 
 ```
 devvm -n agent-1 setup-dev --claude-token-file ~/tokens/agent-1     # mode 600
 ```
+
+Without it, `setup-dev` completes the rest and says how to hand a token over; with
+Werkstatt's enrolment, `werkstatt-claude` in the machine then starts no session and names
+`devvm -n agent-1 setup-dev --claude-token-file FILE`.
 
 It goes to the enrolment on standard input, never as an argument (`--claude-token-stdin`
 tells it so); without the option the enrolment is run without it, and standard input is
