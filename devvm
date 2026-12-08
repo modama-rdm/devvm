@@ -43,8 +43,8 @@ libvirt_group_hint() {
 
 # Site-specific settings of the invoking user, shared by all projects, created by `setup`
 # Read-only: a project's config.env must not point devvm to a site file of its own,
-# which could allow `ssh -A` (the test is for a devvm that is sourced twice, as the unit
-# tests do)
+# which could allow `ssh -A` or name the agent account (the lines read by site_value);
+# the test is for a devvm that is sourced twice, as the unit tests do
 if [[ $(declare -p SITE_ENV 2> /dev/null) != "declare -r"* ]]; then
     SITE_ENV=$USER_HOME/.config/devvm/site.env
     readonly SITE_ENV
@@ -270,29 +270,6 @@ else
     echo "Missing $SITE_ENV, run: $PROG setup" >&2
     exit 1
 fi
-# The site's limits are the site's alone: the project's settings cannot raise them
-site_limits=$(declare -p DEVVM_MAX_VCPUS DEVVM_MAX_RAM_MB DEVVM_MAX_DISK_GB)
-if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/config.env" ]; then
-    # shellcheck source=/dev/null
-    source "$PROJECT_DIR/config.env"
-fi
-eval "$site_limits"
-eval "$saved_env"
-# Runs in front of ssh in vm_ssh (e.g. "timeout 30"); set by the code per call, never
-# taken from the environment or the project's file
-SSH_PREFIX=
-# ssh -A is allowed by site.env alone: not by a project's file, not by the environment.
-# Read from the file itself, in a subshell that starts without the variable, so that no
-# variable of the project's file or the environment can stand in for it.
-DEVVM_SSH_FORWARD_AGENT=0
-if [ -f "$SITE_ENV" ]; then
-    # shellcheck source=/dev/null
-    DEVVM_SSH_FORWARD_AGENT=$(unset DEVVM_SSH_FORWARD_AGENT; source "$SITE_ENV" > /dev/null 2>&1 || true; echo "${DEVVM_SSH_FORWARD_AGENT:-0}")
-fi
-if [ -n "$REPO_ROOT" ]; then
-    : "${DEVVM_VM_REPO:=$(repo_name)}"
-    : "${DEVVM_VM_PREFIX:=$(default_prefix)}"
-fi
 
 # The VM that devvm use set for this checkout: a file in the checkout's own git
 # directory (.git, or .git/worktrees/<name> of a linked worktree), so it is per
@@ -303,6 +280,71 @@ USE_FILE=
 used_vm() {
     [ -n "$USE_FILE" ] && [ -s "$USE_FILE" ] && head -n 1 "$USE_FILE"
 }
+
+# A VM made with create --from keeps its definition (.devvm/) in the pool, and that is
+# its project: when the VM's name is known without a project file (-n, the environment,
+# devvm use), and the pool holds a definition for it, the current folder's .devvm/ is
+# not read. create --from reads none either: its definition comes from the remote.
+# The file "source" beside the stored .devvm/ says where it came from; it is read, never
+# sourced.
+definition_field() {   # KEY: its value in the file "source" of DEF_DIR, empty if none
+    sed -n "s/^$1=//p" "$DEF_DIR/source" 2> /dev/null | head -n 1 || true
+}
+DEF_DIR=
+early_vm_name=${OPT_VM_NAME:-$ENV_VM_NAME}
+[ -n "$early_vm_name" ] || early_vm_name=$(used_vm || true)
+if [[ $early_vm_name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [ -e "$DEVVM_POOL_DIR/$early_vm_name.definition" ]; then
+    DEF_DIR=$DEVVM_POOL_DIR/$early_vm_name.definition
+fi
+FROM_CREATE=
+if [ "${1:-}" = create ]; then
+    for a in "${@:2}"; do [ "$a" != --from ] || FROM_CREATE=1; done
+fi
+if [ -n "$FROM_CREATE" ]; then
+    REPO_ROOT='' PROJECT_DIR=''
+elif [ -n "$DEF_DIR" ]; then
+    REPO_ROOT='' PROJECT_DIR=$DEF_DIR/.devvm
+fi
+# Whether a file of the current folder's .devvm/ was sourced; create --from refuses then
+CWD_PROJECT_READ=
+
+# The site's limits are the site's alone: the project's settings cannot raise them
+site_limits=$(declare -p DEVVM_MAX_VCPUS DEVVM_MAX_RAM_MB DEVVM_MAX_DISK_GB)
+if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/config.env" ]; then
+    [ -n "$DEF_DIR" ] || CWD_PROJECT_READ=1
+    # shellcheck source=/dev/null
+    source "$PROJECT_DIR/config.env"
+fi
+eval "$site_limits"
+eval "$saved_env"
+# Runs in front of ssh in vm_ssh (e.g. "timeout 30"); set by the code per call, never
+# taken from the environment or the project's file
+SSH_PREFIX=
+# Lines of site.env alone: not of a project's file, not of the environment. Read from the
+# file itself, in a subshell that starts without the variable, so that no variable of the
+# project's file or the environment can stand in for it.
+site_value() {   # NAME DEFAULT: the value site.env gives NAME, or DEFAULT
+    local site_value_name=$1 site_value_default=$2
+    [ -f "$SITE_ENV" ] || { echo "$site_value_default"; return; }
+    # shellcheck source=/dev/null
+    # Unset at every scope: devvm sourced in a function (the unit tests) has the
+    # environment's value re-applied by declare, as a local over the project's global
+    (while [ -n "${!site_value_name+x}" ]; do unset "$site_value_name" 2> /dev/null || break; done
+     source "$SITE_ENV" > /dev/null 2>&1 || true; echo "${!site_value_name:-$site_value_default}")
+}
+# ssh -A is allowed by site.env alone
+DEVVM_SSH_FORWARD_AGENT=$(site_value DEVVM_SSH_FORWARD_AGENT 0)
+# The agent account (change d7-devvm-agent-machine, decision 13, which defines the line)
+DEVVM_AGENT_ACCOUNT=$(site_value DEVVM_AGENT_ACCOUNT '')
+if [ -n "$REPO_ROOT" ]; then
+    : "${DEVVM_VM_REPO:=$(repo_name)}"
+    : "${DEVVM_VM_PREFIX:=$(default_prefix)}"
+fi
+if [ -n "$DEF_DIR" ]; then
+    # Such a VM shares no checkout; its work repository is the one create cloned in it
+    DEVVM_SHARE_WORKSPACE=0
+    DEVVM_VM_REPO=$(definition_field repo)
+fi
 
 # The VM named after the branch of this checkout; empty without a branch
 branch_vm() {
@@ -331,7 +373,9 @@ else
         case "${1:-}" in
             ""|ls|use) ;;
             *)
-                if [ -n "$REPO_ROOT" ]; then
+                if [ -n "$FROM_CREATE" ]; then
+                    echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
+                elif [ -n "$REPO_ROOT" ]; then
                     echo "Detached HEAD, no default VM: pass -n VM, or set one with: $PROG use VM (see: $PROG ls)" >&2
                 else
                     echo "Not in a git repository, no default VM: pass -n VM (see: $PROG ls -a)" >&2
@@ -350,6 +394,17 @@ VM_GID=$(id -g "$USER_NAME")
 
 # The name is a libvirt domain, a file name stem, a hostname and an ssh alias
 [ -z "$DEVVM_VM_NAME" ] || [[ $DEVVM_VM_NAME =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "Invalid VM name: $DEVVM_VM_NAME" >&2; exit 1; }
+# A VM made from a remote, named by this checkout's settings or branch: its .devvm/ was
+# read already, and is not the VM's definition
+if [ -z "$DEF_DIR$FROM_CREATE" ] && [ -n "$DEVVM_VM_NAME" ] && [ -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.definition" ]; then
+    case "${1:-}" in
+        ""|-h|--help|help|ls|use) ;;
+        *)
+            echo "$DEVVM_VM_NAME was made from a remote (create --from) and has its own definition, not this" >&2
+            echo "checkout's .devvm/. Address it by name: $PROG -n $DEVVM_VM_NAME ${1:-}" >&2
+            exit 1 ;;
+    esac
+fi
 case "$DEVVM_POOL_DIR" in *[[:space:]]*|"") echo "DEVVM_POOL_DIR must be an absolute path without whitespace" >&2; exit 1 ;; esac
 case "$DEVVM_SSH_PUBKEY_FILE" in *[[:space:]]*) echo "DEVVM_SSH_PUBKEY_FILE must be a path without whitespace (ssh gets the private key beside it by path); move the key pair or link it to such a path" >&2; exit 1 ;; esac
 
@@ -383,6 +438,7 @@ fi
 # in <name> written as _) and may append lines to PROJECT_USAGE
 PROJECT_USAGE=
 if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/commands.sh" ]; then
+    [ -n "$DEF_DIR" ] || CWD_PROJECT_READ=1
     # shellcheck source=/dev/null
     source "$PROJECT_DIR/commands.sh"
 fi
@@ -409,6 +465,12 @@ named after the branch, unless set with: $PROG use VM
                     download base image, create and start the VM; shares this checkout
                     at $DEVVM_WORKSPACE_ROOT/<folder> unless DEVVM_SHARE_WORKSPACE=0, and DEVVM_MOUNTS;
                     then waits for it (as wait) and takes snapshot "clean", unless --no-wait
+  create --from REMOTE [--commit REV] [--work REMOTE] [--branch BRANCH] [-y]
+         [--trust-unread-definition]
+                    with -n VM: a VM from a Git remote, without a checkout here. Asks once
+                    whether you trust the remote's .devvm/ (it runs on this workstation),
+                    again when it changed; the work repository (default: REMOTE) is
+                    cloned in the VM only. See "A VM from a remote" in the README
   wait              wait until cloud-init (and the project's provisioning) has finished
   ssh [CMD...]      log in to the VM or run CMD there, both in the workspace;
                     no agent, X11 or local command is forwarded, -A is refused unless
@@ -786,7 +848,9 @@ plan_mounts() {
                 case $src in
                     "~"|"~/"*) src=$USER_HOME${src#\~} ;;
                     /*) ;;
-                    *) require_repo; src=$REPO_ROOT/$src ;;
+                    *)
+                        [ -z "$DEF_DIR" ] || { echo "A VM made from a remote has no checkout here, so a mount source cannot be relative to it: $spec" >&2; exit 1; }
+                        require_repo; src=$REPO_ROOT/$src ;;
                 esac
                 if [ ! -d "$src" ]; then
                     echo "No folder $(realpath -m "$src") for the mount $spec" >&2
@@ -980,14 +1044,17 @@ next_steps() {
     echo
     echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\" to return to. Next, depending on the use:"
     echo "  Interactive development:"
-    if [ "$DEVVM_SHARE_WORKSPACE" != 1 ]; then
+    if [ "$DEVVM_SHARE_WORKSPACE" != 1 ] && [ -z "$DEF_DIR" ]; then
         echo "    $p push               the branch checked out here, to ~/$DEVVM_VM_REPO in the VM"
     fi
     echo "    $p setup-dev          git identity from the host, install Claude Code"
     echo "    $p snapshot dev       optional: a baseline that keeps Claude Code ($p reset dev)"
     echo "    $p ssh                log in, then: claude"
     echo "  Test runs:"
-    if [ -n "${DEVVM_TEST_COMMAND:-}" ]; then
+    if [ -n "$DEF_DIR" ]; then
+        echo "    $p test --no-reset [ARGS...]"
+        echo "                         run the tests in ~/$DEVVM_VM_REPO as it is (reset first by hand if wanted)"
+    elif [ -n "${DEVVM_TEST_COMMAND:-}" ]; then
         echo "    $p test [ARGS...]     reset to \"clean\" and run: $DEVVM_TEST_COMMAND [ARGS...]"
     else
         echo "    $p test [ARGS...]     after setting DEVVM_TEST_COMMAND in .devvm/config.env, see README"
@@ -1023,8 +1090,418 @@ ensure_network() {
     fi
 }
 
+# create --from REMOTE: a VM whose definition (.devvm/) comes from a Git remote, after the
+# person said that they trust exactly that content (change d3-create-from-remote of
+# Werkstatt). What comes from the remote is hostile until then: its names and texts are
+# checked or shown as printable ASCII, and nothing of it is sourced.
+
+# The pool's bare repository that receives the fetches; no working tree, no remote
+DEFS_GIT=$DEVVM_POOL_DIR/definitions.git
+# The answers: one line per trusted content, beside site.env, where no VM writes
+TRUST_FILE=$(dirname "$SITE_ENV")/trusted-definitions
+# Bounds for a definition: what is shown and written on this workstation
+DEF_MAX_FILES=100
+DEF_MAX_BYTES=1048576
+# git's id of the empty tree, to show a whole definition as a difference
+EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+
+defs_git() { as_user git -C "$DEFS_GIT" "$@"; }
+# git calls that name a remote: git itself refuses transports other than these, and
+# a remote that does not answer does not hang create
+defs_net() {
+    as_user timeout --foreground 600 env GIT_ALLOW_PROTOCOL=https:ssh:file git -C "$DEFS_GIT" "$@"
+}
+defs_blob() { defs_git cat-file blob "$1"; }
+# The lock of definitions.git, for what writes to it: a file in its folder (git ignores
+# it), made by the invoking user and opened for reading, so that a run under sudo can
+# lock it as well
+DEFS_LOCK_FD=''
+defs_lock() {
+    local p
+    # touch and mkdir follow a link: refuse one in the lock's path
+    for p in "$DEFS_GIT" "$DEFS_GIT/devvm.lock"; do
+        [ ! -L "$p" ] || { echo "$p is a link; devvm locks only a file of its own there. Remove the link." >&2; exit 1; }
+    done
+    as_user mkdir -p "$DEFS_GIT"
+    as_user touch "$DEFS_GIT/devvm.lock"
+    exec {DEFS_LOCK_FD}< "$DEFS_GIT/devvm.lock"
+    flock "$DEFS_LOCK_FD"
+}
+defs_unlock() { exec {DEFS_LOCK_FD}<&-; }
+
+# The forms of a remote that --from and --work take: https://, ssh://, USER@HOST:PATH
+# and an absolute path, with plain characters only. Anything else is refused before git
+# sees it (git has transports that run commands, such as ext::).
+check_remote() {   # OPTION REMOTE
+    local p='[A-Za-z0-9._~+/-]' h='[A-Za-z0-9][A-Za-z0-9.-]*' u='[A-Za-z0-9][A-Za-z0-9._-]*'
+    if [[ $2 =~ ^https://$h(:[0-9]+)?/$p+$ ]] ||
+       [[ $2 =~ ^ssh://($u@)?$h(:[0-9]+)?/$p+$ ]] ||
+       [[ $2 =~ ^$u@$h:[A-Za-z0-9._~/]$p*$ ]] ||
+       [[ $2 =~ ^/$p*$ ]]; then
+        return 0
+    fi
+    echo "$1 takes https://HOST/PATH, ssh://[USER@]HOST/PATH, USER@HOST:PATH or an absolute" >&2
+    echo "path, in letters, digits and . _ ~ + / - only; got: $(vm_text "$(fit "$2")")" >&2
+    exit 1
+}
+
+# What an answer is tied to: the remote as typed, without a trailing / or .git
+remote_key() {
+    local r=${1%/}
+    echo "${r%.git}"
+}
+
+# Whose the remote is, as far as its address shows; for the agent account's repository
+# (DEVVM_AGENT_ACCOUNT in site.env, which change d7-devvm-agent-machine defines) what
+# follows from trusting it. No remote is refused for its owner.
+remote_owner() {   # REMOTE (checked)
+    local r=$1 rest host path owner
+    case $r in
+        /*) echo "Owner:      none, the remote is a folder of this workstation"; return ;;
+        https://*) rest=${r#https://}; host=${rest%%/*}; path=${rest#*/} ;;
+        ssh://*) rest=${r#ssh://}; host=${rest%%/*}; host=${host#*@}; path=${rest#*/} ;;
+        *) rest=${r#*@}; host=${rest%%:*}; path=${rest#*:} ;;
+    esac
+    host=${host%%:*}
+    path=${path#/}
+    owner=${path%%/*}
+    if [ "${host,,}" != github.com ]; then
+        echo "Owner:      $owner on $host, as far as the address shows"
+        return
+    fi
+    echo "Owner:      $owner (GitHub account)"
+    if [ -n "$DEVVM_AGENT_ACCOUNT" ] && [ "${owner,,}" = "${DEVVM_AGENT_ACCOUNT,,}" ]; then
+        echo "            This is the repository of the agent account (DEVVM_AGENT_ACCOUNT in"
+        echo "            site.env): its branches are written by agents. If you trust it,"
+        echo "            the session's rules and what counts as \"from upstream\" come from"
+        echo "            this fork."
+    fi
+}
+
+# The name of the checkout in the VM: the last part of the work remote, without .git
+work_repo_name() {   # REMOTE (checked)
+    local name=${1%/}
+    name=${name%.git}
+    name=${name##*[/:]}
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        { echo "Cannot name the checkout in the VM after the work remote: $1" >&2; exit 1; }
+    echo "$name"
+}
+
+# A ref or branch name from outside (--commit, --branch, the remote's default branch)
+plain_ref() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; }
+
+# Checks every entry of the tree of .devvm/ and prints "MODE ID SIZE PATH" per file.
+# Refused (exit 1) before any question: an entry that is not a regular file or folder (a
+# link, a submodule), a path part ., .. or .git or with other than plain characters
+# (git does not check fetched objects by default), more than DEF_MAX_FILES files or
+# DEF_MAX_BYTES bytes.
+definition_entries() {   # TREE
+    local line meta path mode type oid size part n=0 total=0
+    while IFS= read -r -d '' line; do
+        meta=${line%%$'\t'*} path=${line#*$'\t'}
+        read -r mode type oid size <<< "$meta"
+        n=$((n + 1))
+        [ $n -le $DEF_MAX_FILES ] || { echo "The .devvm/ of this commit has more than $DEF_MAX_FILES files; not used" >&2; exit 1; }
+        IFS=/ read -ra parts <<< "$path"
+        for part in "${parts[@]}"; do
+            if [[ ! $part =~ ^[A-Za-z0-9._+-]+$ ]] || [ "$part" = . ] || [ "$part" = .. ] || [ "${part,,}" = .git ]; then
+                echo "The .devvm/ of this commit has an entry with a name devvm does not take: $(vm_text "$(fit "$path")")" >&2
+                exit 1
+            fi
+        done
+        case $mode in
+            100644|100755) ;;
+            120000) echo "The .devvm/ of this commit has a link, .devvm/$path; a definition holds files and folders only" >&2; exit 1 ;;
+            160000) echo "The .devvm/ of this commit has a submodule, .devvm/$path; a definition holds files and folders only" >&2; exit 1 ;;
+            *) echo "The .devvm/ of this commit has an entry of mode $(vm_text "$mode"), .devvm/$path; a definition holds files and folders only" >&2; exit 1 ;;
+        esac
+        if [ "$type" != blob ] || [[ ! $oid =~ ^[0-9a-f]{40}$ ]] || [[ ! $size =~ ^[0-9]+$ ]]; then
+            echo "Cannot read the entry .devvm/$path" >&2
+            exit 1
+        fi
+        total=$((total + size))
+        [ $total -le $DEF_MAX_BYTES ] || { echo "The .devvm/ of this commit is larger than $DEF_MAX_BYTES bytes; not used" >&2; exit 1; }
+        # Text only: git diff shows a file with a NUL byte as binary, without its lines
+        if [ "$(defs_git cat-file blob "$oid" | tr -d '\000' | wc -c)" != "$size" ]; then
+            echo "The .devvm/ of this commit has a NUL byte in .devvm/$path, so it cannot be shown; not used" >&2
+            exit 1
+        fi
+        defs_git cat-file blob "$oid" | iconv -f UTF-8 -t UTF-8 > /dev/null 2>&1 ||
+            { echo "The .devvm/ of this commit has .devvm/$path, which is not valid UTF-8 text; not used" >&2; exit 1; }
+        echo "$mode $oid $size $path"
+    done < <(defs_git ls-tree -r -z -l "$1")
+}
+
+# The difference between two trees of .devvm/, as text from the remote for the terminal:
+# printable ASCII, tabs and line ends only, at most DIFF_MAX_LINES lines and
+# DIFF_MAX_BYTES bytes. Sets DIFF_CUT to what was not shown, empty if nothing was cut.
+DIFF_MAX_LINES=300
+DIFF_MAX_BYTES=262144
+DIFF_CUT=''
+show_diff() {   # OLD NEW
+    local total_lines total_bytes raw shown_lines shown_bytes
+    read -r total_lines total_bytes < <(defs_git diff --text --no-ext-diff --no-textconv --no-color "$1" "$2" -- 2> /dev/null | wc -lc)
+    raw=$(defs_git diff --text --no-ext-diff --no-textconv --no-color "$1" "$2" -- 2> /dev/null |
+        head -c "$DIFF_MAX_BYTES" | head -n "$DIFF_MAX_LINES"; echo .) || true
+    raw=${raw%.}
+    shown_bytes=$(printf '%s' "$raw" | wc -c)
+    shown_lines=$(printf '%s' "$raw" | wc -l)
+    printf '%s' "$raw" | LC_ALL=C tr -c '\011\012\040-\176' '?'
+    [ "${raw: -1}" = $'\n' ] || [ -z "$raw" ] || echo
+    DIFF_CUT=''
+    if [ "$shown_bytes" -lt "$total_bytes" ]; then
+        DIFF_CUT="$((total_lines - shown_lines)) of $total_lines lines ($((total_bytes - shown_bytes)) of $total_bytes bytes)"
+    fi
+}
+
+# The remote's default branch, from what the remote says (a name it chooses: checked)
+default_branch() {   # REMOTE
+    local out ref
+    out=$(defs_net ls-remote --symref -- "$1" HEAD | head -c 4096) ||
+        { echo "Cannot reach $1 (see git's message above)" >&2; exit 1; }
+    ref=$(sed -n 's/^ref: \(.*\)\tHEAD$/\1/p' <<< "$out" | head -n 1)
+    ref=${ref#refs/heads/}
+    if [ -z "$ref" ] || ! plain_ref "$ref"; then
+        echo "Cannot use the default branch that $1 names ($(vm_text "$(fit "$ref")")); give one with --commit REV" >&2
+        exit 1
+    fi
+    echo "refs/heads/$ref"
+}
+
+# Clean-up of create --from: only what this run made. Initialised before anything is made.
+FROM_TMP_REF='' FROM_TMP_DIR='' FROM_DEF_MADE=''
+from_cleanup() {
+    [ -z "$FROM_TMP_REF" ] || defs_git update-ref -d "$FROM_TMP_REF" 2> /dev/null || true
+    [ -z "$FROM_TMP_DIR" ] || as_user rm -rf -- "${FROM_TMP_DIR:?}"
+    # The definition stays with a VM that exists, and also when libvirt cannot say: a VM
+    # without its definition would read the current folder's .devvm/
+    local names
+    if [ -n "$FROM_DEF_MADE" ] && names=$(virsh list --all --name 2> /dev/null) &&
+        ! grep -qxF -- "$DEVVM_VM_NAME" <<< "$names"; then
+        as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.definition"
+    fi
+}
+
+# Makes the VM from the stored definition: devvm again, for this VM, as every later
+# command reads it (the definition's settings are read at start-up)
+create_vm_from_definition() {
+    "$HERE/devvm" -n "$DEVVM_VM_NAME" create
+}
+
+create_from_remote() {
+    local from='' rev='' work='' branch='' yes='' unread='' args=("$@") hint=() a
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --from|--commit|--work|--branch)
+                [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 1; } ;;
+        esac
+        case $1 in
+            --from) from=$2; shift 2 ;;
+            --commit) rev=$2; shift 2 ;;
+            --work) work=$2; shift 2 ;;
+            --branch) branch=$2; shift 2 ;;
+            -y) yes=1; shift ;;
+            --trust-unread-definition) unread=1; shift ;;
+            --no-wait)
+                echo "create --from waits for the VM, to clone the work repository in it before the snapshot \"clean\": leave out --no-wait" >&2
+                exit 1 ;;
+            *) echo "Unknown option for create --from: $(vm_text "$(fit "$1")")" >&2; exit 1 ;;
+        esac
+    done
+    if [ "$VM_NAME_FROM" != option ]; then
+        echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
+        exit 1
+    fi
+    # Start-up reads no .devvm/ of the current folder for create --from; never go on if it did
+    [ -z "$CWD_PROJECT_READ" ] || { echo "Internal error: the current folder's .devvm/ was read" >&2; exit 1; }
+    check_remote --from "$from"
+    work=${work:-$from}
+    check_remote --work "$work"
+    # The VM clones the work repository itself, and sees no folder of this workstation
+    if [[ $work == /* ]]; then
+        echo "The work repository $work is a folder of this workstation, which the VM cannot reach:" >&2
+        echo "it clones the work repository itself. Give --work with an address the VM can reach" >&2
+        echo "(https://, ssh:// or USER@HOST:PATH); a path works for --from only." >&2
+        exit 1
+    fi
+    if [ -n "$branch" ] && ! plain_ref "$branch"; then
+        echo "--branch takes a branch name in letters, digits and . _ / - only: $(vm_text "$(fit "$branch")")" >&2
+        exit 1
+    fi
+    if [ -n "$rev" ] && ! plain_ref "$rev"; then
+        echo "--commit takes a commit id, branch or tag in letters, digits and . _ / - only: $(vm_text "$(fit "$rev")")" >&2
+        exit 1
+    fi
+    local repo
+    repo=$(work_repo_name "$work")
+    if virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
+        echo "VM $DEVVM_VM_NAME already exists" >&2
+        exit 1
+    fi
+    local def=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.definition
+    if [ -e "$def" ]; then
+        echo "$def exists, from a create --from that did not finish; remove it first: rm -r $def" >&2
+        exit 1
+    fi
+
+    trap from_cleanup EXIT
+    as_user mkdir -p "$DEVVM_POOL_DIR"
+    # One fetch at a time: a shallow fetch takes definitions.git/shallow.lock, and a second
+    # one failed on it
+    defs_lock
+    [ -f "$DEFS_GIT/HEAD" ] || as_user git init -q --bare "$DEFS_GIT"
+    local given_rev=$rev
+    [ -n "$rev" ] || rev=$(default_branch "$from")
+    # A ref of this run: the bare repository is shared by creates that run at the same time
+    FROM_TMP_REF=refs/devvm/fetch/$$-$RANDOM
+    echo "Fetching $rev from $from ..."
+    defs_net fetch -q --no-tags --no-write-fetch-head --depth=1 -- "$from" "$rev:$FROM_TMP_REF" ||
+        { echo "Cannot fetch $rev from $from" >&2; exit 1; }
+    defs_unlock
+    local commit
+    commit=$(defs_git rev-parse --verify -q "$FROM_TMP_REF^{commit}") || commit=''
+    [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "$rev of $from is not a commit" >&2; exit 1; }
+
+    # The definition's tree, its id the content that is trusted (or none)
+    local tree='' entries=''
+    if tree=$(defs_git rev-parse --verify -q "$commit:.devvm"); then
+        [ "$(defs_git cat-file -t "$tree")" = tree ] ||
+            { echo "The .devvm of this commit is not a folder (a link or a file); not used" >&2; exit 1; }
+        entries=$(definition_entries "$tree") || exit 1
+    else
+        tree=''
+    fi
+
+    echo "Definition: .devvm/ of the remote, runs as shell code on this workstation"
+    echo "Remote:     $from"
+    remote_owner "$from"
+    # Where the commit came from: --branch names the work branch, not this one
+    if [ -n "$given_rev" ]; then
+        echo "Commit:     $commit ($given_rev, given with --commit)"
+    else
+        echo "Commit:     $commit (the head of ${rev#refs/heads/}, the remote's default branch${branch:+; --branch names the work branch only})"
+    fi
+    local key answer old how=''
+    key=$(remote_key "$from")
+    if [ -z "$tree" ]; then
+        echo "The commit has no .devvm/: the VM gets devvm's defaults and this site's settings."
+    elif trust_answered "$key" "$tree"; then
+        echo "Trusted:    this content of .devvm/ ($tree), answered before"
+    elif [ -n "$unread" ]; then
+        how=unread
+        echo "Trusted without reading it (--trust-unread-definition)"
+    else
+        if [ -n "$yes" ] || [ ! -t 0 ]; then
+            if [ -n "$yes" ] && [ -t 0 ]; then
+                echo "-y does not answer this question: whether you trust this .devvm/, which is not trusted yet." >&2
+                echo "Nothing was made. Either run it without -y, to see the definition and answer:" >&2
+            else
+                echo "This .devvm/ is not trusted yet, and there is no terminal to ask." >&2
+                echo "Nothing was made. Either run the command in a terminal, to see the definition and answer:" >&2
+            fi
+            for a in "${args[@]}"; do [ "$a" = -y ] || hint+=("$a"); done
+            echo "    $PROG -n $DEVVM_VM_NAME create ${hint[*]}" >&2
+            echo "or trust whatever it holds without reading it: add --trust-unread-definition" >&2
+            exit 1
+        fi
+        old=$(trust_last_tree "$key")
+        if [ -n "$old" ] && defs_git cat-file -e "$old^{tree}" 2> /dev/null; then
+            echo
+            echo "The .devvm/ differs from the one trusted before for this remote. The difference:"
+            show_diff "$old" "$tree"
+            # Said directly above the question, so that a cut is not missed; a "y" stays
+            # possible, as it is after a difference read in full elsewhere
+            if [ -n "$DIFF_CUT" ]; then
+                echo
+                echo "The difference above is cut: $DIFF_CUT are not shown. Read all of it before you answer:"
+            else
+                echo "All of it:"
+            fi
+            echo "    git -C $DEFS_GIT diff --text --no-ext-diff --no-textconv $old $tree | cat -v"
+        else
+            echo "Files of .devvm/, not trusted yet:"
+            while read -r _ _ size path; do printf '  %8s  %s\n' "$size" "$path"; done <<< "$entries"
+            echo "To read them: git -C $DEFS_GIT diff --text --no-ext-diff --no-textconv $EMPTY_TREE $tree | cat -v"
+        fi
+        echo
+        read -rp "Trust this definition and run it on this workstation? [y/N] " answer || answer=
+        if [ "$answer" != y ]; then
+            echo "Not trusted; nothing was made." >&2
+            exit 1
+        fi
+        how='read'
+    fi
+
+    # Only now: the files, written from the trusted tree's blobs and checked by id
+    FROM_TMP_DIR=$(as_user mktemp -d "$DEVVM_POOL_DIR/.definition-XXXXXX")
+    as_user mkdir "$FROM_TMP_DIR/.devvm"
+    [ -z "$tree" ] || definition_write "$entries" "$FROM_TMP_DIR/.devvm"
+    printf '%s\n' "# Where devvm create --from took the definition of $DEVVM_VM_NAME. Read by devvm, never sourced." \
+        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "date=$(date -Is)" |
+        as_user tee "$FROM_TMP_DIR/source" > /dev/null
+    if [ -n "$how" ]; then
+        defs_lock
+        defs_git update-ref "refs/devvm/trusted/$tree" "$tree"
+        defs_unlock
+        [ -s "$TRUST_FILE" ] || echo "# Definitions (.devvm/) trusted by devvm create --from: remote, tree, commit, date, read or unread" |
+            as_user tee -a "$TRUST_FILE" > /dev/null
+        printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$tree" "$commit" "$(date -Is)" "$how" | as_user tee -a "$TRUST_FILE" > /dev/null
+    fi
+    as_user mv -T -- "$FROM_TMP_DIR" "$def"
+    FROM_TMP_DIR='' FROM_DEF_MADE=1
+    echo "Stored the definition at $def"
+    local rc=0
+    create_vm_from_definition || rc=$?
+    return "$rc"
+}
+
+# Whether this content of .devvm/ was trusted for this remote
+trust_answered() {   # KEY TREE
+    [ -f "$TRUST_FILE" ] && awk -F'\t' -v r="$1" -v t="$2" '$1 == r && $2 == t {f = 1} END {exit !f}' "$TRUST_FILE"
+}
+# The tree last trusted for this remote, empty if none
+trust_last_tree() {   # KEY
+    [ -f "$TRUST_FILE" ] || return 0
+    awk -F'\t' -v r="$1" '$1 == r && $2 ~ /^[0-9a-f]+$/ {t = $2} END {print t}' "$TRUST_FILE"
+}
+
+# Writes the files of ENTRIES (from definition_entries) into DIR from their blobs, with
+# the executable bit from the mode, then checks each file against its id. No attribute,
+# filter or line-end conversion takes part (git hash-object --no-filters); unlike git
+# archive of a commit, which applies export-subst from the root's .gitattributes.
+definition_write() {   # ENTRIES DIR
+    local mode oid size path f
+    while read -r mode oid size path; do
+        f=$2/$path
+        as_user mkdir -p "$(dirname "$f")"
+        defs_blob "$oid" | as_user tee "$f" > /dev/null
+        if [ "$mode" = 100755 ]; then as_user chmod 755 "$f"; else as_user chmod 644 "$f"; fi
+    done <<< "$1"
+    while read -r mode oid size path; do
+        f=$2/$path
+        if [ ! -f "$f" ] || [ -L "$f" ] || [ "$(defs_git hash-object --no-filters -- "$f")" != "$oid" ] ||
+            { [ "$mode" = 100755 ] && [ ! -x "$f" ]; } || { [ "$mode" = 100644 ] && [ -x "$f" ]; }; then
+            echo "The written .devvm/$path does not match the trusted content; nothing was made" >&2
+            exit 1
+        fi
+    done <<< "$1"
+}
+
+# The command that clones the work repository of the stored definition in the VM
+clone_command() {
+    local work branch
+    work=$(definition_field work) branch=$(definition_field branch)
+    echo "git clone${branch:+ -b $(printf %q "$branch")} -- $(printf %q "$work") ~/$(printf %q "$DEVVM_VM_REPO")"
+}
+
 cmd_create() {
-    local no_wait=
+    local no_wait='' a
+    for a; do
+        [ "$a" != --from ] || { create_from_remote "$@"; return; }
+    done
+    [ -z "$DEF_DIR" ] || [ -z "${1:-}" ] ||
+        { echo "$DEVVM_VM_NAME has a stored definition (made with create --from); create takes no option for it" >&2; exit 1; }
     case "${1:-}" in
         --no-wait) no_wait=1 ;;
         "") ;;
@@ -1123,7 +1600,31 @@ cmd_create() {
         return
     fi
     cmd_wait
+    # A VM made from a remote clones its work repository itself, as the VM user, without
+    # credentials: no forwarded agent (vm_ssh's options), no prompt; what git says is
+    # shown as plain text
+    local clone='' clone_rc=0 said=''
+    if [ -n "$DEF_DIR" ]; then
+        clone=$(clone_command)
+        echo "Cloning in the VM: $clone"
+        said=$(vm_ssh "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' $clone" 2>&1 |
+            head -c 65536 | LC_ALL=C tr -c '\011\012\040-\176' '?') || clone_rc=$?
+        [ -z "$said" ] || printf '%s\n' "$said"
+        # status says whether the checkout is there
+        echo "cloned=$([ "$clone_rc" = 0 ] && echo yes || echo no)" | as_user tee -a "$DEF_DIR/source" > /dev/null
+    fi
     cmd_snapshot clean
+    if [ "$clone_rc" != 0 ]; then
+        local branch
+        branch=$(definition_field branch)
+        echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\", but without a checkout: git clone in the VM failed." >&2
+        if [ -n "$branch" ] && grep -q "Remote branch .* not found" <<< "$said"; then
+            echo "The branch $branch does not exist in $(definition_field work)." >&2
+        fi
+        echo "git said: $(grep -v '^Cloning into' <<< "$said" | tail -n 3 | paste -sd ' ' - | cut -c1-300)" >&2
+        echo "To clone it, log in with $(prog_for_vm) ssh and run: $clone" >&2
+        exit 1
+    fi
     next_steps
 }
 
@@ -1481,6 +1982,16 @@ cmd_status() {
     ws=$(vm_workspace)
     if [ -n "$ws" ]; then
         echo "Workspace:  $(vm_workspace_host) at $ws"
+    elif [ -n "$DEF_DIR" ]; then
+        local branch
+        branch=$(definition_field branch)
+        if [ "$(definition_field cloned)" = yes ]; then
+            echo "Workspace:  ~/$DEVVM_VM_REPO, cloned in the VM from $(definition_field work)${branch:+, branch $branch}"
+        else
+            echo "Workspace:  ~/$DEVVM_VM_REPO, not cloned: create could not clone $(definition_field work)${branch:+, branch $branch}"
+        fi
+        echo "Definition: .devvm/ of $(definition_field remote) at commit $(definition_field commit)"
+        echo "            stored in $DEF_DIR"
     else
         echo "Workspace:  ~/$DEVVM_VM_REPO, by push and fetch"
     fi
@@ -1512,6 +2023,8 @@ cmd_destroy() {
     virsh undefine "$DEVVM_VM_NAME" --managed-save --snapshots-metadata --remove-all-storage > /dev/null
     # The host key stays: a VM re-created under this name keeps its identity
     rm -f "$KNOWN_HOSTS"
+    # The definition of a VM made from a remote goes with it
+    [ -z "$DEF_DIR" ] || as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.definition"
     echo "Destroyed $DEVVM_VM_NAME: the disk and $snaps snapshot(s) are removed"
 }
 
@@ -1699,9 +2212,13 @@ current_branch() {
     echo "$b"
 }
 
-# push and fetch are for VMs without a shared checkout
+# push and fetch are for VMs without a shared checkout, and not made from a remote
 require_unshared() {
     local ws
+    if [ -n "$DEF_DIR" ]; then
+        echo "$DEVVM_VM_NAME was made from a remote: it clones and pushes by itself, there is nothing to $1 from here" >&2
+        exit 1
+    fi
     ws=$(vm_workspace)
     [ -z "$ws" ] && return
     echo "$DEVVM_VM_NAME shares $(vm_workspace_host) at $ws, there is nothing to $1" >&2
@@ -1710,8 +2227,8 @@ require_unshared() {
 
 cmd_push() {
     local ref=${1:-} branch ip new b r
-    require_repo
     require_unshared push
+    require_repo
     [ -n "$ref" ] || ref=$(current_branch)
     branch=${ref#origin/}
     as_user git -C "$REPO_ROOT" check-ref-format --branch "$branch" > /dev/null
@@ -1742,8 +2259,8 @@ cmd_push() {
 
 cmd_fetch() {
     local ip rc=0
-    require_repo
     require_unshared fetch
+    require_repo
     ip=$(require_ip)
     # Exit 1 is the test's answer; any other (ssh's 255) is a connection problem, already shown
     vm_ssh "test -d $(printf %q "$DEVVM_VM_REPO")/.git" || rc=$?
@@ -2172,6 +2689,13 @@ cmd_test() {
             *) break ;;   # the first argument that is not an option of devvm goes to the tests
         esac
     done
+    # After a reset the VM's checkout is the snapshot's, and no push from here brings it
+    # up to date for a VM made from a remote
+    if [ -n "$DEF_DIR" ] && [ -n "$reset" ]; then
+        echo "$DEVVM_VM_NAME was made from a remote: test cannot reset it and bring its checkout up to date." >&2
+        echo "Run the tests in the checkout as it is: $(prog_for_vm) test --no-reset [ARGS...]" >&2
+        exit 1
+    fi
     if [ -z "${DEVVM_TEST_COMMAND:-}" ]; then
         if [ -f "$PROJECT_DIR/config.env" ]; then
             echo "No test command: set DEVVM_TEST_COMMAND in $PROJECT_DIR/config.env, see README" >&2
@@ -2189,7 +2713,7 @@ cmd_test() {
     if [ -n "$ws" ]; then
         dir=$(printf %q "$ws")
     else
-        cmd_push
+        [ -n "$DEF_DIR" ] || cmd_push
         # Not relative to the login directory: login shells may start in the checkout
         dir="\"\$HOME\"/$(printf %q "$DEVVM_VM_REPO")"
     fi

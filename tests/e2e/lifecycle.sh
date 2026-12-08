@@ -308,4 +308,62 @@ EOF
     [ ! -e "$pool/$name.qcow2" ] || fail "disk still exists"
 }
 
+# create --from a local bare repository, trusted unread, with a work remote whose host
+# does not exist (no address outside the machine): the clone in the VM fails, and create
+# says so after the snapshot. Then status shows the stored definition and no checkout,
+# and destroy removes the definition.
+test_create_from_a_remote() {
+    local pool name out rc work=https://devvm-e2e.invalid/o/src
+    pool=$(e2e_prerequisites)
+    name=devvm-e2e-from-$RANDOM
+    sed -i "s|^DEVVM_POOL_DIR=.*|DEVVM_POOL_DIR=$pool|" "$HOME/.config/devvm/site.env"
+    git_q init -q -b main "$TMP/src"
+    mkdir "$TMP/src/.devvm"
+    printf '%s\n' DEVVM_PACKAGES=git DEVVM_VCPUS=2 DEVVM_RAM_MB=2048 DEVVM_DISK_GB=8 > "$TMP/src/.devvm/config.env"
+    git_q -C "$TMP/src" add -A
+    git_q -C "$TMP/src" commit -q -m definition
+    git_q clone -q --bare "$TMP/src" "$TMP/src.git"
+    # The current folder's .devvm/ is not this VM's
+    mkdir .devvm
+    echo 'echo checkout-marker' > .devvm/commands.sh
+
+    eval "$(ssh-agent -s)" > /dev/null
+    ssh-add -q "$TMP/key"
+    # shellcheck disable=SC2064  # expanded now
+    trap "
+        \"$DEVVM\" -n '$name' destroy -y > /dev/null 2>&1 || true
+        rm -rf '$pool/$name'.definition
+        rm -f '$pool/$name'.hostkey* '$pool/$name'.known_hosts
+        ssh-agent -k > /dev/null
+        rm -rf '$TMP'" EXIT
+
+    step "create --from without a terminal and without trust makes nothing"
+    rc=0
+    "$DEVVM" -n "$name" create --from "$TMP/src.git" --work "$work" < /dev/null > "$TMP/untrusted.log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "create made a VM without trust"
+    assert_contains "$(cat "$TMP/untrusted.log")" "--trust-unread-definition"
+    ! virsh -c qemu:///system dominfo "$name" > /dev/null 2>&1 || fail "$name was created"
+
+    step "create --trust-unread-definition --from: the clone in the VM fails"
+    "$DEVVM" -n "$name" create --trust-unread-definition --from "$TMP/src.git" --work "$work" < /dev/null 2>&1 |
+        tee "$TMP/create.log"
+    [ "${PIPESTATUS[0]}" -ne 0 ] || fail "create succeeded although the work remote does not exist"
+    out=$(cat "$TMP/create.log")
+    assert_contains "$out" "Creating $name: 2 vCPUs, 2048 MB RAM, 8 GB disk"
+    assert_contains "$out" "without a checkout"
+    assert_contains "$out" "git clone -- $work ~/src"
+    assert_not_contains "$out" checkout-marker
+    "$DEVVM" -n "$name" snapshot -l | grep -q '^clean ' || fail "no snapshot clean"
+
+    step "status shows the definition"
+    out=$("$DEVVM" -n "$name" status)
+    assert_contains "$out" "State:      running"
+    assert_contains "$out" "Definition: .devvm/ of $TMP/src.git at commit $(git -C "$TMP/src.git" rev-parse main)"
+    assert_not_contains "$out" checkout-marker
+
+    step "destroy removes the definition"
+    assert_contains "$("$DEVVM" -n "$name" destroy -y)" "Destroyed $name"
+    [ ! -e "$pool/$name.definition" ] || fail "definition still exists"
+}
+
 run_tests

@@ -18,7 +18,9 @@ with the same brackets. User-facing details (all options, examples) are in the
 
 devvm finds its own files next to the resolved script (also through a symlink on
 `PATH`), and acts on the git repository of the current directory, the *project*.
-[8d96122, c071b47]
+[8d96122, c071b47] Except for a VM made with `create --from`: its project is the
+definition stored for it in the pool, and no file of the current folder's `.devvm/` is
+read (section "create --from"). [uellue-bot/devvm#3]
 
 ## Settings
 
@@ -33,6 +35,20 @@ project cannot raise them; `create` refuses a larger VM. [00393ca]
 
 Implementation: the exported environment is saved (`export -p`), the files are sourced,
 then the saved environment is re-applied.
+
+Order at start-up: `defaults.env`, `site.env`; then the VM's name as far as it is known
+without a project file (`-n`, `DEVVM_VM_NAME` in the environment, `devvm use`); if the
+pool holds `<name>.definition/` for it, that is the project, and for `create --from` there
+is none; otherwise the current checkout's `config.env`, the name from the settings or
+the branch, and `commands.sh`. A name from the settings or the branch that has a stored
+definition stops every command but usage, `ls` and `use`, naming `-n`: the checkout's
+files were read already. [uellue-bot/devvm#3, Werkstatt's change d3-create-from-remote,
+decision 6]
+
+`DEVVM_AGENT_ACCOUNT` (the agent account's login, which Werkstatt's change
+d7-devvm-agent-machine defines) is taken from `site.env` only, neither from a project
+nor from the environment. Its one use is in the question of `create --from`. The answers
+of that question are kept in `~/.config/devvm/trusted-definitions`, beside `site.env`.
 
 Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPUS`,
 `RAM_MB`, `DISK_GB`, `POOL_DIR`, `SSH_PUBKEY_FILE`, `LIBVIRT_URI`, `NETWORK`,
@@ -61,7 +77,10 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 - The name must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: it is a libvirt domain, a file
   stem, a hostname and an SSH host alias.
 - Everything is keyed on the name: `<pool>/<name>.qcow2`, `<name>.hostkey`,
-  `<name>.known_hosts`, the libvirt snapshots, and the host refs `<name>/*` of `fetch`.
+  `<name>.known_hosts`, `<name>.definition/` of a VM made with `create --from`, the
+  libvirt snapshots, and the host refs `<name>/*` of `fetch`.
+- `create --from` requires `-n`: without a checkout there is no branch to name the VM
+  after. [uellue-bot/devvm#3]
 
 ## create
 
@@ -88,6 +107,73 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    (`https://devvm.invalid/1`); commands later read it to tell shared from unshared VMs.
 8. `wait`, then snapshot `clean`, then print the next steps for interactive work and
    for test runs. `--no-wait` stops after booting. [b9afb11]
+
+### create --from
+
+`devvm -n VM create --from REMOTE [--commit REV] [--work REMOTE] [--branch BRANCH] [-y]
+[--trust-unread-definition]` [uellue-bot/devvm#3; Werkstatt's change
+d3-create-from-remote, whose design gives each decision its source]:
+
+1. Checks, before git sees anything: `-n` given; `--from` and `--work` are `https://`,
+   `ssh://`, `USER@HOST:PATH` or an absolute path in plain characters (git has transports
+   that run commands); `--commit`, `--branch` and the default branch the remote names are
+   plain names that do not begin with `-`. Every git call that names the remote runs
+   with `GIT_ALLOW_PROTOCOL=https:ssh:file` and a time limit. The VM and a stored
+   definition must not exist. `--no-wait` is refused: the clone needs the VM up. A work
+   remote that is a path (also the default, a `--from` path without `--work`) is
+   refused: the VM clones it and cannot reach the workstation (first user's trial).
+2. Fetch REV (default: the remote's default branch, from `git ls-remote --symref`),
+   depth 1, into the pool's bare repository `definitions.git` under a ref of this run
+   (creates may run at the same time); resolve the commit id once. The fetch and the
+   ref of a trusted tree are written under a `flock` of `definitions.git/devvm.lock`:
+   two shallow fetches at once failed on `shallow.lock` (review of the code, F4).
+3. The tree `.devvm` of the commit: none asks nothing; a `.devvm` that is not a folder,
+   an entry that is a link or submodule, a path part `.`, `..`, `.git` or with other
+   than `[A-Za-z0-9._+-]`, more than 100 files or 1 MiB, a file with a NUL byte or
+   that is not valid UTF-8 stop `create` before the question. Text only, since `git
+   diff` shows a file with a NUL byte as "Binary files differ" and hid the line behind
+   the NUL, which a "yes" then ran (review of the code, F3, reproduced); the difference
+   is shown with `--text` as well.
+4. Print remote, owner (from the address: a GitHub account, "as far as the address
+   shows" for another host, "a folder of this workstation" for a path; for the account
+   of `DEVVM_AGENT_ACCOUNT` what trusting it means) and commit, also when nothing is
+   asked. Trusted means: a line of the answers file with this remote (a trailing `/` or
+   `.git` ignored) and this tree id. Otherwise: `--trust-unread-definition` trusts it
+   as "unread"; `-y` or no terminal stops, naming a terminal and
+   `--trust-unread-definition`; else show the files with their sizes (or the difference
+   to the tree last trusted for this remote, printable ASCII only, 300 lines and 256 KiB
+   at most) and the command that prints all of it, and ask `[y/N]`; anything but `y`
+   stops. A difference that was cut says so directly above the question, with how many
+   lines and bytes were not shown and the command; a `y` stays possible then (a person
+   may have read it all with that command). The byte cut once said nothing and hid a
+   line (review of the code, F2, reproduced). The
+   trusted tree is kept by the ref `refs/devvm/trusted/<tree>`.
+5. Only after that: write every file from its blob (`git cat-file blob`), the mode from
+   the tree, into a new folder in the pool, then check each with `git hash-object
+   --no-filters` against its id; a mismatch stops. Not `git archive` of the commit: it
+   applies `export-subst` from the root's `.gitattributes` and wrote a commit's message
+   into a trusted file (Werkstatt's review of 2026-12-02, finding V1, reproduced; a
+   unit test holds the case). Add the file `source` (remote, commit, tree, work remote,
+   branch, repository name, date; read, never sourced) and move the folder to
+   `<pool>/<vm>.definition/`, also for a commit without `.devvm/`.
+6. Run `devvm -n VM create` again: start-up then reads the stored definition as every
+   later command does, and `create` goes on as in "create", with the workspace not
+   shared, and after `wait` clones the work remote in the VM (`git clone [-b BRANCH] --
+   WORK ~/<name>`, as the VM user, ssh without agent forwarding, no prompts, output as
+   printable ASCII) before the snapshot `clean`. A failed clone ends `create` with a
+   status other than 0 after the snapshot, with git's last lines, "the branch B does not
+   exist" when git says so, and the command to run in the VM; no guess at the cause.
+   The file `source` records `cloned=yes` or `no`, and `status` says "not cloned"
+   unless it is yes (first user's trial: it claimed a clone that had failed).
+7. If no VM exists when `create --from` ends, the stored definition is removed; when
+   libvirt cannot say, it stays (without it, later commands would read the current
+   folder's `.devvm/` for that VM).
+
+For such a VM: `status` shows the definition's remote and commit; `destroy` removes
+`<pool>/<vm>.definition/`; `push` and `fetch` refuse; `test` refuses without
+`--no-reset` (after a reset no push brings the checkout up to date) and pushes nothing;
+a relative mount source is an error. The question is a trial (the owner: "Let's try
+that!").
 
 ### cloud-init
 
@@ -276,7 +362,9 @@ option and no longer the test command's when it comes first (`--` passes it on);
 `--no-reset`, so that the tests run the code as on the host; see open question 1); then
 `bash -lc 'cd <checkout> && $DEVVM_TEST_COMMAND <ARGS quoted>'`, so the `PATH` is that
 of an interactive login. Exit status is the tests'. A project's own `project_cmd_test`
-takes precedence, since it predates the built-in command.
+takes precedence, since it predates the built-in command. For a VM made with `create
+--from`, `test` refuses without `--no-reset` and pushes nothing: it runs in the VM's own
+checkout `~/<repository name>`. [uellue-bot/devvm#3]
 
 ## push and fetch (unshared VMs only)
 
@@ -288,7 +376,8 @@ takes precedence, since it predates the built-in command.
   completed by the next. [4ba05da]
 - `fetch`: the VM's branches into `refs/remotes/<vm>/*` on the host.
 - Commits travel through the host repository, so the VM never holds upstream
-  credentials. Both refuse on a shared VM.
+  credentials. Both refuse on a shared VM, and on a VM made with `create --from`, which
+  clones and pushes by itself. [uellue-bot/devvm#3]
 
 ## cp
 
@@ -366,11 +455,14 @@ rules of `docker cp` (F14) [OpenSpec change d5-copy of uellue-bot/werkstatt].
   shares with the host (the README says not to copy out of a VM into a folder that VM
   shares); size and time: a VM can send as much as the disk takes, and a sparse file of
   any apparent size (10 KB of stream gave 1 TB, review of 2026-12-03); the README says
-  so, and no bound is built (open question 8); a
+  so, and no bound is built (open question 9); a
   link in a part of DEST before the last, which is the person's and is followed, even
   one an earlier copy left (the README says so; `tests/unit/cp.sh` holds the case).
 
 ## Project configuration (`.devvm/`)
+
+Read from the current checkout, or for a VM made with `create --from` from
+`<pool>/<vm>.definition/.devvm/` and from nowhere else (see "Settings").
 
 - `config.env`: settings. `devvm init` writes a starting one.
 - `provision.sh`: copied into the VM at create, runs once as the VM user from
@@ -494,10 +586,22 @@ Things the sources do not settle; the answers belong here once decided.
    stale in the VM (a commit pushed from the VM counts as pushed). Nobody has hit these;
    uellue-bot/devvm#6 names "the tools installed since, and the Claude Code setup" as lost
    too, which the fixed line says. [uellue-bot/devvm#6]
-7. `cp`: a relative link whose target lies outside the folder the copy is unpacked into.
+7. `create --from` (uellue-bot/devvm#3), open and on a lean:
+   - d3-b: the option names `--from`, `--commit`, `--work`, `--branch`,
+     `--trust-unread-definition`.
+   - d3-c: the owner's words were "this folder / remote". Is the question also asked for
+     the `.devvm/` of a checkout? Lean: not now; it would change every command for every
+     user. Until then a checkout's `.devvm/` runs unasked (N9).
+   - The question is a trial; whether it holds is the trial's finding.
+   - Not solved: a VM keeps the definition it was made with; a definition on a branch
+     can be used with `--commit`, and the question shows it.
+   - The bot's fork as a remote is warned about, not refused; the owner on 2026-12-03:
+     "Warn, say what is what, but no refusal. Especially for testing this will be
+     legitimate."
+8. `cp`: a relative link whose target lies outside the folder the copy is unpacked into.
    Decided 2026-12-03 by the owner's rule for this command, "follow docker": refused, as
    Docker 26.1.5 refuses it; see "cp".
-8. `cp`: the stream out of a VM has no bound in size or time; a VM can fill the disk
+9. `cp`: the stream out of a VM has no bound in size or time; a VM can fill the disk
    that holds the destination. Is a bound wanted, and which?
-9. `cp`: uellue-bot/devvm#5 asks for a note on `sshfs` in the README; left out, because
-   nobody has tried it.
+10. `cp`: uellue-bot/devvm#5 asks for a note on `sshfs` in the README; left out, because
+    nobody has tried it.
