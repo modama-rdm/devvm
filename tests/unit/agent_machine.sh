@@ -53,15 +53,18 @@ libvirt_stub() {
             dumpxml|snapshot-list|domblklist) ;;
         esac
     }
-    # devvm run as a command checks the libvirt group, which the GitHub runner's user is
-    # not in
+    # devvm run as a command first checks its prerequisites: virsh, virt-install and
+    # qemu-img (functions count for command -v), the group libvirt and the membership in
+    # it, none of which the GitHub runner has
     id() { if [ "${1:-}" = -nG ]; then echo "users libvirt"; else command id "$@"; fi; }
-    # No test of this file reaches the real virt-install or downloads the base image, also
-    # when a guard in front of them is gone: such a test stops there and fails instead
-    # (exit, not return: assert_fails runs the command without errexit)
+    getent() { if [ "$*" = "group libvirt" ]; then echo "libvirt:x:120:"; else command getent "$@"; fi; }
+    # No test of this file reaches the real virt-install or qemu-img or downloads the base
+    # image, also when a guard in front of them is gone: such a test stops there and fails
+    # instead (exit, not return: assert_fails runs the command without errexit)
     virt-install() { echo "unit test: the real virt-install was reached" >&2; exit 97; }
+    qemu-img() { echo "unit test: the real qemu-img was reached" >&2; exit 97; }
     curl() { echo "unit test: a download was reached: $*" >&2; exit 97; }
-    export -f virsh id virt-install curl
+    export -f virsh id getent virt-install qemu-img curl
     export TMP
 }
 mark_vm() { echo "$1" >> "$TMP/libvirt/vms"; echo '<agent-machine/>' > "$TMP/libvirt/$1.meta"; }
@@ -184,6 +187,7 @@ test_the_default_from_a_project_does_not_count() {
     . "$DEVVM"
     [ "$DEVVM_AGENT_DEFAULT" = 0 ] || fail "DEVVM_AGENT_DEFAULT from the project: $DEVVM_AGENT_DEFAULT"
     stub_plain_create
+    DEVVM_SHARE_WORKSPACE=0   # a share needs virtiofsd, which the GitHub runner lacks
     out=$(cmd_create --no-wait 2>&1) || fail "create failed: $out"
     assert_not_contains "$out" "--from REMOTE"
     assert_not_contains "$(cat "$TMP/libvirt/$DEVVM_VM_NAME.meta" 2> /dev/null)" agent-machine

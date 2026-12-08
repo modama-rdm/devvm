@@ -127,7 +127,9 @@ case "$1" in -u) echo 1000 ;; -un) echo dev ;; *) echo dev users ;; esac
 EOF
     chmod +x "$TMP/bin/id"
     PATH=$TMP/bin:$PATH assert_fails "$DEVVM" ls
-    if [ -n "$(bash -c '. "$1"; missing_packages' _ "$DEVVM")" ]; then
+    # Sourced without arguments: with one, devvm checks its prerequisites, which stops it
+    # where they are missing and leaves the answer empty
+    if [ -n "$(DEVVM=$DEVVM bash -c '. "$DEVVM"; missing_packages')" ]; then
         assert_contains "$(head -n 3 "$TMP/out")" "sudo apt install"
     else
         assert_not_contains "$(cat "$TMP/out")" "apt install"
