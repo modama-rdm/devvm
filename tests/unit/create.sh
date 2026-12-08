@@ -37,6 +37,25 @@ error: internal error: Network is already in use by interface eth0"
     [ ! -e "$DISK" ] || fail "disk $DISK was made"
 }
 
+# A base image that does not match SHA512SUMS stops create by its own check, also
+# without errexit: it is not installed, and no disk is made from it
+test_a_base_image_with_a_wrong_checksum_is_not_installed() {
+    . "$DEVVM"
+    stub_create
+    rm "$BASE_DIR/$IMAGE_FILE"
+    curl() {
+        local o=''
+        while [ $# -gt 0 ]; do [ "$1" != -o ] || o=$2; shift; done
+        case $o in
+            */SHA512SUMS) printf '%0128d  %s\n' 0 "$IMAGE_FILE" > "$o" ;;
+            *) echo not-the-image > "$o" ;;
+        esac
+    }
+    assert_fails cmd_create --no-wait
+    [ ! -e "$BASE_DIR/$IMAGE_FILE" ] || fail "the image was installed"
+    [ ! -e "$DISK" ] || fail "a disk was made"
+}
+
 # create --no-wait as the script runs it, with errexit on (assert_fails would switch it
 # off); it must fail, its output is in $TMP/out
 create_fails() {
@@ -162,12 +181,69 @@ test_next_steps_name_the_vm_given_in_the_environment() {
     assert_not_contains "$out" "$PROG setup-dev"
 }
 
+# Outside a git repository, a VM without a shared workspace has no checkout to push, and
+# no DEVVM_VM_REPO: create got to its end with "unbound variable" (set -u, as the script
+# runs). uellue-bot/devvm#10
+test_create_outside_a_repository_without_a_shared_workspace_ends_with_its_hints() {
+    mkdir "$TMP/plain"
+    cd "$TMP/plain"
+    . "$DEVVM" -n other
+    stub_create
+    cmd_wait() { :; }
+    vm_ssh() { :; }
+    cmd_snapshot() { :; }
+    out=$(set -u; cmd_create 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "$PROG -n other ssh"
+    assert_not_contains "$out" "$PROG -n other push"
+}
+
 test_setup_dev_hint_names_the_vm_given_with_n() {
     . "$DEVVM" -n other
     vm_run() { :; }
+    require_vm() { :; }
+    virsh() { [ "$1" != -c ] || shift 2; [ "$1" != list ] || echo other; [ "$1" != metadata ] || { echo "error: metadata not found: Requested metadata element is not present" >&2; return 1; }; }
     out=$(cmd_setup_dev)
     assert_contains "$out" "Next: $PROG -n other ssh"
     assert_contains "$out" "$PROG -n other snapshot dev, and later $PROG -n other reset dev"
+}
+
+# What create shares, said before it creates anything (uellue-bot/devvm#2, third
+# proposal; Werkstatt's change d7-devvm-agent-machine, which took d2's one requirement).
+# The stubs that make the disk and the VM write to the output, so that the order shows.
+stub_create_in_order() {
+    stub_create
+    qemu-img() { echo "STUB: disk made"; : > "$DISK"; }
+    virt-install() { echo "STUB: VM made"; }
+}
+
+test_create_says_what_it_shares_before_it_creates() {
+    mkdir "$TMP/data"
+    . "$DEVVM"
+    stub_create_in_order
+    DEVVM_SHARE_WORKSPACE=1
+    DEVVM_MOUNTS="source=$TMP/data,target=/data,readonly source=build,target=/build,type=volume"
+    # A host without virtiofsd (the GitHub runner) stops right after the lines
+    out=$(cmd_create --no-wait 2>&1) || true
+    assert_contains "$out" "  shares $TMP/repo at /workspaces/repo, writable"
+    assert_contains "$out" "  shares $TMP/data at /data, read-only"
+    assert_contains "$out" "  volume build at /build, on the VM's disk"
+    # Right after the size, and before the disk
+    assert_contains "$out" "GB disk
+  shares $TMP/repo"
+    if [[ $out == *"STUB: disk made"* ]]; then
+        [[ ${out%%STUB: disk made*} == *"on the VM's disk"* ]] || fail "the shares came after the disk: $out"
+        assert_not_contains "${out#*STUB: disk made}" "  shares"
+    fi
+}
+
+test_create_says_when_it_shares_nothing() {
+    . "$DEVVM"
+    stub_create_in_order
+    out=$(cmd_create --no-wait 2>&1)
+    assert_contains "$out" "GB disk
+  shares no folder with the host
+STUB: disk made"
+    assert_eq "$(grep -c shares <<< "$out")" 1 "lines about shares"
 }
 
 test_create_with_n_after_the_command_says_where_n_goes() {

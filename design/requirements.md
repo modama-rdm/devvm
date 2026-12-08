@@ -48,7 +48,10 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **F3 Linked worktrees work in the VM**, including their submodules: `git status` in
   the VM behaves as on the host. [c3df199, #8]
 - **F4 Further mounts** in devcontainer `mounts` syntax: host folders (read-write or
-  read-only) and folders on the VM's disk ("volumes"). [c3df199]
+  read-only) and folders on the VM's disk ("volumes"). [c3df199] `create` says what it
+  shares, each folder writable or read-only, or that it shares none, before it makes
+  anything. [uellue-bot/devvm#2; the principal, answer 79 in Werkstatt's
+  `openspec/stage-3-answers.md`: "Yes sounds reasonable. KISS"]
 - **F5 Unshared mode.** A VM can also share nothing and get commits by `push` from the
   host, which in turn `fetch`es the VM's branches. [8d96122, c3df199] A second unshared
   mode: a VM made from a Git remote (`create --from`) with nothing of the workstation's
@@ -77,6 +80,12 @@ free to do all of that, while its mistakes must not hit the host [README].
   for a site is to set an upper limit for storage, CPU and RAM to not exhaust the host's
   resources. Defaults per site don't really make sense." Rejected: site settings over
   the project's (the earlier order), and clamping silently to the limits. [00393ca, S]
+  `devvm setup` settles the site's defaults with the user, also whether VMs are agent
+  machines by default and the agent account's login; run again, it offers the values
+  there, keeps every line it does not ask about and says which lines it changed.
+  [the principal, 2026-12-02: "`devvm setup` would be a good place to settle the
+  defaults with the user, no?"; Werkstatt's change d7-devvm-agent-machine, decisions 10
+  to 13]
 - **F11 Development setup**: `setup-dev` copies the host's git identity, installs Claude
   Code, and optionally passes a Claude Code token so that new VMs need no login. It also
   installs the kaizen plugin, the owner's "personal collection" of skills, by default,
@@ -84,6 +93,12 @@ free to do all of that, while its mistakes must not hit the host [README].
   kaizen recommends, Matt Pocock's skills and OpenSpec, without an opt-out ("let's push
   it on people a bit unless they complain") [owner, 2026-11-06]. The token exists
   because "logging in to claude over and over again was annoying". [be74a09, fab53b7, #1, S]
+  On an agent machine (F15) `setup-dev` instead runs the enrolment that the site names in
+  `site.env`, at a full commit id, through a fixed interface, with no git identity and
+  no installs of its own; the Claude token is the machine's own, named on the command,
+  on standard input; the shared token's line stops it. [uellue-bot/devvm#7; the principal
+  in Werkstatt's `openspec/stage-3-answers.md`, answers 1 ("Yes!") and 54; Werkstatt's
+  changes d7-6-enrolment-interface and d7-devvm-agent-machine, decisions 1 to 3, 6]
 - **F12 Installation and update** from a git clone, without root, also from one checked out at a tag or commit.
   [c071b47; uellue-bot/devvm#10, trial of 2026-12-01]
 - **F13 Lifecycle**: list, status, start, stop (both wait until done), destroy, and
@@ -97,6 +112,16 @@ free to do all of that, while its mistakes must not hit the host [README].
   folder is merged into an existing one as docker does, and `cp` stops where something
   would be written through a link that already lies in the destination [owner,
   2026-12-02, choice (a) of question d5-a].
+- **F15 Agent machines.** `devvm -n VM create --agent --from REMOTE` makes a VM marked,
+  for its life, as an agent machine: it shares nothing with the workstation, gets no
+  forwarded SSH agent whatever the site allows, none of the person's git identity, and
+  `--no-agent` makes an ordinary VM. One line in `site.env` makes `--agent` the default
+  of a workstation. An agent machine is made from a remote only. The mark is read before
+  any project file and fails closed: a mark that cannot be written leaves no VM, one that
+  cannot be read stops the command. `destroy` removes an agent machine's host key.
+  [uellue-bot/devvm#7; the principal in Werkstatt's `openspec/stage-3-answers.md`,
+  answers 74 ("That sounds like agood idea!") and 76 ("sounds good!"); Werkstatt's change
+  d7-devvm-agent-machine, decisions 4, 5, 8 to 8e, 9]
 
 ## Non-functional requirements
 
@@ -104,13 +129,15 @@ free to do all of that, while its mistakes must not hit the host [README].
   Claude Code token on opt-in, and no SSH agent forwarding: devvm's connections set
   `ForwardAgent=no`, `ForwardX11=no` and `PermitLocalCommand=no` against the user's SSH
   configuration, and `devvm ssh -A` is refused, with one exception: a workstation whose
-  `site.env` has `DEVVM_SSH_FORWARD_AGENT=1` allows `-A`, with a warning. Upstream
+  `site.env` has `DEVVM_SSH_FORWARD_AGENT=1` allows `-A`, with a warning, except into an
+  agent machine (F15), and no git identity goes into an agent machine. Upstream
   pushes happen on the host. [README, be74a09, uellue-bot/devvm#4; owner, 2026-12-02:
   "Make the state off, refused the default, and say how to enable when refused, and
   short reference why that is maybe not the best idea."; "Warning on `-A` would be
   enough IMO."]
 - **N2 Verified SSH**, not trust-on-first-use; a re-created VM keeps its identity.
-  [README]
+  [README] An agent machine does not: one made again under the same name gets a new
+  host key, so that it cannot be taken for the old one. [uellue-bot/devvm#7]
 - **N3 Reproducible VMs**: the base image is pinned to a release and checksum-verified.
   [README]
 - **N4 No root for daily use**: membership in the `libvirt` group is enough. Under

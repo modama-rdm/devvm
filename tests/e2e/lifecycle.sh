@@ -366,4 +366,180 @@ test_create_from_a_remote() {
     [ ! -e "$pool/$name.definition" ] || fail "definition still exists"
 }
 
+# An agent machine (uellue-bot/devvm#7): create --agent --from a local bare repository,
+# from a checkout that would share its folder and a further one. The mark fails closed
+# where libvirt cannot be reached (a virsh in front sends the metadata calls to a socket
+# that does not exist): create removes what it made, other commands stop. The VM shares
+# nothing, has no git identity, keeps its mark across a reset, and setup-dev runs a
+# stand-in enrolment with a made-up token on standard input, never the shared one.
+test_agent_machine() {
+    local pool name out rc c work=https://devvm-e2e.invalid/o/src real_virsh
+    pool=$(e2e_prerequisites)
+    name=devvm-e2e-agent-$RANDOM
+    real_virsh=$(command -v virsh)
+    sed -i "s|^DEVVM_POOL_DIR=.*|DEVVM_POOL_DIR=$pool|" "$HOME/.config/devvm/site.env"
+    git_q init -q -b main "$TMP/src"
+    mkdir "$TMP/src/.devvm"
+    # A definition cannot pick the enrolment's script
+    printf '%s\n' DEVVM_PACKAGES=git DEVVM_VCPUS=2 DEVVM_RAM_MB=2048 DEVVM_DISK_GB=8 \
+        DEVVM_ENROL_SCRIPT=egg.sh > "$TMP/src/.devvm/config.env"
+    git_q -C "$TMP/src" add -A
+    git_q -C "$TMP/src" commit -q -m definition
+    git_q clone -q --bare "$TMP/src" "$TMP/src.git"
+    # The current folder would share itself and ../egg-dir
+    touch egg
+    mkdir .devvm "$TMP/egg-dir"
+    echo "DEVVM_MOUNTS='source=../egg-dir,target=/egg'" > .devvm/config.env
+
+    # The stand-in enrolment records its arguments, user and folder, whether it can write
+    # its tree, a checksum of its standard input and the names of the variables it sees
+    git_q init -q -b main "$TMP/enrol"
+    mkdir "$TMP/enrol/bin"
+    cat > "$TMP/enrol/bin/enrol" <<'EOF'
+#!/bin/bash
+{
+    printf 'arg=[%s]\n' "$@"
+    echo "user=$(id -un)"
+    echo "pwd=$PWD"
+    echo "writable=$([ -w . ] && echo yes || echo no)"
+    echo "tty=$([ -t 0 ] && echo yes || echo no)"
+    echo "stdin=$(sha256sum | cut -d' ' -f1)"
+    env | sed -n 's/^\(DEVVM_[A-Za-z_]*\|CLAUDE_CODE_OAUTH_TOKEN\)=.*/env=\1/p'
+} > "$HOME/enrol-record"
+echo "enrolment ran"
+EOF
+    # shellcheck disable=SC2016  # expanded in the VM
+    printf '#!/bin/sh\ntouch "$HOME/egg-ran"\n' > "$TMP/enrol/egg.sh"
+    chmod +x "$TMP/enrol/bin/enrol" "$TMP/enrol/egg.sh"
+    git_q -C "$TMP/enrol" add -A
+    git_q -C "$TMP/enrol" commit -q -m enrolment
+    git_q clone -q --bare "$TMP/enrol" "$TMP/enrol.git"
+    printf '%s\n' "DEVVM_ENROL_REMOTE=$TMP/enrol.git" "DEVVM_ENROL_COMMIT=$(git -C "$TMP/enrol" rev-parse HEAD)" \
+        DEVVM_ENROL_SCRIPT=bin/enrol >> "$HOME/.config/devvm/site.env"
+    # A made-up token of the right form, in this test's folder only
+    printf 'sk-ant-oat01-%s\n' "$(head -c 90 /dev/urandom | base64 -w0 | tr -dc 'A-Za-z0-9' | head -c 68)" > "$TMP/token"
+    chmod 600 "$TMP/token"
+
+    # With "set" or "read" in virsh-fail, this virsh sends those metadata calls to a
+    # socket that does not exist, and libvirt's own error comes back. A function, as
+    # devvm sets its own PATH; exported, as devvm and its child create are scripts. devvm
+    # reads the mark with -c URI in front of the subcommand.
+    eval "virsh() {
+        local mode want conn=()
+        if [ \"\$1\" = -c ]; then conn=(-c \"\$2\"); shift 2; fi
+        mode=\$(cat '$TMP/virsh-fail' 2> /dev/null || true)
+        if [ \"\$1\" = metadata ] && [ -n \"\$mode\" ]; then
+            case \" \$* \" in *' --set '*) want=set ;; *) want=read ;; esac
+            if [ \"\$mode\" = \"\$want\" ]; then
+                command virsh -c 'qemu:///system?socket=$TMP/no-such-socket' \"\$@\"
+                return
+            fi
+        fi
+        command virsh \"\${conn[@]}\" \"\$@\"
+    }"
+    export -f virsh
+
+    eval "$(ssh-agent -s)" > /dev/null
+    ssh-add -q "$TMP/key"
+    # shellcheck disable=SC2064  # expanded now
+    trap "
+        \"$DEVVM\" -n '$name' destroy -y > /dev/null 2>&1 || true
+        virsh -c qemu:///system destroy '$name' > /dev/null 2>&1 || true
+        virsh -c qemu:///system undefine '$name' --managed-save --snapshots-metadata --remove-all-storage > /dev/null 2>&1 || true
+        rm -rf '$pool/$name'.definition
+        rm -f '$pool/$name'.hostkey* '$pool/$name'.known_hosts
+        ssh-agent -k > /dev/null
+        rm -rf '$TMP'" EXIT
+
+    step "the mark cannot be written: create removes the VM, its disk and its host key"
+    echo set > "$TMP/virsh-fail"
+    rc=0
+    "$DEVVM" -n "$name" create --agent --trust-unread-definition --from "$TMP/src.git" \
+        --work "$work" < /dev/null > "$TMP/nomark.log" 2>&1 || rc=$?
+    tail -n 5 "$TMP/nomark.log"
+    [ "$rc" -ne 0 ] || fail "create succeeded without the mark"
+    assert_contains "$(cat "$TMP/nomark.log")" "Cannot write the mark of an agent machine"
+    assert_contains "$(cat "$TMP/nomark.log")" "no-such-socket"
+    assert_contains "$(cat "$TMP/nomark.log")" "Removed $name, its disk and its host key"
+    ! "$real_virsh" -c qemu:///system dominfo "$name" > /dev/null 2>&1 || fail "$name is left without a mark"
+    [ ! -e "$pool/$name.qcow2" ] || fail "disk left behind"
+    [ ! -e "$pool/$name.hostkey" ] || fail "host key left behind"
+    rm "$TMP/virsh-fail"
+
+    step "create --agent --from says it shares nothing; the clone in the VM fails"
+    "$DEVVM" -n "$name" create --agent --trust-unread-definition --from "$TMP/src.git" \
+        --work "$work" < /dev/null 2>&1 | tee "$TMP/create.log"
+    [ "${PIPESTATUS[0]}" -ne 0 ] || fail "create succeeded although the work remote does not exist"
+    out=$(cat "$TMP/create.log")
+    assert_contains "$out" "shares no folder with the host, since it is an agent machine"
+    assert_not_contains "$out" "egg"
+    assert_contains "$("$real_virsh" -c qemu:///system metadata "$name" --uri https://devvm.invalid/1)" "<agent-machine/>"
+
+    step "an agent machine shares nothing and has no git identity; ssh -A is refused"
+    assert_eq "$("$DEVVM" -n "$name" ssh 'findmnt -n -t virtiofs || true')" "" "virtiofs mounts"
+    "$DEVVM" -n "$name" ssh 'test ! -e /egg && test ! -e /workspaces' || fail "a host folder in the VM"
+    assert_eq "$("$DEVVM" -n "$name" ssh 'git config --global --get user.name || true')" "" "git identity"
+    cp "$HOME/.config/devvm/site.env" "$TMP/site.env.before"
+    echo DEVVM_SSH_FORWARD_AGENT=1 >> "$HOME/.config/devvm/site.env"
+    rc=0
+    "$DEVVM" -n "$name" ssh -A true > "$TMP/forward.log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "ssh -A into an agent machine was not refused"
+    cp "$TMP/site.env.before" "$HOME/.config/devvm/site.env"
+
+    step "the mark cannot be read: commands stop"
+    echo read > "$TMP/virsh-fail"
+    for c in status "ssh true" "reset -y" "destroy -y" setup-dev; do
+        rc=0
+        # shellcheck disable=SC2086  # the words of the command
+        "$DEVVM" -n "$name" $c < /dev/null > "$TMP/noread.log" 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || fail "$c went on without the mark"
+        assert_contains "$(cat "$TMP/noread.log")" "Cannot read whether $name is an agent machine"
+    done
+    cat "$TMP/noread.log"
+    rm "$TMP/virsh-fail"
+    "$real_virsh" -c qemu:///system dominfo "$name" > /dev/null || fail "$name is gone"
+
+    step "setup-dev: a shared token line stops it; the enrolment runs with the machine's own token"
+    echo "DEVVM_CLAUDE_TOKEN_FILE=$TMP/token" >> "$HOME/.config/devvm/site.env"
+    rc=0
+    "$DEVVM" -n "$name" setup-dev > "$TMP/shared.log" 2>&1 || rc=$?
+    cat "$TMP/shared.log"
+    [ "$rc" -ne 0 ] || fail "setup-dev went on with a shared token line"
+    assert_contains "$(cat "$TMP/shared.log")" "Nothing was sent"
+    "$DEVVM" -n "$name" ssh 'test ! -e ~/enrol-record' || fail "the enrolment ran"
+    cp "$TMP/site.env.before" "$HOME/.config/devvm/site.env"
+    # An ssh configuration that asks for a terminal on every connection: ssh reads the
+    # home of the user database, so -F stands for ~/.ssh/config, in a function that devvm
+    # inherits
+    printf 'Host *\n    RequestTTY force\n' > "$TMP/tty_config"
+    eval "ssh() { command ssh -F '$TMP/tty_config' \"\$@\"; }"
+    export -f ssh
+    DEVVM_ENROL_SCRIPT=egg.sh "$DEVVM" -n "$name" setup-dev --claude-token-file "$TMP/token" 2>&1 | tee "$TMP/enrol.log"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || fail "setup-dev failed"
+    unset -f ssh
+    assert_contains "$(cat "$TMP/enrol.log")" "devvm ignored DEVVM_ENROL_SCRIPT=egg.sh from the environment"
+    assert_contains "$(cat "$TMP/enrol.log")" "enrolment ran"
+    # shellcheck disable=SC2088  # the VM's shell expands the tilde
+    out=$("$DEVVM" -n "$name" ssh 'cat ~/enrol-record')
+    echo "$out"
+    assert_contains "$out" "arg=[--vm]"$'\n'"arg=[$name]"
+    assert_contains "$out" "arg=[--upstream]"$'\n'"arg=[$TMP/src.git]"
+    assert_contains "$out" "arg=[--claude-token-stdin]"
+    assert_contains "$out" "writable=no"
+    assert_contains "$out" "tty=no"
+    assert_contains "$out" "stdin=$(sha256sum < "$TMP/token" | cut -d' ' -f1)"
+    assert_not_contains "$out" "env="
+    assert_not_contains "$out" "user=root"
+    "$DEVVM" -n "$name" ssh 'test ! -e ~/egg-ran' || fail "egg.sh ran"
+
+    step "the mark holds after a reset; destroy removes the host key"
+    "$DEVVM" -n "$name" reset -y
+    assert_contains "$("$real_virsh" -c qemu:///system metadata "$name" --uri https://devvm.invalid/1)" "<agent-machine/>"
+    rc=0
+    "$DEVVM" -n "$name" ssh -A true > /dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "ssh -A into an agent machine was not refused after the reset"
+    assert_contains "$("$DEVVM" -n "$name" destroy -y)" "and the host key of this agent machine"
+    [ ! -e "$pool/$name.hostkey" ] || fail "host key left behind"
+}
+
 run_tests

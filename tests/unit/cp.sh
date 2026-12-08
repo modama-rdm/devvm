@@ -22,8 +22,73 @@ stub_vm() {
     vm_ip() { echo 192.0.2.1; }
     vm_ssh() {
         if [ -n "$ANSWER" ]; then cat "$ANSWER"; return; fi
-        (cd "$TMP/vm" && bash -c "$1")
+        (cd "$TMP/vm" && PATH=$TMP/guard:$PATH bash -c "$1")
     }
+    # A guard, since the "VM" is this machine: tar there works only within $TMP/vm. A
+    # regression that would pack the machine's / (or $TMP, into itself) fails the test
+    # instead: the refusal is noted in $TMP/refused, which assert_fails below checks.
+    mkdir -p "$TMP/guard"
+    cat > "$TMP/guard/tar" <<EOF
+#!/bin/bash
+root=$(printf %q "$(realpath "$TMP/vm")") dir=\$(realpath .) next='' end=''
+refuse() { echo "the guard refused tar \$* in \$PWD" >> "$TMP/refused"; exit 1; }
+# A path within the root? The folder with its links followed, as tar goes there (an
+# absolute or relative -C, each relative to the one before, as tar has it); a member as
+# named, as tar packs a link as a link, and an absolute member as it is
+inside() { case \$1/ in "\$root"/*) ;; *) return 1 ;; esac; }
+for a in "\$@"; do
+    case \$next in
+        dir) dir=\$(cd "\$dir" 2> /dev/null && realpath -m -- "\$a"); next=''; inside "\$dir" || refuse "\$@"; continue ;;
+        file) next=''; continue ;;
+    esac
+    if [ -z "\$end" ]; then
+        case \$a in
+            --) end=1; continue ;;
+            -C|--directory) next=dir; continue ;;
+            --directory=*|-C?*) a=\${a#--directory=}; a=\${a#-C}
+                dir=\$(cd "\$dir" 2> /dev/null && realpath -m -- "\$a"); inside "\$dir" || refuse "\$@"; continue ;;
+            -*f) next=file; continue ;;
+            -*) continue ;;
+        esac
+    fi
+    case \$a in
+        /*) inside "\$(realpath -m -s -- "\$a")" || refuse "\$@" ;;
+        *) inside "\$(realpath -m -s -- "\$dir/\$a")" || refuse "\$@" ;;
+    esac
+done
+inside "\$dir" || refuse "\$@"
+exec $(type -P tar) "\$@"
+EOF
+    chmod +x "$TMP/guard/tar"
+}
+
+# As in lib.sh, and the guard of stub_vm may not have refused anything: a refusal makes
+# the command fail, which would pass here unseen
+assert_fails() {
+    if ( "$@" ) > "$TMP/out" 2>&1; then
+        fail "expected to fail: $* (output: $(cat "$TMP/out"))"
+    fi
+    [ ! -e "$TMP/refused" ] || fail "$(cat "$TMP/refused")"
+}
+
+# The guard itself: every way of naming a folder or member outside $TMP/vm is refused.
+# The members do not exist, so that a guard that lets one through cannot pack anything.
+test_the_guard_refuses_what_lies_outside_the_vm() {
+    . "$DEVVM"; stub_vm
+    local c
+    for c in "-C $TMP/vm -cf /dev/null -- /no-such-d7" "--directory=/ -cf /dev/null -- no-such-d7" \
+        "--directory / -cf /dev/null -- no-such-d7" "-C/ -cf /dev/null -- no-such-d7" \
+        "-C .. -cf /dev/null -- no-such-d7" "-cf /dev/null -- ../no-such-d7" \
+        "-C d -cf /dev/null -- . -C / no-such-d7"; do
+        rm -f "$TMP/refused"
+        if vm_ssh "tar $c" 2> /dev/null; then fail "ran: tar $c"; fi
+        [ -s "$TMP/refused" ] || fail "not refused: tar $c"
+    done
+    rm -f "$TMP/refused"
+    mkdir "$TMP/vm/d"
+    vm_ssh "tar -C d -cf /dev/null ." || fail "refused d/."
+    vm_ssh "tar -cf /dev/null -- d" || fail "refused d"
+    [ ! -e "$TMP/refused" ] || fail "refused: $(cat "$TMP/refused")"
 }
 
 # Every entry under DIR with type, mode, link target and content, one per line
@@ -279,9 +344,9 @@ test_in_a_link_at_the_destination() {
 
 test_in_an_absolute_path() {
     . "$DEVVM"; stub_vm
-    echo a > a.txt; mkdir "$TMP/abs"
-    cmd_cp ./a.txt ":$TMP/abs"
-    assert_eq "$(cat "$TMP/abs/a.txt")" a
+    echo a > a.txt; mkdir "$TMP/vm/abs"
+    cmd_cp ./a.txt ":$TMP/vm/abs"
+    assert_eq "$(cat "$TMP/vm/abs/a.txt")" a
 }
 
 # ---- out of a VM: docker's rules
@@ -399,6 +464,18 @@ test_out_existing_folders_keep_their_mode() {
     assert_eq "$(stat -c %a x/sub)" 700 "mode of x/sub"
     assert_eq "$(stat -c %a x/new)" 750 "mode of the new folder"
     assert_eq "$(cat x/sub/f)" f
+}
+
+# Also where errexit is off: a mode that cannot be kept stops the copy before it writes
+test_out_a_mode_that_cannot_be_kept_writes_nothing() {
+    . "$DEVVM"; stub_vm
+    as_user() { "$@"; }
+    chmod() { [[ $1 != --reference=* ]] || return 1; command chmod "$@"; }
+    mkdir -p x "$TMP/vm/out"; command chmod 700 x; command chmod 777 "$TMP/vm/out"
+    echo f > "$TMP/vm/out/f"
+    assert_fails cmd_cp :out/. ./x
+    assert_eq "$(stat -c %a x)" 700 "mode of x"
+    [ ! -e x/f ] || fail "x/f written"
 }
 
 test_out_a_link_as_a_link() {
