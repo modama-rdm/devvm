@@ -127,6 +127,14 @@ free to do all of that, while its mistakes must not hit the host [README].
   [uellue-bot/devvm#7; the principal in Werkstatt's `openspec/stage-3-answers.md`,
   answers 74 ("That sounds like agood idea!") and 76 ("sounds good!"); Werkstatt's change
   d7-devvm-agent-machine, decisions 4, 5, 8 to 8e, 9]
+  An agent machine may hold further work repositories: `add-work REMOTE [--branch B]`
+  clones one into the running machine as `create --from` clones the first, refusing a
+  name the machine holds; `status` lists every checkout, and `setup-dev` passes the
+  enrolment one checkout and upstream per repository, the definition's first. Only the
+  first repository's `.devvm/` defines the machine. [uellue-bot/devvm#7; the principal's
+  review of Werkstatt's pull request 24, 2026-12-04: "Command to add another upstream and
+  fork to a VM since that happens quite often"; Werkstatt's change
+  w2-several-repositories, D4 and D5, question 6: "sounds about right!"]
 
 ## Non-functional requirements
 

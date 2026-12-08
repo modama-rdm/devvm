@@ -499,6 +499,25 @@ EOF
     rm "$TMP/virsh-fail"
     "$real_virsh" -c qemu:///system dominfo "$name" > /dev/null || fail "$name is gone"
 
+    step "add-work: a further repository is cloned in the VM; one that cannot be cloned is recorded"
+    # A repository in the VM itself stands in for a remote the VM can clone; the second
+    # remote does not exist (Werkstatt's change w2-several-repositories, D4)
+    "$DEVVM" -n "$name" ssh 'git init -q -b main /tmp/lib && git -C /tmp/lib -c user.name=t -c user.email=t@e commit -q --allow-empty -m lib' ||
+        fail "cannot make the repository in the VM"
+    "$DEVVM" -n "$name" add-work /tmp/lib < /dev/null || fail "add-work failed"
+    # shellcheck disable=SC2088  # the VM's shell expands the tilde
+    "$DEVVM" -n "$name" ssh 'test -d ~/lib/.git' || fail "no checkout ~/lib"
+    rc=0
+    "$DEVVM" -n "$name" add-work https://devvm-e2e.invalid/o/crawler < /dev/null > "$TMP/addwork.log" 2>&1 || rc=$?
+    cat "$TMP/addwork.log"
+    [ "$rc" -ne 0 ] || fail "add-work of a remote that does not exist succeeded"
+    out=$("$DEVVM" -n "$name" status)
+    echo "$out"
+    # shellcheck disable=SC2088  # text devvm prints
+    assert_contains "$out" "Added:      ~/lib, cloned in the VM from /tmp/lib"
+    # shellcheck disable=SC2088  # text devvm prints
+    assert_contains "$out" "Added:      ~/crawler, not cloned: add-work could not clone https://devvm-e2e.invalid/o/crawler"
+
     step "setup-dev: a shared token line stops it; the enrolment runs with the machine's own token"
     echo "DEVVM_CLAUDE_TOKEN_FILE=$TMP/token" >> "$HOME/.config/devvm/site.env"
     rc=0
@@ -524,6 +543,10 @@ EOF
     echo "$out"
     assert_contains "$out" "arg=[--vm]"$'\n'"arg=[$name]"
     assert_contains "$out" "arg=[--upstream]"$'\n'"arg=[$TMP/src.git]"
+    # A pair per repository of add-work, after the definition's (D5)
+    assert_contains "$out" "arg=[$TMP/src.git]"$'\n'"arg=[--checkout]"
+    assert_contains "$out" "/lib]"$'\n'"arg=[--upstream]"$'\n'"arg=[/tmp/lib]"$'\n'"arg=[--checkout]"
+    assert_contains "$out" "/crawler]"$'\n'"arg=[--upstream]"$'\n'"arg=[https://devvm-e2e.invalid/o/crawler]"
     assert_contains "$out" "arg=[--claude-token-stdin]"
     assert_contains "$out" "writable=no"
     assert_contains "$out" "tty=no"
