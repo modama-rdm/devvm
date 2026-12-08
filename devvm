@@ -1160,7 +1160,8 @@ vm_is_agent_machine() {   # VM
 # resolved configuration, connects nowhere) with the same options and arguments; devvm
 # keeps no copy of ssh's flags. Only "forwardagent no" passes; "yes" can only mean that
 # the person typed -A (SSH_OPTS comes first and beats a "yes" in a file). The answer is
-# kept for the run, so that wait's retries ask once. [uellue-bot/devvm#4]
+# kept in the shell that asked; a connection inside $(...), as in wait's retries, asks
+# again. [uellue-bot/devvm#4]
 declare -gA SSH_CHECKED=()
 ssh_check_forwarding() {   # IP [ARGS of ssh after the host]
     local ip=$1 key cfg agent x11 local_cmd refused=
@@ -1398,7 +1399,6 @@ print_shares() {
         echo "  volume ${VOL_NAME[i]} at ${VOL_TGT[i]}, on the VM's disk"
     done
 }
-
 
 # The shared folders in the VM's definition, "TAG SOURCE" per line
 vm_shares() {
@@ -1717,8 +1717,8 @@ remote_owner() {   # REMOTE (checked)
 
 # The name of the checkout in the VM: the last part of the work remote, without .git
 work_repo_name() {   # REMOTE (checked)
-    local name=${1%/}
-    name=${name%.git}
+    local name
+    name=$(remote_key "$1")
     name=${name##*[/:]}
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
         { echo "Cannot name the checkout in the VM after the work remote: $1" >&2; exit 1; }
@@ -2039,11 +2039,10 @@ definition_write() {   # ENTRIES DIR
     done <<< "$1"
 }
 
-# The command that clones the work repository of the stored definition in the VM
-clone_command() {
-    local work branch
-    work=$(definition_field work) branch=$(definition_field branch)
-    echo "git clone${branch:+ -b $(printf %q "$branch")} -- $(printf %q "$work") ~/$(printf %q "$DEVVM_VM_REPO")"
+# The command that clones REMOTE (its branch BRANCH, or its default branch if empty) into
+# ~/NAME in the VM
+clone_command() {   # REMOTE BRANCH NAME
+    echo "git clone${2:+ -b $(printf %q "$2")} -- $(printf %q "$1") ~/$(printf %q "$3")"
 }
 
 # The work repositories added with add-work, one line "REMOTE BRANCH CLONED" each, in the
@@ -2106,7 +2105,7 @@ cmd_add_work() {
         echo "$DEVVM_VM_NAME already has a checkout ~/$n, from $r (add-work); $remote would be cloned there too. Nothing was cloned." >&2
         exit 1
     done <<< "$entries"
-    clone="git clone${branch:+ -b $(printf %q "$branch")} -- $(printf %q "$remote") ~/$(printf %q "$name")"
+    clone=$(clone_command "$remote" "$branch" "$name")
     echo "Cloning in the VM: $clone"
     said=$(vm_ssh "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' $clone" 2>&1 |
         head -c 65536 | LC_ALL=C tr -c '\011\012\040-\176' '?') || rc=$?
@@ -2367,7 +2366,7 @@ cmd_create() {
     # shown as plain text
     local clone='' clone_rc=0 said=''
     if [ -n "$DEF_DIR" ]; then
-        clone=$(clone_command)
+        clone=$(clone_command "$(definition_field work)" "$(definition_field branch)" "$DEVVM_VM_REPO")
         echo "Cloning in the VM: $clone"
         said=$(vm_ssh "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' $clone" 2>&1 |
             head -c 65536 | LC_ALL=C tr -c '\011\012\040-\176' '?') || clone_rc=$?
@@ -3254,20 +3253,14 @@ cp_out() {   # PATH (in the VM) DEST
     }
     entry=$name
     if [ "$contents" = 1 ]; then entry=c; as_user mkdir "$CP_STAGE/c"; fi
-    if vm_ssh "bash -c $(printf %q "$CP_OUT_SCRIPT") devvm-cp $(printf '%q ' "$src" "$contents")" 2> "$CP_TMP/vm" |
+    vm_ssh "bash -c $(printf %q "$CP_OUT_SCRIPT") devvm-cp $(printf '%q ' "$src" "$contents")" 2> "$CP_TMP/vm" |
             as_user tar -x -C "$CP_STAGE${contents:+/c}" --warning=no-timestamp \
-                --no-same-owner --no-same-permissions 2> "$CP_TMP/tar"; then
-        :
-    else
-        ps=("${PIPESTATUS[@]}")
-    fi
+                --no-same-owner --no-same-permissions 2> "$CP_TMP/tar" || ps=("${PIPESTATUS[@]}")
     # The VM's script exits 3 for a missing source, 4 for SRC/. that is no folder
     if [ "${ps[0]}" = 3 ] || [ "${ps[0]}" = 4 ]; then
-        if [ "${ps[0]}" = 3 ]; then
-            echo "$PROG cp: no file or folder $src in $DEVVM_VM_NAME; nothing was copied." >&2
-        else
-            echo "$PROG cp: no folder $src in $DEVVM_VM_NAME; nothing was copied." >&2
-        fi
+        local what=folder
+        [ "${ps[0]}" = 4 ] || what="file or folder"
+        echo "$PROG cp: no $what $src in $DEVVM_VM_NAME; nothing was copied." >&2
         case $src in
             *[*?[]*) echo "Wildcards are not expanded: copy the folder, or FOLDER/. for what is in it." >&2 ;;
         esac
@@ -3392,12 +3385,8 @@ cp_in() {   # SRC PATH (in the VM)
         [ -d "$src" ] && [ ! -L "$src" ] || kind=f
         tar_args=(-C "$(dirname -- "$src")" -cf - -- "$name")
     fi
-    if as_user tar "${tar_args[@]}" 2> "$CP_TMP/tar" |
-            vm_ssh "bash -c $(printf %q "$(declare -f cp_target cp_links); $CP_IN_SCRIPT") devvm-cp $(printf '%q ' "$dest" "$kind" "$contents" "$name")" > "$CP_TMP/vm" 2>&1; then
-        :
-    else
-        ps=("${PIPESTATUS[@]}")
-    fi
+    as_user tar "${tar_args[@]}" 2> "$CP_TMP/tar" |
+            vm_ssh "bash -c $(printf %q "$(declare -f cp_target cp_links); $CP_IN_SCRIPT") devvm-cp $(printf '%q ' "$dest" "$kind" "$contents" "$name")" > "$CP_TMP/vm" 2>&1 || ps=("${PIPESTATUS[@]}")
     if [ "${ps[0]}" != 0 ] || [ "${ps[1]}" != 0 ]; then
         echo "$PROG cp: $src could not be copied into $DEVVM_VM_NAME:" >&2
         if [ -s "$CP_TMP/vm" ]; then cp_print_vm_text "$CP_TMP/vm"; else sed 's/^/  /' "$CP_TMP/tar" >&2; fi
@@ -3514,7 +3503,7 @@ cmd_test() {
 # Where the tree of the enrolment is unpacked in the VM (row I2)
 ENROL_DIR=/var/lib/devvm/enrolment
 setup_dev_agent() {   # TOKEN_FILE, may be empty
-    local token_file=$1 p v missing=() remote commit script params upstream repo mode rc=0
+    local token_file=$1 p v missing=() remote commit script params upstream mode rc=0
     p=$(prog_for_vm)
     # One token for every VM is not placed in an agent machine, wherever the line is set
     if [ -n "${DEVVM_CLAUDE_TOKEN_FILE:-}$SITE_CLAUDE_TOKEN_FILE" ]; then
@@ -3579,7 +3568,7 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
         echo "$DEVVM_VM_NAME has no stored definition ($DEVVM_POOL_DIR/$DEVVM_VM_NAME.definition) to name the remote it was made from; the enrolment needs it. Make the machine anew." >&2
         exit 1
     fi
-    upstream=$(definition_field remote) repo=$DEVVM_VM_REPO
+    upstream=$(definition_field remote)
     # D5 of Werkstatt's change w2-several-repositories: a pair per repository of add-work,
     # in the order they were added, whether or not its clone exists; read before anything
     # is fetched or sent
@@ -3640,7 +3629,7 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
     # its status
     local call
     call="cd $(printf %q "$dir") && ./$(printf %q "$script") --vm $(printf %q "$DEVVM_VM_NAME") --commit $commit"
-    call+=" --checkout ~/$(printf %q "$repo") --upstream $(printf %q "$upstream")"
+    call+=" --checkout ~/$(printf %q "$DEVVM_VM_REPO") --upstream $(printf %q "$upstream")"
     call+=$added_pairs
     [ -z "$params" ] || call+=" --params $(printf %q "$ENROL_DIR/params")"
     echo "Running the enrolment $script of $commit in $DEVVM_VM_NAME"
