@@ -70,7 +70,11 @@ environment. They are read in this order, later ones win:
    on standard input (no terminal), an empty line or none takes the offered value. A
    path you type must be absolute, without `'`, whitespace or control characters; setup
    writes the values in single quotes, and refuses a link at `site.env` (it writes only
-   a file of its own).
+   a file of its own). Setup needs a public key: without one in `~/.ssh`, it says so
+   before it asks for the key; make one with `ssh-keygen -t ed25519` and run
+   `devvm setup` again. When setup stops early (no key, an answer it cannot take, a pool
+   folder it cannot create), it says that the setup did not complete, why, that nothing
+   was written, and what to do.
 3. `.devvm/config.env` of the project, if present
 4. the environment, per command: `DEVVM_RAM_MB=32768 devvm create`. Under `sudo`, pass
    them after `sudo`: `sudo DEVVM_RAM_MB=32768 devvm create`.
@@ -80,7 +84,13 @@ exception are the site's limits: `DEVVM_MAX_VCPUS`, `DEVVM_MAX_RAM_MB` and
 `DEVVM_MAX_DISK_GB` in `site.env` (or the environment) cap the size of a VM, to keep
 the host from running out of resources. `create` refuses a larger VM and says which
 limit it exceeds; a project's `config.env` cannot raise them. By default there is no
-limit. `create` prints the size of the VM it creates.
+limit. `create` shows the size of the VM it will make: cores, memory and disk, each
+with where its value comes from (site settings, the project's definition, the
+environment, or the default). At a terminal it asks for each value (Enter keeps it, a
+value above a limit is asked again) and then whether to make the VM with that size;
+anything but `y` makes nothing. Without a terminal it takes the values as shown and
+says so. `werkstatt create` runs `devvm create` with its own terminal, so the question
+comes once, from devvm.
 
 `DEVVM_POOL_DIR` needs about 100 GB of free space per VM, must be writable by you and
 traversable by the `libvirt-qemu` user, which includes every folder above it: under a
@@ -142,7 +152,8 @@ By default (`DEVVM_SHARE_WORKSPACE=1`), `create` shares the checkout of the curr
 directory with the VM, read-write, at `DEVVM_WORKSPACE_ROOT/<folder name>`
 (`/workspaces/...`). `devvm ssh` starts there, and so does `devvm ssh CMD`, unless the
 arguments begin with an ssh option (`devvm ssh -L ...`). `devvm ssh CMD` is no login
-shell, so it runs without `~/.local/bin` on the `PATH`. The VM user has the uid and gid of the
+shell, so it has `~/.local/bin` on the `PATH` only after `setup-dev` (in an ordinary VM;
+for an agent machine see "Agent machines"). The VM user has the uid and gid of the
 host user, so files keep their owner on both sides; files that containers create as
 root or other users keep those owners on the host, as with Docker on the host. Commits
 made in the VM are commits in the host repository, and `push`/`fetch` are not needed.
@@ -647,6 +658,11 @@ user scope; its `code-review` skill shares the name of Claude Code's built-in
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) (`openspec`, from npm), with
 Node.js 22 LTS from nodejs.org (checksum verified) in `~/.local`, since Debian's is too
 old. OpenSpec's telemetry is turned off with `OPENSPEC_TELEMETRY=0` in `~/.bashrc`.
+`setup-dev` also puts `~/.local/bin` and `~/bin` on the `PATH` in `~/.bashrc`, so that
+shells started after it find these tools, including `devvm ssh CMD` and shells from a
+login made before `setup-dev` created `~/.local/bin` (Debian adds it only at login, if it
+exists then). A shell that is already open keeps its `PATH`; open a new one. On an agent
+machine, `setup-dev` runs the site's enrolment instead, which decides the `PATH` there.
 `setup-dev` does not run `openspec init` in your project. Log in on the first start of
 `claude` in the VM; that login is stored in the VM only. Claude's commits appear in the
 worktree on the host right away; review them there and push upstream from the host.
@@ -716,7 +732,7 @@ the run.
 
 `DEVVM_TEST_COMMAND` is a shell command; it runs in the checkout in the VM, in a login
 shell, so the `PATH` is that of an interactive `devvm ssh` (e.g. with `~/.local/bin`
-from provisioning), unlike `devvm ssh CMD`. `devvm test` exits with the command's status, for use in scripts and CI.
+from provisioning), unlike `devvm ssh CMD` before `setup-dev`. `devvm test` exits with the command's status, for use in scripts and CI.
 
 With a shared checkout, the tests see the working tree of the host, uncommitted changes
 included. In a VM created with `DEVVM_SHARE_WORKSPACE=0`, `devvm test` first pushes the

@@ -147,8 +147,8 @@ test_a_path_setup_cannot_write_is_refused() {
     for a in "$TMP/po'ol" "$TMP/po ol" "$TMP/po"$'\t'"ol" "$TMP/po"$'\001'"ol" relative/pool; do
         setup_with "$a" "" ""
         [ "$RC" -ne 0 ] || fail "setup took the pool [$a]"
-        assert_contains "$(cat "$TMP/out")" "nothing was written"
-        assert_contains "$(cat "$TMP/out")" "Type an absolute path"
+        assert_contains "$(cat "$TMP/out")" "Nothing was written"
+        assert_contains "$(cat "$TMP/out")" "type an absolute path"
         setup_with "" "$a" ""
         [ "$RC" -ne 0 ] || fail "setup took the key [$a]"
     done
@@ -189,7 +189,7 @@ test_the_refusal_of_a_path_names_it() {
     setup_with "$TMP/po ol"$'\033'"[2J" "" ""
     [ "$RC" -ne 0 ] || fail "setup took the pool"
     assert_not_contains "$(cat "$TMP/out")" "command not found"
-    assert_contains "$(cat "$TMP/out")" "not: $TMP/po ol?[2J; nothing was written"
+    assert_contains "$(cat "$TMP/out")" "not: $TMP/po ol?[2J. Nothing was written"
 }
 
 test_the_answers_are_written_quoted() {
@@ -227,6 +227,67 @@ test_a_link_at_site_env_is_refused() {
     assert_contains "$(cat "$TMP/out")" "is a link"
     [ -L "$(site)" ] || fail "the link was replaced"
     cmp "$TMP/before" "$TMP/dotfiles/site.env" || fail "the link's target changed"
+}
+
+# A fresh machine has no key: setup says so before the question and names the way out;
+# the stop says plainly that setup did not complete, why, and what to do
+# (uellue-bot/devvm#18: Enter led to "Cannot read " with an empty path)
+test_no_key_found_is_said_before_the_question_and_stops_plainly() {
+    chmod o+x "$TMP"
+    rm "$(site)"
+    setup_with "$TMP/pool" "" n
+    [ "$RC" -ne 0 ] || fail "setup went on without a key: $(cat "$TMP/out")"
+    [ ! -e "$(site)" ] || fail "site.env was written"
+    local notice prompt
+    notice=$(grep -n "No public key found" "$TMP/out" | head -n 1 | cut -d: -f1)
+    prompt=$(grep -n "Public key that may log in" "$TMP/out" | head -n 1 | cut -d: -f1)
+    if [ -z "$notice" ] || [ -z "$prompt" ] || [ "$notice" -ge "$prompt" ]; then
+        fail "no notice before the question: $(cat "$TMP/out")"
+    fi
+    assert_contains "$(head -n "$prompt" "$TMP/out")" "ssh-keygen -t ed25519"
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete: no public key was given. Nothing was written."
+    assert_contains "$(tail -n 3 "$TMP/out")" "ssh-keygen -t ed25519"
+    assert_contains "$(tail -n 3 "$TMP/out")" "devvm setup"
+    if grep -qx "Cannot read *" "$TMP/out"; then fail "the old stop: $(cat "$TMP/out")"; fi
+}
+
+test_a_key_that_cannot_be_read_stops_plainly() {
+    chmod o+x "$TMP"
+    rm "$(site)"
+    setup_with "$TMP/pool" "$TMP/missing.pub" n
+    [ "$RC" -ne 0 ] || fail "setup took a missing key"
+    [ ! -e "$(site)" ] || fail "site.env was written"
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete: cannot read the public key $TMP/missing.pub. Nothing was written."
+    assert_contains "$(cat "$TMP/out")" "ssh-keygen -t ed25519"
+}
+
+# The pool folder that cannot be made: the same plain stop, with the command to make it
+test_a_pool_that_cannot_be_made_stops_plainly() {
+    [ "$(id -u)" != 0 ] || skip "root can make the folder"
+    chmod o+x "$TMP"
+    mkdir -m 500 "$TMP/locked"
+    rm "$(site)"
+    setup_with "$TMP/locked/pool" "$TMP/key.pub" n
+    [ "$RC" -ne 0 ] || fail "setup made the pool"
+    [ ! -e "$(site)" ] || fail "site.env was written"
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete: cannot create the pool folder $TMP/locked/pool as $(id -un). Nothing was written."
+    assert_contains "$(cat "$TMP/out")" "sudo install -d -o $(id -un) $TMP/locked/pool"
+    assert_contains "$(cat "$TMP/out")" "then run: devvm setup"
+}
+
+# Every other stop of setup says the same
+test_every_stop_of_setup_says_it_did_not_complete() {
+    chmod o+x "$TMP"
+    setup_with "" "" maybe
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete:"
+    setup_with "" "" y 'egg bot'
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete:"
+    setup_with relative/pool "" ""
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete:"
+    mv "$(site)" "$TMP/site.env"
+    ln -s "$TMP/site.env" "$(site)"
+    setup_with "" "" ""
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete:"
 }
 
 run_tests

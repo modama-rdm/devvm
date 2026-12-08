@@ -29,6 +29,18 @@ if [ "${3:-}" = --claude-token-stdin ]; then
     echo "Claude Code token installed in $token_file"
 fi
 
+# The tools below go into ~/.local/bin. Debian's ~/.profile adds it to the PATH only in
+# login shells and only if it existed at login [#13]; at the top of .bashrc like the
+# token above, so that every later shell and `devvm ssh CMD` find them. With ~/bin and
+# the guard against a second copy as in Fedora's .bashrc. [owner, 2026-12-07]
+# shellcheck disable=SC2016  # expanded by .bashrc, not here
+line='[[ "$PATH" =~ "$HOME/.local/bin:$HOME/bin:" ]] || export PATH="$HOME/.local/bin:$HOME/bin:$PATH"  # devvm setup-dev'
+touch ~/.bashrc
+if ! grep -qF "$line" ~/.bashrc; then
+    rc=$(cat ~/.bashrc)
+    printf '%s\n%s\n' "$line" "$rc" > ~/.bashrc
+fi
+
 # Debian packages; stdin from /dev/null, as stdin may carry the token above
 tools=(xvfb xterm xdotool imagemagick)
 missing=()

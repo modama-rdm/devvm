@@ -253,4 +253,88 @@ test_create_with_n_after_the_command_says_where_n_goes() {
     assert_contains "$(cat "$TMP/out")" "goes before the command: $PROG -n other create"
 }
 
+# The size: each value with where it comes from; at a terminal each can be changed and
+# the whole is confirmed, without one the values are taken and said (uellue-bot/devvm#22)
+test_create_without_a_terminal_says_the_size_and_where_each_value_comes_from() {
+    echo "DEVVM_RAM_MB=4096" >> "$HOME/.config/devvm/site.env"
+    mkdir -p .devvm
+    echo "DEVVM_VCPUS=2" > .devvm/config.env
+    export DEVVM_DISK_GB=50
+    . "$DEVVM"
+    stub_create
+    virt-install() { echo "virt-install $*" >> "$TMP/calls"; }
+    # In a subshell: create's EXIT trap would replace the clean-up of $TMP
+    (cmd_create --no-wait < /dev/null > "$TMP/out" 2>&1)
+    out=$(cat "$TMP/out")
+    assert_contains "$out" "  cores: 2 (the project's definition, $TMP/repo/.devvm/config.env)"
+    assert_contains "$out" "  memory: 4096 MB (site settings, $HOME/.config/devvm/site.env)"
+    assert_contains "$out" "  disk: 50 GB (the environment)"
+    assert_contains "$out" "No terminal to ask"
+    assert_contains "$(cat "$TMP/calls")" "--vcpus 2 --memory 4096"
+}
+
+test_create_names_a_default_as_such() {
+    . "$DEVVM"
+    stub_create
+    out=$(cmd_create --no-wait < /dev/null 2>&1)
+    assert_contains "$out" "  cores: $DEVVM_VCPUS (default)"
+}
+
+# create in a pseudo-terminal (script(1)), the ANSWERs typed one per line; output in
+# $TMP/out, the exit status in $TMP/rc, virt-install's arguments in $TMP/calls
+create_in_terminal() {   # ANSWER...
+    command -v script > /dev/null || skip "script (util-linux) is missing"
+    cat > "$TMP/drive.sh" <<EOF
+set -e
+TMP=$(printf %q "$TMP")
+. $(printf %q "$DEVVM")
+$(declare -f stub_create)
+stub_create
+virt-install() { echo "virt-install \$*" >> "\$TMP/calls"; }
+cmd_create --no-wait
+EOF
+    set +e
+    printf '%s\n' "$@" | script -qec "bash $(printf %q "$TMP/drive.sh"); echo \"rc=\$?\" > $(printf %q "$TMP/rc")" /dev/null > "$TMP/out" 2>&1
+    set -e
+    [ -f "$TMP/rc" ] || fail "no exit status from the terminal run: $(cat "$TMP/out")"
+}
+
+test_create_at_a_terminal_lets_each_value_be_changed_and_asks() {
+    create_in_terminal 4 "" 60 y
+    assert_eq "$(cat "$TMP/rc")" "rc=0" "exit status: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "with 4 cores, 16384 MB memory, 60 GB disk? [y/N]"
+    assert_contains "$(cat "$TMP/calls")" "--vcpus 4 --memory 16384"
+}
+
+test_create_at_a_terminal_makes_nothing_without_yes() {
+    create_in_terminal "" "" "" n
+    assert_eq "$(cat "$TMP/rc")" "rc=1" "exit status: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Nothing was made."
+    [ ! -e "$TMP/calls" ] || fail "virt-install ran: $(cat "$TMP/calls")"
+}
+
+test_create_at_a_terminal_asks_again_for_a_value_it_cannot_take() {
+    echo "DEVVM_MAX_VCPUS=4" >> "$HOME/.config/devvm/site.env"
+    # cores: above the limit, no number, 0, a number with more after it, the limit plus
+    # one, then the limit itself; memory (no limit): ten digits, then a number
+    create_in_terminal 16 abc 0 4abc 5 4 1234567890 2048 "" y
+    assert_eq "$(cat "$TMP/rc")" "rc=0" "exit status: $(cat "$TMP/out")"
+    assert_eq "$(grep -c "this site's limit DEVVM_MAX_VCPUS=4" "$TMP/out")" 2 "refusals above the limit: $(cat "$TMP/out")"
+    local a
+    for a in abc 0 4abc 1234567890; do
+        assert_contains "$(cat "$TMP/out")" "a whole number above 0, not: $a"$'\r'
+    done
+    assert_contains "$(cat "$TMP/calls")" "--vcpus 4 --memory 2048 "
+}
+
+# A limit that is no number stops create before the question, not after the yes
+test_create_refuses_a_limit_that_is_no_number_before_it_asks() {
+    echo "DEVVM_MAX_RAM_MB=lots" >> "$HOME/.config/devvm/site.env"
+    create_in_terminal "" "" "" y
+    assert_eq "$(cat "$TMP/rc")" "rc=1" "exit status: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_MAX_RAM_MB must be a number, got: lots"
+    assert_not_contains "$(cat "$TMP/out")" "cores ["
+    [ ! -e "$TMP/calls" ] || fail "virt-install ran: $(cat "$TMP/calls")"
+}
+
 run_tests

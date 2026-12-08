@@ -50,7 +50,12 @@ sourced, an answer cannot become code: a path that was changed must be absolute 
 hold no `'`, whitespace or control character (a value as it stands in the file is not
 checked again: review of 2026-12-03, a pool under `user@example.org/` was refused with
 every offer accepted), the login as above, the default `y`, `n` or empty; anything
-else stops `setup` before anything is written, and the message says what to type. Every value is written in single quotes
+else stops `setup` before anything is written, and the message says what to type. Every
+stop of `setup` says in its first line that the setup did not complete, why, and that
+nothing was written, then what to do; with no key found in `~/.ssh` it says so before
+the question and names `ssh-keygen -t ed25519`, and an empty answer stops at once; a pool
+folder it cannot create stops with `sudo install -d -o USER POOL`. [uellue-bot/devvm#18:
+"it should be clear from the message that the setup did not complete"] Every value is written in single quotes
 (`DEVVM_AGENT_DEFAULT='1'`). A link at `site.env` stops `setup` before it asks: it
 writes only a file of its own there, neither the link's target nor over the link. Against dropping
 the question: it was the one place that told a person they were about to change a
@@ -115,8 +120,18 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 
 ## create
 
-1. Refuse if the VM or its disk exists, the public key is unreadable, or a size limit
-   is exceeded. Print the size. Start libvirt's network if it is not active; if that
+1. Refuse if the VM or its disk exists or the public key is unreadable. A site limit
+   (`DEVVM_MAX_*`) that is not a number is refused before the size question, not after
+   the yes [review of uellue-bot/devvm#22]. Show the size
+   (cores, memory, disk), each value with where it comes from: site settings, the
+   project's definition (a checkout's or the stored one of `create --from`), the
+   environment, or the default. At a terminal ask for each (Enter keeps it; not a whole
+   number above 0, or above the site's `DEVVM_MAX_*`, is asked again) and then
+   `Make VM with ...? [y/N]`; anything but `y` makes nothing. Without a terminal take
+   the values and say so. [uellue-bot/devvm#22: the principal, field test run 1,
+   2026-12-07, "ask and confirm, like werkstatt does it now"] Then refuse a size limit
+   that is exceeded. When `werkstatt create` runs `create --from`, the question comes
+   once, from devvm, through the terminal `werkstatt create` passes on. Print the size. Start libvirt's network if it is not active; if that
    fails, print libvirt's message and the likeliest cause (a host on the network's own
    subnet) and stop, before any disk is made. [uellue-bot/devvm#10, trial of
    2026-12-01]
@@ -616,6 +631,14 @@ Read from the current checkout, or for a VM made with `create --from` from
   token, since OpenSpec's telemetry is on by default (owner, 2026-11-06). No
   `openspec init`: that adds files to a project and is the project's decision.
   [owner, 2026-11-06]
+- `~/.local/bin` and `~/bin` on the `PATH` from the top of `.bashrc`, before the
+  installs, with a guard against a second copy, as Fedora's `.bashrc` does it. Why:
+  Debian's `~/.profile` adds `~/.local/bin` only in login shells and only if it exists at
+  login, so `devvm ssh CMD`, and shells started from a login before `setup-dev`, did not
+  find the tools installed there [#13]. A plain `bash -c` started from an
+  environment without these folders on the `PATH` still lacks them. [owner, 2026-12-07]
+  Not on an agent machine: there `setup-dev` runs the site's enrolment in place of this
+  script, and the `PATH` is the enrolment's to set [#13; d7-6-enrolment-interface].
 - No opt-out for kaizen and its companions, although they are third-party and add a
   download of about 30 MB: the owner's own recommendation, "let's push it on people a
   bit unless they complain", "I like more people using it". An opt-out comes when
