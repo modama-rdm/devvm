@@ -51,6 +51,18 @@ EOF
     PATH=$TMP/bin:$PATH
 }
 
+# devvm sourced with an argument starts as a command: it checks its prerequisites
+# (functions count for command -v) and reads the mark of the VM while it is sourced. The
+# GitHub runner has no libvirt, and the host's libvirt is not asked: exported stubs, with
+# the virsh of stub_connection. Call after stub_connection.
+stub_command_start() {
+    virt-install() { :; }
+    qemu-img() { :; }
+    getent() { if [ "$*" = "group libvirt" ]; then echo "libvirt:x:120:"; else command getent "$@"; fi; }
+    id() { if [ "${1:-}" = -nG ]; then echo "users libvirt"; else command id "$@"; fi; }
+    export -f virsh virt-install qemu-img getent id
+}
+
 # The user's configuration reaches every connection of this run, as ~/.ssh/config does
 use_config() {   # FILE
     SSH_OPTS="-F $1 $SSH_OPTS"
@@ -152,6 +164,7 @@ test_an_agent_path_for_the_command_git_runs_is_refused() {
     printf '#!/bin/sh\necho git-ran\n' > "$TMP/bin/git"
     chmod +x "$TMP/bin/git"
     printf 'Match command "git-*"\n    ForwardAgent /tmp/agent.sock\n' > "$TMP/ssh_config"
+    ssh -F "$TMP/ssh_config" -G x > /dev/null 2>&1 || skip "this ssh has no Match command (OpenSSH 9.6 has not)"
     use_config "$TMP/ssh_config"
     local sub
     for sub in fetch push; do
@@ -251,17 +264,19 @@ test_the_environment_does_not_allow_dash_a() {
 }
 
 # A new run of devvm with the project's file in place, and an environment
-fresh_run_dash_a() {
+fresh_run_dash_a() {   # LINE [EXPECTED]
+    local line=$1 expected=${2:-ssh -A is refused}
+    set --   # . without arguments passes this function's to devvm
     . "$DEVVM"
     stub_connection
     mkdir -p "$PROJECT_DIR"
-    echo "$1" > "$PROJECT_DIR/config.env"
+    echo "$line" > "$PROJECT_DIR/config.env"
     export TMP
+    stub_command_start
     out=$(bash -c '. "$1"; PATH=$TMP/bin:$PATH
         require_vm() { :; }; require_ip() { echo 192.0.2.1; }; write_known_hosts() { :; }
-        virsh() { [ "$1" != -c ] || shift 2; [ "$1" != list ] || echo "$DEVVM_VM_NAME"; [ "$1" != metadata ] || { echo "error: metadata not found: Requested metadata element is not present" >&2; return 1; }; }
         cmd_ssh -A true' _ "$DEVVM" 2>&1) && fail "allowed: $out"
-    assert_contains "$out" "${2:-ssh -A is refused}"
+    assert_contains "$out" "$expected"
 }
 
 test_a_project_does_not_allow_dash_a() {
@@ -302,6 +317,7 @@ test_dash_a_into_an_agent_machine_is_refused_even_where_it_is_allowed() {
 
 test_without_a_mark_vm_is_no_agent_machine() {
     . "$DEVVM"
+    stub_connection   # libvirt lists the VM without a mark; not the host's libvirt
     declare -F vm_is_agent_machine > /dev/null || fail "vm_is_agent_machine is missing"
     ! vm_is_agent_machine "$DEVVM_VM_NAME" || fail "a VM without a mark is an agent machine"
 }
@@ -343,6 +359,8 @@ test_ssh_prefix_from_a_project_is_not_used() {
     . "$DEVVM"
     mkdir -p "$PROJECT_DIR"
     echo "SSH_PREFIX='touch $TMP/prefix-ran;'" > "$PROJECT_DIR/config.env"
+    stub_connection
+    stub_command_start
     out=$(bash -c '. "$1"; echo "[$SSH_PREFIX]"' _ "$DEVVM" 2>&1)
     assert_eq "$out" "[]" "SSH_PREFIX after the project's file"
 }
