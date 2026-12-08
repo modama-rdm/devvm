@@ -85,7 +85,12 @@ free to do all of that, while its mistakes must not hit the host [README].
   there, keeps every line it does not ask about and says which lines it changed.
   [the principal, 2026-12-02: "`devvm setup` would be a good place to settle the
   defaults with the user, no?"; Werkstatt's change d7-devvm-agent-machine, decisions 10
-  to 13]
+  to 13] When `setup` stops, it says plainly that the setup did not complete, why, that
+  nothing was written and what to do; with no SSH key it names `ssh-keygen`.
+  [uellue-bot/devvm#18] `create` shows the size of the VM with where each value comes
+  from, lets each be changed and asks to confirm, at a terminal; without one it takes
+  and says them. The limits stay. [uellue-bot/devvm#22: the principal, 2026-12-07,
+  "ask and confirm, like werkstatt does it now. I liked that."]
 - **F11 Development setup**: `setup-dev` copies the host's git identity, installs Claude
   Code, and optionally passes a Claude Code token so that new VMs need no login. It also
   installs the kaizen plugin, the owner's "personal collection" of skills, by default,

@@ -53,6 +53,8 @@ EOF
     git_q commit -q --allow-empty -m init
 }
 
+# Each test reads nothing from the terminal of the person running it: create asks there
+# (uellue-bot/devvm#22); a test that needs a terminal plays one with script(1)
 run_tests() {
     local t out rc failed=0 passed=0 skipped=0
     for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
@@ -61,11 +63,11 @@ run_tests() {
         if [ -n "${TESTS_VERBOSE:-}" ]; then
             # Long tests: their output as it comes
             echo "  ...   $t"
-            (set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t") 2>&1 | sed -u 's/^/        /'
+            (set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t") < /dev/null 2>&1 | sed -u 's/^/        /'
             rc=${PIPESTATUS[0]}
             out=
         else
-            out=$(set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t" 2>&1)
+            out=$(set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t" 2>&1 < /dev/null)
             rc=$?
         fi
         set -e

@@ -178,10 +178,16 @@ EOF
     plugins=$("$DEVVM" ssh '~/.local/bin/claude plugin list')
     assert_contains "$plugins" "kaizen@uellue"
     assert_contains "$plugins" "mattpocock-skills@mattpocock"
+    # devvm ssh CMD is no login shell: the PATH comes from .bashrc [#13]
+    "$DEVVM" ssh openspec --version > /dev/null || fail "openspec not found by devvm ssh CMD"
     # shellcheck disable=SC2016  # expanded in the VM
-    "$DEVVM" ssh 'PATH=~/.local/bin:$PATH openspec --version' > /dev/null || fail "openspec missing"
+    assert_eq "$("$DEVVM" ssh 'case ":$PATH:" in *":$HOME/.local/bin:$HOME/bin:"*) echo yes ;; esac')" \
+        yes "the folders in the home on the PATH of devvm ssh CMD"
     # shellcheck disable=SC2016
     assert_eq "$("$DEVVM" ssh 'echo "$OPENSPEC_TELEMETRY"')" "0"
+    "$DEVVM" setup-dev > /dev/null
+    assert_eq "$("$DEVVM" ssh "grep -c 'export PATH=.*devvm setup-dev' ~/.bashrc")" 1 \
+        "the PATH line in .bashrc after setup-dev twice"
 
     step "snapshots: create, list, refuse duplicate, update, reset, delete"
     "$DEVVM" ssh "echo v1 > ~/snapmark"

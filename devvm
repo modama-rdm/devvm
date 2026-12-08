@@ -190,6 +190,15 @@ setup_ask() {   # PROMPT: the answer on stdout
     printf '%s' "$a"
 }
 
+# Every stop of setup before it writes: that it did not complete, why, that nothing was
+# written, then what to do (uellue-bot/devvm#18)
+setup_stop() {   # WHY, then the lines of what to do
+    echo "$PROG setup did not complete: $1. Nothing was written." >&2
+    shift
+    printf '%s\n' "$@" >&2
+    exit 1
+}
+
 # Asks, writes nothing until all is answered, then writes site.env once. An existing
 # site.env is not replaced: its values are offered, the lines setup does not ask about
 # are kept, and setup says which lines changed (Werkstatt's change
@@ -199,9 +208,8 @@ cmd_setup() {
     local pool pubkey default_key f old_pool old_key old_agent old_account agent account answer prompt
     # site.env is written in place of what is there: a file of its own, never a link's target
     if [ -L "$SITE_ENV" ]; then
-        echo "$SITE_ENV is a link; devvm setup writes only a file of its own there. Replace the link with" >&2
-        echo "the file it points to, or edit that file by hand. Nothing was written." >&2
-        exit 1
+        setup_stop "$SITE_ENV is a link, and setup writes only a file of its own there" \
+            "Replace the link with the file it points to, or edit that file by hand."
     fi
     old_pool=$(setup_old DEVVM_POOL_DIR) old_key=$(setup_old DEVVM_SSH_PUBKEY_FILE)
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
@@ -214,8 +222,17 @@ cmd_setup() {
     for f in "$USER_HOME"/.ssh/id_*.pub; do
         [ -z "$default_key" ] && [ -e "$f" ] && { default_key=$f; break; }
     done
+    if [ -z "$default_key" ]; then
+        echo "No public key found ($USER_HOME/.ssh/id_*.pub); devvm needs one to log in to the VMs."
+        echo "Type the path of one, or press Enter to stop here, make one with"
+        echo "    ssh-keygen -t ed25519"
+        echo "and run $PROG setup again."
+    fi
     pubkey=$(setup_ask "Public key that may log in to the VMs [${default_key:-none found}]: ")
     pubkey=${pubkey:-$default_key}
+    if [ -z "$pubkey" ]; then
+        setup_stop "no public key was given" "Make one with  ssh-keygen -t ed25519  then run: $PROG setup"
+    fi
     echo "An agent machine shares nothing with this workstation and gets none of your keys,"
     echo "identity or shared Claude token (README, \"Agent machines\")."
     if [ "$old_agent" = 1 ]; then prompt="[Y/n]"; else prompt="[y/N]"; fi
@@ -224,7 +241,8 @@ cmd_setup() {
         y|Y|yes) agent=1 ;;
         n|N|no) agent=0 ;;
         "") agent=$old_agent ;;
-        *) echo "Answer y or n, not: $answer; nothing was written" >&2; exit 1 ;;
+        *) setup_stop "the answer about agent machines was not y or n, but: $(vm_text "$(fit "$answer")")" \
+            "Run $PROG setup again and answer y or n." ;;
     esac
     account=$old_account
     if [ "$agent" = 1 ]; then
@@ -233,8 +251,8 @@ cmd_setup() {
         answer=$(setup_ask "Login of the agent account [${old_account:-none}]: ")
         account=${answer:-$old_account}
         if [ -n "$account" ] && [[ ! $account =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]]; then
-            echo "A login is letters, digits and inner hyphens, not: $account; nothing was written" >&2
-            exit 1
+            setup_stop "a login is letters, digits and inner hyphens, not: $(vm_text "$(fit "$account")")" \
+                "Run $PROG setup again and type such a login, or nothing."
         fi
     fi
     # The answers become lines of site.env, which is sourced, written in single quotes: an
@@ -245,16 +263,19 @@ cmd_setup() {
     [ "$pubkey" = "$old_key" ] || changed+=("$pubkey")
     for f in "${changed[@]}"; do
         if [[ $f != /* ]] || [[ $f == *[\'[:space:][:cntrl:]]* ]]; then
-            echo "A path for setup is absolute, without ', whitespace or control characters, not: $(vm_text "$(fit "$f")"); nothing was written." >&2
-            echo "Type an absolute path without them, or make a link to the folder or file at such a path and type that." >&2
-            exit 1
+            setup_stop "a path for setup is absolute, without ', whitespace or control characters, not: $(vm_text "$(fit "$f")")" \
+                "Run $PROG setup again and type an absolute path without them, or make a link to the folder" \
+                "or file at such a path and type that."
         fi
     done
-    as_user test -r "$pubkey" || { echo "Cannot read $pubkey" >&2; exit 1; }
+    as_user test -r "$pubkey" ||
+        setup_stop "cannot read the public key $pubkey" \
+            "Run $PROG setup again and type the path of a public key you can read, or make one with" \
+            "ssh-keygen -t ed25519"
     if ! as_user mkdir -p "$pool" 2>/dev/null; then
-        echo "Cannot create $pool as $USER_NAME. Create it writable for that user, e.g." >&2
-        echo "    sudo install -d -o $USER_NAME $pool" >&2
-        exit 1
+        setup_stop "cannot create the pool folder $pool as $USER_NAME" \
+            "Create it, writable for that user, then run: $PROG setup" \
+            "    sudo install -d -o $USER_NAME $pool"
     fi
     chmod o+x "$pool" 2>/dev/null || true   # libvirt-qemu must be able to traverse it
     # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
@@ -983,6 +1004,64 @@ check_limits() {
             exit 1
         fi
     done
+}
+
+# The size of the VM that create makes: each value with where it comes from; at a
+# terminal each can be changed (Enter keeps it) and the whole is confirmed, without one
+# the values are taken as they are and said (uellue-bot/devvm#22, "in the manner of
+# werkstatt init and create"). An answer is a whole number within the site's limit.
+create_size() {
+    local item var limit origin answer label unit
+    # A limit that is no number stops before the question, not after the yes
+    for item in VCPUS RAM_MB DISK_GB; do
+        limit=DEVVM_MAX_$item
+        [ -z "${!limit}" ] || [[ ${!limit} =~ ^[0-9]+$ ]] ||
+            { echo "$limit must be a number, got: $(vm_text "$(fit "${!limit}")")" >&2; exit 1; }
+    done
+    echo "Size of $DEVVM_VM_NAME:"
+    for item in VCPUS RAM_MB DISK_GB; do
+        var=DEVVM_$item
+        create_size_words "$item"
+        origin=$(setting_origin "$var")
+        case $origin in
+            "the environment") ;;
+            "$SITE_ENV") origin="site settings, $origin" ;;
+            "$HERE/defaults.env") origin="default" ;;
+            *) origin="the project's definition, $origin" ;;
+        esac
+        echo "  $label: ${!var}${unit:+ $unit} ($origin)"
+    done
+    if [ ! -t 0 ]; then
+        echo "No terminal to ask: taken as shown (DEVVM_VCPUS, DEVVM_RAM_MB, DEVVM_DISK_GB in the environment change them)."
+        return
+    fi
+    echo "Enter keeps a value; type a number to change it."
+    for item in VCPUS RAM_MB DISK_GB; do
+        var=DEVVM_$item limit=DEVVM_MAX_$item
+        create_size_words "$item"
+        while :; do
+            read -rp "$label${unit:+ in $unit} [${!var}]: " answer || { echo; echo "No answer; nothing was made." >&2; exit 1; }
+            answer=${answer:-${!var}}
+            if [[ ! $answer =~ ^[1-9][0-9]{0,8}$ ]]; then
+                echo "Type a whole number above 0, not: $(vm_text "$(fit "$answer")")"
+            elif [ -n "${!limit}" ] && [ "$answer" -gt "${!limit}" ]; then
+                echo "At most ${!limit}: this site's limit $limit=${!limit}."
+            else
+                printf -v "$var" '%s' "$answer"
+                break
+            fi
+        done
+    done
+    read -rp "Make $DEVVM_VM_NAME with $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory, $DEVVM_DISK_GB GB disk? [y/N] " answer || answer=
+    [ "$answer" = y ] || { echo "Nothing was made." >&2; exit 1; }
+}
+
+create_size_words() {   # ITEM: sets label and unit of create_size
+    case $1 in
+        VCPUS) label=cores unit='' ;;
+        RAM_MB) label=memory unit=MB ;;
+        DISK_GB) label=disk unit=GB ;;
+    esac
 }
 
 # Empty if the VM has no lease (yet) or is not running; never fails, so that
@@ -2172,6 +2251,7 @@ cmd_create() {
         exit 1
     fi
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
+    create_size
     check_limits
     ensure_network
     echo "Creating $DEVVM_VM_NAME: $DEVVM_VCPUS vCPUs, $DEVVM_RAM_MB MB RAM, $DEVVM_DISK_GB GB disk"
