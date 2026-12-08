@@ -179,7 +179,8 @@ EOF
     out=$(( $("$DEVVM" ssh date +%s) - $(date +%s) ))
     [ "${out#-}" -le 3 ] || fail "guest clock off by $out s after the restore"
     "$DEVVM" save
-    assert_contains "$("$DEVVM" reset)" "Discarded the saved state"
+    # A saved VM cannot be looked into: reset asks, so a script says -y
+    assert_contains "$("$DEVVM" reset -y)" "Discarded the saved state"
     virsh -c qemu:///system dominfo "$name" | grep -x 'Managed save: *no' > /dev/null ||
         fail "a save image survived the reset"
     "$DEVVM" ssh "test ! -e /dev/shm/mark" || fail "memory of before the reset"
@@ -232,6 +233,19 @@ EOF
     out=$("$DEVVM" test --no-reset 3) || rc=$?
     assert_eq "$rc" 3 "exit status of devvm test"
     assert_contains "$out" "leftover"
+
+    step "reset and test ask before they delete unpushed work, and fail without a terminal"
+    "$DEVVM" ssh "git init -q -b main ~/scratch && git -C ~/scratch -c user.name=T -c user.email=t@example.invalid commit -q --allow-empty -m unpushed"
+    for c in reset test; do
+        rc=0
+        "$DEVVM" $c < /dev/null > "$TMP/ask-$c.log" 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || fail "$c without a terminal reverted a VM with an unpushed commit"
+        assert_contains "$(cat "$TMP/ask-$c.log")" "scratch: main: not fetched to the host"
+        assert_contains "$(cat "$TMP/ask-$c.log")" "$c -y skips the question"
+        "$DEVVM" ssh "git -C ~/scratch log --format=%s" | grep -qx unpushed || fail "the commit is gone after $c"
+    done
+    assert_contains "$("$DEVVM" reset -y < /dev/null)" "not fetched to the host"
+    "$DEVVM" ssh "test ! -e ~/scratch" || fail "the repository survived reset -y"
 
     step "destroy, of a saved VM"
     "$DEVVM" save

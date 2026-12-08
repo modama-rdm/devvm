@@ -145,7 +145,7 @@ devvm-m1 $TMP/data"
     # All there: libvirt is asked
     mv "$TMP/moved" "$TMP/repo"
     assert_eq "$(missing_shares)" ""
-    cmd_reset > /dev/null
+    cmd_reset -y > /dev/null   # the VM is shut off in this stub: reset could not look, and would ask
     assert_contains "$(cat "$TMP/calls")" "snapshot-revert"
 }
 

@@ -340,9 +340,12 @@ named after the branch, unless set with: $PROG use VM
   snapshot -l       list the snapshots with creation time and state
   snapshot -d SNAP...
                     delete the snapshots SNAP
-  reset [SNAP]      revert the VM to snapshot SNAP (default: clean)
-  test [--no-reset] [--snapshot SNAP] [--] [ARGS...]
-                    run the project's tests in the VM: reset to SNAP (default: clean),
+  reset [-y] [SNAP] revert the VM to snapshot SNAP (default: clean); first lists what is
+                    unpushed in the VM (changed files, commits on no remote, in the
+                    repositories of its home folder) and asks, unless -y
+  test [-y] [--no-reset] [--snapshot SNAP] [--] [ARGS...]
+                    run the project's tests in the VM: reset to SNAP (default: clean; asks
+                    as reset does, unless -y; -y after -- goes to the tests),
                     push the branch to an unshared VM, run DEVVM_TEST_COMMAND with ARGS in
                     the checkout; exits with the tests' status
   destroy [-y]      remove the VM, its disk and snapshots (keeps base image and host key)
@@ -481,12 +484,12 @@ cmd_ssh() {
     fi
 }
 
-vm_ssh() {
+vm_ssh() {   # SSH_PREFIX, if set, runs in front of ssh, e.g. "timeout 30"
     local ip
     ip=$(require_ip)
     [ -f "$KNOWN_HOSTS" ] || write_known_hosts
     # shellcheck disable=SC2086
-    as_user ssh $SSH_OPTS "$DEVVM_VM_USER@$ip" "$@"
+    as_user ${SSH_PREFIX:-} ssh $SSH_OPTS "$DEVVM_VM_USER@$ip" "$@"
 }
 
 # Run a local script in the VM with arguments. The script travels as an argument of
@@ -1086,12 +1089,153 @@ cmd_snapshot() {
     fi
 }
 
+# What a revert would delete from the VM: repositories directly in the VM user's home
+# folder, and their linked worktrees. One line per finding, tab-separated, the free text
+# last: W PATH N (changed files), D PATH N (commits of a detached HEAD on no branch),
+# S PATH N (stashes), B PATH N BRANCH (commits on no remote-tracking ref),
+# H PATH SHA BRANCH (a branch head, of a repository without a remote: the host decides),
+# E PATH [BRANCH] (could not be read). Runs in the VM, as the argument of bash -c.
+UNPUSHED_SCRIPT=$(cat <<'EOS'
+shopt -s nullglob
+clean() { printf '%s' "${1//[[:cntrl:]]/}"; }
+for g in "$HOME"/*/.git; do
+    [ -d "$g" ] || continue
+    r=${g%/.git}
+    if ! wts=$(git -C "$r" worktree list --porcelain 2> /dev/null); then
+        printf 'E\t%s\n' "$(clean "$r")"; continue
+    fi
+    while IFS= read -r w; do
+        [ -d "$w" ] || continue
+        if st=$(git -C "$w" status --porcelain 2> /dev/null); then
+            [ -z "$st" ] || printf 'W\t%s\t%s\n' "$(clean "$w")" "$(printf '%s\n' "$st" | wc -l)"
+        else
+            printf 'E\t%s\n' "$(clean "$w")"
+        fi
+        # A detached HEAD: its commits that no branch and no remote-tracking ref holds
+        if ! git -C "$w" symbolic-ref -q HEAD > /dev/null 2>&1; then
+            if n=$(git -C "$w" rev-list --count HEAD --not --branches --remotes 2> /dev/null); then
+                [ "$n" -eq 0 ] || printf 'D\t%s\t%s\n' "$(clean "$w")" "$n"
+            else
+                printf 'E\t%s\n' "$(clean "$w")"
+            fi
+        fi
+    done < <(printf '%s\n' "$wts" | sed -n 's/^worktree //p')
+    # Stashes belong to the repository, not to a worktree
+    if st=$(git -C "$r" stash list 2> /dev/null); then
+        [ -z "$st" ] || printf 'S\t%s\t%s\n' "$(clean "$r")" "$(printf '%s\n' "$st" | wc -l)"
+    else
+        printf 'E\t%s\n' "$(clean "$r")"
+    fi
+    if ! remotes=$(git -C "$r" remote 2> /dev/null); then
+        printf 'E\t%s\n' "$(clean "$r")"; continue
+    fi
+    if [ -n "$remotes" ]; then
+        refs=$(git -C "$r" for-each-ref --format='%(refname)' refs/heads 2> /dev/null) ||
+            { printf 'E\t%s\n' "$(clean "$r")"; continue; }
+        while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            if n=$(git -C "$r" rev-list --count "$ref" --not --remotes 2> /dev/null); then
+                [ "$n" -eq 0 ] || printf 'B\t%s\t%s\t%s\n' "$(clean "$r")" "$n" "$(clean "${ref#refs/heads/}")"
+            else
+                printf 'E\t%s\t%s\n' "$(clean "$r")" "$(clean "${ref#refs/heads/}")"
+            fi
+        done <<< "$refs"
+    else
+        refs=$(git -C "$r" for-each-ref --format='%(objectname) %(refname)' refs/heads 2> /dev/null) ||
+            { printf 'E\t%s\n' "$(clean "$r")"; continue; }
+        while read -r sha ref; do
+            [ -n "$sha" ] || continue   # no branch yet: git init without a commit
+            printf 'H\t%s\t%s\t%s\n' "$(clean "$r")" "$sha" "$(clean "${ref#refs/heads/}")"
+        done <<< "$refs"
+    fi
+done
+echo END
+EOS
+)
+reset_yes=''            # not from the environment
+UNPUSHED_LOST_LINE="Everything else that changed in the VM since the snapshot is lost as well."
+UNPUSHED_TIMEOUT=30     # seconds the VM has to answer
+UNPUSHED_MAX_BYTES=65536
+
+# Text from the VM reaches the terminal: printable ASCII only, every other byte shown as
+# "?" (what the VM says is data; this also keeps C1 controls and bidirectional overrides,
+# which UTF-8 writes with bytes above 127, away from the terminal)
+vm_text() {
+    printf '%s' "$1" | LC_ALL=C tr -c '\040-\176' '?' | tr -s ' '
+}
+
+# A line to print: at most 200 characters
+fit() {
+    printf '%s' "${1:0:200}"
+}
+
+# Print what a revert of the VM would delete, one finding per line, at most 20, and one
+# line if devvm could not look; nothing if there is nothing. Never fails.
+unpushed_report() {
+    local state out kind path a b lines=() plural
+    if ! state=$(vm_state) || [ "$state" != running ]; then
+        echo "Cannot look into $DEVVM_VM_NAME: it is ${state:-gone}, so unpushed work cannot be listed."
+        echo "$UNPUSHED_LOST_LINE"
+        return 0
+    fi
+    # Bounded in time and size; an answer that does not end with END is no answer
+    out=$(SSH_PREFIX="timeout $UNPUSHED_TIMEOUT" vm_ssh -o ConnectTimeout=10 "bash -c $(printf %q "$UNPUSHED_SCRIPT")" 2> /dev/null |
+        head -c "$UNPUSHED_MAX_BYTES") || true
+    if [ "${out##*$'\n'}" != END ]; then
+        echo "Cannot look into $DEVVM_VM_NAME: no complete answer from it (no SSH connection, too slow or too long), so unpushed work cannot be listed."
+        echo "$UNPUSHED_LOST_LINE"
+        return 0
+    fi
+    while IFS=$'\t' read -r kind path a b; do
+        [ -n "$kind" ] || continue
+        path=$(vm_text "$path")
+        case $kind in
+            W) [[ $a =~ ^[0-9]+$ ]] || { lines+=("$path: could not be read"); continue; }
+               plural=s; [ "$a" -ne 1 ] || plural=''
+               lines+=("$path: $a changed file$plural") ;;
+            D) [[ $a =~ ^[0-9]+$ ]] || { lines+=("$path: could not be read"); continue; }
+               plural=s; [ "$a" -ne 1 ] || plural=''
+               lines+=("$path: detached HEAD: $a commit$plural on no branch") ;;
+            S) [[ $a =~ ^[0-9]+$ ]] || { lines+=("$path: could not be read"); continue; }
+               plural=es; [ "$a" -ne 1 ] || plural=''
+               lines+=("$path: $a stash$plural") ;;
+            B) [[ $a =~ ^[0-9]+$ ]] || { lines+=("$path: could not be read"); continue; }
+               plural=s; [ "$a" -ne 1 ] || plural=''
+               lines+=("$path: $(vm_text "$b"): $a commit$plural on no remote") ;;
+            H) b=$(vm_text "$b")
+               if [[ ! $a =~ ^[0-9a-f]{40}$ ]]; then
+                   lines+=("$path: $b: could not be read")
+               elif [ -z "$REPO_ROOT" ]; then
+                   lines+=("$path: $b: cannot be compared (not in a host repository)")
+               elif ! as_user git -C "$REPO_ROOT" cat-file -e "$a^{commit}" 2> /dev/null; then
+                   lines+=("$path: $b: not fetched to the host")
+               fi ;;
+            END) ;;
+            E) lines+=("$path: ${a:+$(vm_text "$a"): }could not be read") ;;
+            *) lines+=("a line of the VM's answer could not be read") ;;
+        esac
+    done <<< "$out"
+    [ ${#lines[@]} -gt 0 ] || return 0
+    echo "Unpushed work in $DEVVM_VM_NAME:"
+    for kind in "${lines[@]:0:20}"; do printf '  %s\n' "$(fit "$kind")"; done
+    [ ${#lines[@]} -le 20 ] || echo "  ... $((${#lines[@]} - 20)) more lines not shown"
+    echo "$UNPUSHED_LOST_LINE"
+}
+
 cmd_reset() {
+    local yes=$reset_yes list   # reset_yes: set by cmd_test, which must not pass -y as an argument
+    [ "${1:-}" != -y ] || { yes=1; shift; }
     [ $# -le 1 ] || { echo "reset takes at most one snapshot name, got: $*" >&2; exit 1; }
     check_snapshot_name "${1:-clean}"
     require_vm
     snapshot_exists "${1:-clean}" || { echo "No snapshot \"${1:-clean}\" (see: $PROG snapshot -l)" >&2; exit 1; }
     check_shares reset
+    # Before anything is discarded, so that "no" leaves the VM as it was
+    list=$(unpushed_report)
+    if [ -n "$list" ]; then
+        printf '%s\n' "$list"
+        [ -n "$yes" ] || confirm "Revert $DEVVM_VM_NAME to snapshot ${1:-clean}?" "$PROG ${asked_by:-reset} -y skips the question"
+    fi
     # A save image would survive the revert, and the next start would restore the old
     # memory over the reverted disk: a corrupted file system
     if has_managed_save; then
@@ -1400,7 +1544,8 @@ cmd_fetch() {
 # The command runs in a login shell, with the PATH of an interactive session (e.g.
 # ~/.local/bin from provisioning); devvm exits with its status.
 cmd_test() {
-    local snap=clean reset=1 ws dir cmd
+    # asked_by and reset_yes: for cmd_reset, which sees them as a callee
+    local snap=clean reset=1 reset_yes='' ws dir cmd asked_by=test
     # A project command "test" predates this one and keeps working
     if declare -F project_cmd_test > /dev/null; then
         project_cmd_test "$@"
@@ -1409,6 +1554,7 @@ cmd_test() {
     while [ $# -gt 0 ]; do
         case $1 in
             --no-reset) reset=''; shift ;;
+            -y) reset_yes=1; shift ;;
             --snapshot) [ $# -ge 2 ] || { echo "--snapshot needs a snapshot name" >&2; exit 1; }
                         snap=$2; shift 2 ;;
             --) shift; break ;;
@@ -1424,7 +1570,10 @@ cmd_test() {
         exit 1
     fi
     require_vm
-    [ -z "$reset" ] || cmd_reset "$snap"
+    if [ -n "$reset" ]; then
+        check_snapshot_name "$snap"
+        cmd_reset "$snap"
+    fi
     ws=$(vm_workspace)
     if [ -n "$ws" ]; then
         dir=$(printf %q "$ws")
