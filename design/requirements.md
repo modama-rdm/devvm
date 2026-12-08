@@ -179,7 +179,8 @@ free to do all of that, while its mistakes must not hit the host [README].
   `create` and before libvirt starts or reverts the VM. [4ba05da, b9afb11, S]
 - **N7 Few dependencies**: bash, git, libvirt, `virt-install`, `qemu-img`, and
   `virtiofsd` for shares; for `cp` (F14), GNU `tar`, `cp` and `find` on the host and
-  `tar` and `cp` in the VM, all of Debian's base system. The tests are plain bash;
+  `tar` and `cp` in the VM, all of Debian's base system; `stdbuf` of GNU coreutils for
+  the enrolment's output (uellue-bot/werkstatt#46). The tests are plain bash;
   `shellcheck` and `python3-yaml` are optional. [README; d5]
 - **N8 Tested**: lint, unit tests without VMs, and an end-to-end test with real VMs,
   also in CI on a KVM runner. New behaviour comes with tests. A test that skips in CI

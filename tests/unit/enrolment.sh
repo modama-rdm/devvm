@@ -388,6 +388,31 @@ test_what_comes_back_from_the_vm_is_bounded_in_size() {
     assert_contains "$(cat "$TMP/out")" "enrolment ran"
 }
 
+# Werkstatt's uellue-bot/werkstatt#46: each line of the enrolment reaches the terminal as
+# it is printed, not when the enrolment ends (head -c held it back through its pipe)
+test_the_enrolments_lines_show_while_it_runs() {
+    make_enrolment
+    local w=$TMP/enrol n seen
+    cat > "$w/bin/enrol" <<'EOF'
+#!/bin/bash
+echo "== step one"
+for _ in $(seq 100); do [ -e "$TMP/go-on" ] && break; sleep 0.1; done
+echo "== step two"
+EOF
+    git_q -C "$w" commit -q -am streaming
+    git_q -C "$w" push -q "$TMP/enrol.git" main
+    enrol_site "$(git -C "$w" rev-parse HEAD)"
+    stored_vm
+    load
+    setup_dev &
+    for n in $(seq 50); do grep -q "== step one" "$TMP/out" 2> /dev/null && break; sleep 0.1; done
+    seen=$n
+    touch "$TMP/go-on"
+    wait
+    [ "$seen" -lt 50 ] || fail "the first line came only at the end: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "== step two"
+}
+
 # Row I4: no terminal, whatever the person's ssh configuration says (RequestTTY force);
 # every connection limited in time
 test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {

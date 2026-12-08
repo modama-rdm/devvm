@@ -1560,6 +1560,10 @@ next_steps() {
     if [ -n "$CREATE_AGENT" ]; then
         # No hint names claude: what comes next is the enrolment's to say (d7-6, row I5)
         echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\" to return to. It is an agent machine: it shares"
+        if [ "${DEVVM_NEXT_HINTS:-1}" = 0 ]; then
+            echo "no folder with the host, and no git identity and no Claude token were placed in it."
+            return
+        fi
         echo "no folder with the host, and no git identity and no Claude token were placed in it. Next:"
         echo "    $p setup-dev [--claude-token-file FILE]"
         echo "                         run this site's enrolment in the VM (DEVVM_ENROL_* in site.env)"
@@ -2126,7 +2130,8 @@ cmd_add_work() {
         exit 1
     fi
     echo "Cloned ~/$name in $DEVVM_VM_NAME from $remote${branch:+, branch $branch}; status lists it."
-    echo "Next: $p setup-dev, which runs the enrolment with every checkout of $DEVVM_VM_NAME."
+    [ "${DEVVM_NEXT_HINTS:-1}" = 0 ] ||
+        echo "Next: $p setup-dev, which runs the enrolment with every checkout of $DEVVM_VM_NAME."
 }
 
 # Writes the mark of an agent machine into the VM's libvirt metadata, live and in its
@@ -3659,12 +3664,16 @@ ENROL_MAX_BYTES=1048576
 # unpushed_report: never a terminal (RequestTTY=no wins over the person's ssh
 # configuration; row I4); what comes back, standard output and error, reaches the
 # terminal as printable ASCII, tab and newline kept, at most ENROL_MAX_BYTES (row I5).
-# tr, not sed: sed holds a line without a newline back until it ends.
+# tr, not sed: sed holds a line without a newline back until it ends. Each line shows as
+# the enrolment prints it: head and tr write through stdio, which holds up to a few KB
+# back when the output is a pipe or a file, so stdbuf -o0 (coreutils) has them write
+# what they read at once (Werkstatt's uellue-bot/werkstatt#46: minutes of silence).
 enrol_ssh() {   # SECONDS COMMAND
     local seconds=$1
     shift
     SSH_PREFIX="timeout $seconds" vm_ssh -o RequestTTY=no "$@" 2>&1 |
-        { head -c "$ENROL_MAX_BYTES"; cat > /dev/null; } | LC_ALL=C tr -c '\011\012\040-\176' '?'
+        { stdbuf -o0 head -c "$ENROL_MAX_BYTES"; cat > /dev/null; } |
+        LC_ALL=C stdbuf -o0 tr -c '\011\012\040-\176' '?'
 }
 
 cmd_setup_dev() {

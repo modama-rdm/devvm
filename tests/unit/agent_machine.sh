@@ -860,4 +860,17 @@ test_the_hints_after_create_of_an_agent_machine() {
     assert_not_contains "$out" "git identity from the host"
 }
 
+# Werkstatt's uellue-bot/werkstatt#46: werkstatt create runs setup-dev itself right after,
+# so devvm's hints would read like an instruction to the person
+test_no_next_hints_after_create_with_devvm_next_hints_0() {
+    agent_child
+    CREATE_AGENT=1
+    DEVVM_NEXT_HINTS=0
+    out=$(next_steps)
+    assert_contains "$out" "$VM is ready"
+    assert_contains "$out" "no Claude token"
+    assert_not_contains "$out" "Next"
+    assert_not_contains "$out" "setup-dev"
+}
+
 run_tests
