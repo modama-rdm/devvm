@@ -3,9 +3,8 @@
 name: tests
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,7 +20,7 @@ jobs:
           sudo apt-get install -y shellcheck python3-yaml
       - name: Lint and unit tests
         # Tests that need libvirt skip here; the e2e job runs them all
-        run: tests/run.sh lint unit
+        run: tests/run.sh private lint unit
 
   e2e:
     # Live snapshots of a VM with a shared folder need a recent virtiofsd and QEMU
