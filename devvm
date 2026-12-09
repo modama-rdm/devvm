@@ -3602,6 +3602,7 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
     local dir=$ENROL_DIR/$commit
     # The tree, unpacked as root, not writable by the VM's user; a second call replaces it
     # (rows I2, I7)
+    echo "Sending the enrolment into $DEVVM_VM_NAME ..."
     defs_git archive --format=tar "$commit" |
         enrol_ssh "$ENROL_STEP_TIMEOUT" "sudo bash -c $(printf %q "set -eu
             mkdir -p $(printf %q "$ENROL_DIR")
@@ -3616,6 +3617,7 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
         { echo "Cannot unpack the enrolment in $DEVVM_VM_NAME at $dir" >&2; exit 1; }
     # The parameter file, copied unread; none left from an earlier call without one
     if [ -n "$params" ]; then
+        echo "Copying the parameters $params into $DEVVM_VM_NAME ..."
         as_user cat -- "$params" | enrol_ssh "$ENROL_STEP_TIMEOUT" "sudo bash -c $(printf %q "set -eu; umask 022
             cat > $(printf %q "$ENROL_DIR/params.new"); mv -f -- $(printf %q "$ENROL_DIR/params.new") $(printf %q "$ENROL_DIR/params")")" ||
             { echo "Cannot copy $params into $DEVVM_VM_NAME" >&2; exit 1; }
@@ -3659,9 +3661,15 @@ ENROL_MAX_BYTES=1048576
 enrol_ssh() {   # SECONDS COMMAND
     local seconds=$1
     shift
-    SSH_PREFIX="timeout $seconds" vm_ssh -o RequestTTY=no "$@" 2>&1 |
+    local rc=0
+    # --foreground: a question of ssh (a key's passphrase) reaches the terminal; under a
+    # plain timeout ssh was stopped silently until the limit
+    SSH_PREFIX="timeout --foreground $seconds" vm_ssh -o RequestTTY=no "$@" 2>&1 |
         { stdbuf -o0 head -c "$ENROL_MAX_BYTES"; cat > /dev/null; } |
-        LC_ALL=C stdbuf -o0 tr -c '\011\012\040-\176' '?'
+        LC_ALL=C stdbuf -o0 tr -c '\011\012\040-\176' '?' || rc=$?
+    [ "$rc" != 124 ] ||
+        echo "$PROG: gave up after $seconds s without an answer from $DEVVM_VM_NAME (did ssh wait for a passphrase? ssh-add first)" >&2
+    return "$rc"
 }
 
 cmd_setup_dev() {

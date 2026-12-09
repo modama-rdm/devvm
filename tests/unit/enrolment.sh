@@ -423,7 +423,9 @@ EOF
 }
 
 # Row I4: no terminal, whatever the person's ssh configuration says (RequestTTY force);
-# every connection limited in time
+# every connection limited in time, in the terminal's foreground: under a plain timeout a
+# question of ssh (a key's passphrase) never reached the person, and the step ended
+# silently after its time limit (the owner's rollout, 2026-12-09)
 test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
     make_enrolment
     enrol_site
@@ -435,9 +437,38 @@ test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
     while IFS= read -r line; do
         n=$((n + 1))
         assert_contains "$line" "options=[-o RequestTTY=no]"
-        assert_contains "$line" "prefix=[timeout "
+        assert_contains "$line" "prefix=[timeout --foreground "
     done < "$TMP/vm-commands"
     [ "$n" -ge 3 ] || fail "only $n connections: $(cat "$TMP/vm-commands")"
+}
+
+# Each step says what it does before it starts, so a long wait has a name
+test_each_step_says_what_it_does() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    setup_dev --claude-token-file "$(token_file)"
+    assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
+    local out
+    out=$(grep -E "^(Fetching|Sending|Copying|Running) " "$TMP/out" | cut -d' ' -f1 | tr '\n' ' ')
+    assert_eq "$out" "Fetching Sending Copying Running " "the steps, in order"
+}
+
+# A step that reaches its time limit says so, with the limit and what may have hung
+test_a_step_at_its_time_limit_says_so() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    vm_ssh() {   # the unpacking connection reaches the time limit, as timeout reports it
+        case $* in *"tar -x"*) cat > /dev/null; return 124 ;; esac
+        (cd "$TMP/vmhome" && HOME=$TMP/vmhome bash -c "$*")
+    }
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev went on after the time limit"
+    assert_contains "$(cat "$TMP/out")" "gave up after 300 s"
+    assert_contains "$(cat "$TMP/out")" "Cannot unpack the enrolment"
 }
 
 # Requirement D1 of Werkstatt's change w1-werkstatt-commands: the four values as options
