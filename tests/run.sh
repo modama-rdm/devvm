@@ -40,19 +40,22 @@ for a in "${args[@]}"; do
         lint) echo "== lint"; bash "$here/lint.sh" || rc=1 ;;
         unit)
             # All files at once, each with TESTS_JOBS tests at a time; the reports follow in
-            # the files' order. Interrupted, it prints the files that finished and removes
-            # its folder.
+            # the files' order. Interrupted, it prints what it has and removes its folder.
             out=$(mktemp -d)
-            report() {   # the files that finished, in order
+            report() {   # each file's output; a file without a result counts as failed
                 local f
                 for f in "$here/unit"/*.sh; do
-                    [ -e "$out/$(basename "$f").rc" ] || continue
                     echo "== unit/$(basename "$f")"
-                    cat "$out/$(basename "$f").out"
-                    [ "$(cat "$out/$(basename "$f").rc")" = 0 ] || rc=1
+                    cat "$out/$(basename "$f").out" 2> /dev/null
+                    if [ ! -e "$out/$(basename "$f").rc" ]; then
+                        echo "  FAIL  $(basename "$f") ended without a result"
+                        rc=1
+                    elif [ "$(cat "$out/$(basename "$f").rc")" != 0 ]; then
+                        rc=1
+                    fi
                 done
             }
-            trap 'report; echo "Interrupted: files without a report did not finish"; rm -rf "${out:?}"; exit 130' INT TERM
+            trap 'report; echo "Interrupted: the reports above are incomplete"; rm -rf "${out:?}"; exit 130' INT TERM
             for f in "$here/$a"/*.sh; do
                 (TESTS_JOBS=${TESTS_JOBS:-4} bash "$f" > "$out/$(basename "$f").out" 2>&1
                  echo $? > "$out/$(basename "$f").rc") &

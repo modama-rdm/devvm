@@ -786,8 +786,9 @@ The command is named for what it does, not for its language (`devvm`, not
   key and repository; exit 77 skips. The unit files run at once, four tests of each at a
   time (`TESTS_JOBS`), reported in order; the e2e tests share the machine's VMs and run
   one at a time; `lint.sh` runs one `shellcheck` per file in parallel (the default run:
-  118 s down to 20 s on 16 processors); an interrupted unit run prints what finished and
-  removes its temporary folders. [owner, 2026-12-09] `run_tests` must be the last line of
+  118 s down to 20 s on 16 processors); a file that ends without a result counts as
+  failed; an interrupted unit run prints what it has and removes its own temporary
+  folders. [owner, 2026-12-09] `run_tests` must be the last line of
   a test file (`lint.sh` checks it): once it sat in the middle and the tests after it
   never ran. [00393ca]
 - `private`: `tools/check_private_data.py`, a copy of Werkstatt's, on the tracked files;
@@ -796,8 +797,9 @@ The command is named for what it does, not for its language (`devvm`, not
   commands change the repository). Active after `git config core.hooksPath .githooks`.
   The unit tests' made-up VM address is from the documentation range (RFC 5737), not a
   private one; two older commits still hold a private one, so a push that the check
-  reads from the first commit (to a remote this clone has no branches of) is refused:
-  fetch the remote first. [owner, 2026-12-09]
+  reads from the first commit (to a remote this clone has no branches of, or to a URL) is
+  refused; to be fixed in Werkstatt's check first (uellue-bot/werkstatt#86). [owner,
+  2026-12-09]
 - Unit tests source `devvm` and stub libvirt and SSH. The e2e test creates a small real
   VM of a throw-away project and goes through the lifecycle, including `setup-dev`.
 - CI (GitHub Actions), on pull requests and by hand, not on pushes [owner, 2026-12-09]:
