@@ -780,13 +780,24 @@ The command is named for what it does, not for its language (`devvm`, not
 
 ## Tests and CI
 
-- `tests/run.sh [lint|unit|e2e|all|FILE]`; default lint and unit. Each test function
-  runs in a subshell with a fresh `HOME`, site settings, key and repository; exit 77
-  skips. `run_tests` must be the last line of a test file (`lint.sh` checks it): once
+- `tests/run.sh [private|lint|unit|e2e|all|FILE]`; default private, lint and unit, the
+  check before each push; `all` is the whole check, after a larger change and before a
+  hand-over. Each test function runs in a subshell with a fresh `HOME`, site settings,
+  key and repository; exit 77 skips. The unit files run at once, four tests of each at a
+  time (`TESTS_JOBS`), reported in order; the e2e tests share the machine's VMs and run
+  one at a time; `lint.sh` runs one `shellcheck` per file in parallel (the default run:
+  118 s down to 20 s on 16 processors). [owner, 2026-12-09]
+- `private`: `tools/check_private_data.py`, a copy of Werkstatt's, on the tracked files;
+  `.githooks/pre-push` runs it on the commits a push publishes, then `tests/run.sh`,
+  without git's own variables (GIT_DIR of a linked worktree would let the tests' git
+  commands change the repository). Active after `git config core.hooksPath .githooks`.
+  The unit tests' made-up VM address is from the documentation range (RFC 5737), not a
+  private one. [owner, 2026-12-09] `run_tests` must be the last line of a test file (`lint.sh` checks it): once
   it sat in the middle and the tests after it never ran. [00393ca]
 - Unit tests source `devvm` and stub libvirt and SSH. The e2e test creates a small real
   VM of a throw-away project and goes through the lifecycle, including `setup-dev`.
-- CI (GitHub Actions): lint and unit on ubuntu-24.04; e2e on ubuntu-26.04 with KVM
+- CI (GitHub Actions), on pull requests and by hand, not on pushes [owner, 2026-12-09]:
+  lint and unit on ubuntu-24.04; e2e on ubuntu-26.04 with KVM
   (24.04's virtiofsd and QEMU cannot snapshot a VM with a share), where
   `DEVVM_E2E_REQUIRED=1` turns skips into failures [6837c1e, f1ba365]. Actions are
   pinned to major tags (`actions/checkout@v7`), not commit SHAs. Try the workflow

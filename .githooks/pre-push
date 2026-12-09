@@ -1,0 +1,15 @@
+#!/bin/sh
+# Before a push: the private-data check of the commits it would publish, then tests/run.sh
+# (private data in the tracked files, lint and the unit tests; about 20 seconds).
+# Active in a checkout after: git config core.hooksPath .githooks
+# A person who decided that a finding may go public, or that the push cannot wait, uses
+# git push --no-verify.
+top=$(git rev-parse --show-toplevel) || exit 1
+# $1 is the remote's name (or its URL); commits its branches already reach are not checked again.
+python3 -I "$top/tools/check_private_data.py" --push="$1" || exit 1
+echo "pre-push: no private data found in what this push publishes; now tests/run.sh" >&2
+# git hands a hook GIT_DIR and others of its own; the tests' scratch repositories must not
+# inherit them.
+# shellcheck disable=SC2046  # one variable name per word
+unset $(git rev-parse --local-env-vars)
+exec "$top/tests/run.sh"
