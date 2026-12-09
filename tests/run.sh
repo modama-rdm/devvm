@@ -1,32 +1,58 @@
 #!/bin/bash
 # devvm's tests. Usage: tests/run.sh [SUITE|FILE...]
+#   private  no private data in the files git tracks (tools/check_private_data.py), seconds
 #   lint   shellcheck, seconds
-#   unit   devvm's functions and commands without VMs, seconds
+#   unit   devvm's functions and commands without VMs, seconds; all files at once, the tests
+#          of each TESTS_JOBS at a time (default 4; TESTS_JOBS=1 one after another)
 #   e2e    real VMs: create, wait, ssh, test, reset, destroy; minutes, needs KVM and
 #          libvirt, and downloads the base image once into the pool
 #   all    all of them
-# Default: lint unit. A FILE runs one test file, e.g. tests/unit/mounts.sh.
+# Default: private lint unit, the check before each push (.githooks/pre-push runs it). The
+# whole check, after a larger change and once before handing a branch over: all.
+# A FILE runs one test file, e.g. tests/unit/mounts.sh.
 # From the host, in the project's VM reset to "clean": devvm test [SUITE|FILE...]
 # The GitHub workflow (.github/workflows/tests.yml) can be tried locally with act, see
 # "Developing devvm" in the README; act runs as root, so also run unit as a non-root
 # user outside the libvirt group, as the GitHub runner is.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# Run from a git hook, git's own variables (GIT_DIR, GIT_INDEX_FILE and others) would reach the
+# tests, whose git commands in scratch folders would then change this repository.
+# shellcheck disable=SC2046  # one variable name per word
+unset $(git -C "$here" rev-parse --local-env-vars 2>/dev/null)
 
-[ $# -gt 0 ] || set -- lint unit
+[ $# -gt 0 ] || set -- private lint unit
 args=()
 for a; do
-    if [ "$a" = all ]; then args+=(lint unit e2e); else args+=("$a"); fi
+    if [ "$a" = all ]; then args+=(private lint unit e2e); else args+=("$a"); fi
 done
 
 rc=0
 for a in "${args[@]}"; do
     case $a in
+        private)
+            echo "== private data"
+            (cd "$here/.." && python3 -I tools/check_private_data.py) || rc=1 ;;
         lint) echo "== lint"; bash "$here/lint.sh" || rc=1 ;;
-        unit|e2e)
+        unit)
+            # All files at once, each with TESTS_JOBS tests at a time; the reports follow in
+            # the files' order
+            out=$(mktemp -d)
+            for f in "$here/$a"/*.sh; do
+                (TESTS_JOBS=${TESTS_JOBS:-4} bash "$f" > "$out/$(basename "$f").out" 2>&1
+                 echo $? > "$out/$(basename "$f").rc") &
+            done
+            wait
             for f in "$here/$a"/*.sh; do
                 echo "== $a/$(basename "$f")"
-                bash "$f" || rc=1
+                cat "$out/$(basename "$f").out"
+                [ "$(cat "$out/$(basename "$f").rc")" = 0 ] || rc=1
+            done
+            rm -rf "${out:?}" ;;
+        e2e)
+            for f in "$here/$a"/*.sh; do
+                echo "== $a/$(basename "$f")"
+                TESTS_JOBS=1 bash "$f" || rc=1
             done ;;
         *)
             if [ -f "$a" ]; then

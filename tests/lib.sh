@@ -55,12 +55,35 @@ EOF
 
 # Each test reads nothing from the terminal of the person running it: create asks there
 # (uellue-bot/devvm#22); a test that needs a terminal plays one with script(1)
+# TESTS_JOBS=N runs up to N tests of the file at a time, each in its own environment as above,
+# and reports them in the same order (tests/run.sh sets it for the unit tests; the e2e tests
+# share the machine's VMs and run one at a time).
 run_tests() {
-    local t out rc failed=0 passed=0 skipped=0
+    local t out rc failed=0 passed=0 skipped=0 results='' running=0
+    if [ "${TESTS_JOBS:-1}" -gt 1 ] && [ -z "${TESTS_VERBOSE:-}" ]; then
+        results=$(mktemp -d)
+        for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
+            if [ "$running" -ge "$TESTS_JOBS" ]; then
+                wait -n || true
+                running=$((running - 1))
+            fi
+            (
+                set +e
+                out=$(set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t" 2>&1 < /dev/null)
+                echo $? > "$results/$t.rc"
+                printf '%s' "$out" > "$results/$t.out"
+            ) &
+            running=$((running + 1))
+        done
+        wait || true
+    fi
     for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
         # Not in a condition: there, errexit would be off in the subshell
         set +e
-        if [ -n "${TESTS_VERBOSE:-}" ]; then
+        if [ -n "$results" ]; then
+            rc=$(cat "$results/$t.rc" 2>/dev/null || echo 1)
+            out=$(cat "$results/$t.out" 2>/dev/null)
+        elif [ -n "${TESTS_VERBOSE:-}" ]; then
             # Long tests: their output as it comes
             echo "  ...   $t"
             (set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t") < /dev/null 2>&1 | sed -u 's/^/        /'
@@ -77,6 +100,7 @@ run_tests() {
             *) failed=$((failed + 1)); echo "  FAIL  $t (exit $rc)"; printf '        %s\n' "${out//$'\n'/$'\n'        }" ;;
         esac
     done
+    [ -z "$results" ] || rm -rf "${results:?}"
     echo "  $(basename "$0"): $passed passed, $failed failed, $skipped skipped"
     [ "$failed" -eq 0 ]
 }

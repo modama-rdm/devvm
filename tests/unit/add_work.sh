@@ -51,7 +51,7 @@ load() {
         (cd "$TMP/vmhome" && HOME=$TMP/vmhome bash -c "$*")
     }
     vm_state() { echo running; }
-    vm_ip() { echo 10.0.0.2; }
+    vm_ip() { echo 192.0.2.2; }   # an address for examples (RFC 5737), not a private one
     vm_workspace() { :; }
     list_snapshots() { :; }
     missing_shares() { :; }

@@ -181,7 +181,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   `virtiofsd` for shares; for `cp` (F14), GNU `tar`, `cp` and `find` on the host and
   `tar` and `cp` in the VM, all of Debian's base system; `stdbuf` of GNU coreutils for
   the enrolment's output (uellue-bot/werkstatt#46). The tests are plain bash;
-  `shellcheck` and `python3-yaml` are optional. [README; d5]
+  `shellcheck` and `python3-yaml` are optional. The private-data check of the
+  repository's own tests and hook needs `python3`, standard library only (owner,
+  2026-12-09). [README; d5]
 - **N8 Tested**: lint, unit tests without VMs, and an end-to-end test with real VMs,
   also in CI on a KVM runner. New behaviour comes with tests. A test that skips in CI
   while CI reports success is a defect. The e2e test includes `setup-dev`, accepting the
@@ -208,6 +210,12 @@ From the owner, in the sessions [S]:
   and agents can find it" (README, `CLAUDE.md`).
 - The kaizen plugin's standing instructions for agents apply, merged into `CLAUDE.md`
   ("Working rules"). [owner, 2026-11-06]
+- The checks as in Werkstatt ("Apply the same work and pattern to the checks there, like
+  we did for werkstatt. SImilar goals."): a fast check before each push, a private-data
+  check of every push, the whole suite "after larger changes that reasonably could have
+  side effects, and once before handing over", and CI "not on push, but on PR". The
+  private-data check is a copy of Werkstatt's until Werkstatt's project check replaces it
+  (uellue-bot/werkstatt#86). [owner, 2026-12-09]
 
 ## Operating conditions
 

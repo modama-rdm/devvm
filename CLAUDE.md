@@ -1,8 +1,17 @@
 # devvm
 
 Bash tool for disposable libvirt/KVM development VMs, see README.md. Tests: `tests/run.sh`
-(lint and unit, seconds), `tests/run.sh e2e` (real nested VMs, minutes); details under
-"Developing devvm" in the README.
+(private data, lint and unit, about 20 s), `tests/run.sh e2e` (real nested VMs, minutes);
+details under "Developing devvm" in the README.
+
+Check: switch on the hooks once in your checkout (`git config core.hooksPath .githooks`);
+git then runs the private-data check on what a push publishes, and `tests/run.sh`, before
+every push. Never push with `--no-verify`; that is a person's decision. Run the whole
+`tests/run.sh all` after a larger change that could have side effects elsewhere, and once
+before handing a branch over; say "ready" only with its output. CI runs only on pull
+requests: do not push to make CI run, and do not wait for CI before a hand-over. A text you
+post (issue, comment, pull request body) goes through
+`python3 -I tools/check_private_data.py --files <file>` first.
 
 What devvm must do and why it is built as it is: `design/requirements.md` and
 `design/spec.md`, each item with its source. Read them before changing behaviour; when a

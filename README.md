@@ -804,16 +804,26 @@ The command is `devvm` from this repository (installed with `install.sh`) instea
 
 ## Developing devvm
 
-devvm's own tests are in `tests/`, plain bash without further dependencies;
-`shellcheck` for linting and `python3-yaml` for some unit tests are optional (tests
-that need them are skipped):
+devvm's own tests are in `tests/`, plain bash; `python3` (standard library only) runs the
+private-data check, and `shellcheck` for linting and `python3-yaml` for some unit tests
+are optional (tests that need them are skipped):
 
 ```
-tests/run.sh                  # lint and unit tests, seconds, no VM needed
+tests/run.sh                  # private data, lint and unit tests, about 20 s on 16 processors, no VM
 tests/run.sh e2e              # real VMs: create, ssh, test, reset, destroy; minutes
-tests/run.sh all
+tests/run.sh all              # everything: after a larger change, and before handing a branch over
 tests/run.sh tests/unit/mounts.sh
 ```
+
+The unit tests run in parallel: all files at once, four tests of each at a time
+(`TESTS_JOBS=1 tests/run.sh unit` runs them one after another). The private-data check
+(`tools/check_private_data.py`, a copy of Werkstatt's) refuses tokens, private keys,
+private IPv4 addresses and the lines of your own denylist `.git/info/denylist` (one Python
+regular expression per line, never committed) in the tracked files; it names the place
+and the kind, never the value. `git config core.hooksPath .githooks` switches on the
+pre-push hook: before every push it runs the same check on the commits the push would
+publish, then `tests/run.sh`. A person who decided that a finding may go public pushes
+with `git push --no-verify`.
 
 The unit tests source `devvm`, which then defines its functions and settings without
 running a command, in a throw-away HOME and repository, and replace libvirt and SSH by
@@ -822,7 +832,7 @@ project, with a fresh key, in your `DEVVM_POOL_DIR` (or `DEVVM_E2E_POOL_DIR`), a
 remove it afterwards.
 
 CI (`.github/workflows/tests.yml`) runs lint and unit tests, and the e2e test on a
-runner with KVM. To try the workflow before pushing, use
+runner with KVM, on pull requests, not on pushes, to spare GitHub's runners. To try the workflow before pushing, use
 [act](https://github.com/nektos/act) (needs Docker; install a release binary and check
 its checksum):
 
