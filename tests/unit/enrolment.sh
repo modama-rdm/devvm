@@ -423,9 +423,9 @@ EOF
 }
 
 # Row I4: no terminal, whatever the person's ssh configuration says (RequestTTY force);
-# every connection limited in time, in the terminal's foreground: under a plain timeout a
-# question of ssh (a key's passphrase) never reached the person, and the step ended
-# silently after its time limit (the owner's rollout, 2026-12-09)
+# every connection limited in time by a plain timeout, which also ends what ssh started (a
+# ProxyCommand: under timeout --foreground it kept the step open past its limit). First, a
+# probe in batch mode that the key works without a question.
 test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
     make_enrolment
     enrol_site
@@ -436,10 +436,35 @@ test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
     local line n=0
     while IFS= read -r line; do
         n=$((n + 1))
+        if [ "$n" = 1 ]; then
+            assert_contains "$line" "options=[-o ConnectTimeout=5 -o BatchMode=yes] true"
+            continue
+        fi
         assert_contains "$line" "options=[-o RequestTTY=no]"
-        assert_contains "$line" "prefix=[timeout --foreground "
+        assert_contains "$line" "prefix=[timeout "
+        assert_not_contains "$line" "--foreground"
     done < "$TMP/vm-commands"
-    [ "$n" -ge 3 ] || fail "only $n connections: $(cat "$TMP/vm-commands")"
+    [ "$n" -ge 4 ] || fail "only $n connections: $(cat "$TMP/vm-commands")"
+}
+
+# A key that needs its passphrase: setup-dev stops before anything is sent and says to
+# load the key, instead of waiting out a time limit in silence (the owner's rollout,
+# 2026-12-09)
+test_a_key_that_needs_a_passphrase_stops_before_anything_is_sent() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    vm_ssh() {
+        printf '%s\n' "$*" >> "$TMP/vm-commands"
+        case $* in *BatchMode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;; esac
+        return 1
+    }
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev went on with a key that needs a passphrase"
+    assert_contains "$(cat "$TMP/out")" "ssh-add"
+    assert_contains "$(cat "$TMP/out")" "Nothing was sent"
+    assert_eq "$(wc -l < "$TMP/vm-commands")" 1 "connections: $(cat "$TMP/vm-commands")"
 }
 
 # Each step says what it does before it starts, so a long wait has a name
@@ -455,20 +480,31 @@ test_each_step_says_what_it_does() {
     assert_eq "$out" "Fetching Sending Copying Running " "the steps, in order"
 }
 
-# A step that reaches its time limit says so, with the limit and what may have hung
+# A step that reaches its time limit says so, with the limit; the enrolment's own step
+# says it once, in its own words
 test_a_step_at_its_time_limit_says_so() {
     make_enrolment
     enrol_site
     stored_vm
     load
     vm_ssh() {   # the unpacking connection reaches the time limit, as timeout reports it
+        while [ "${1:-}" = -o ]; do shift 2; done
         case $* in *"tar -x"*) cat > /dev/null; return 124 ;; esac
         (cd "$TMP/vmhome" && HOME=$TMP/vmhome bash -c "$*")
     }
     setup_dev --claude-token-file "$(token_file)"
     [ "$RC" -ne 0 ] || fail "setup-dev went on after the time limit"
-    assert_contains "$(cat "$TMP/out")" "gave up after 300 s"
+    assert_contains "$(cat "$TMP/out")" "reached its time limit of 300 s"
     assert_contains "$(cat "$TMP/out")" "Cannot unpack the enrolment"
+    vm_ssh() {   # now the enrolment itself
+        while [ "${1:-}" = -o ]; do shift 2; done
+        case $* in *"bin/enrol"*) cat > /dev/null; return 124 ;; esac
+        (cd "$TMP/vmhome" && HOME=$TMP/vmhome bash -c "$*")
+    }
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev went on after the enrolment's time limit"
+    assert_contains "$(cat "$TMP/out")" "did not end within"
+    assert_not_contains "$(cat "$TMP/out")" "reached its time limit"
 }
 
 # Requirement D1 of Werkstatt's change w1-werkstatt-commands: the four values as options

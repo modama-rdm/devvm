@@ -695,7 +695,7 @@ for enrol_name in DEVVM_ENROL_REMOTE DEVVM_ENROL_COMMIT DEVVM_ENROL_SCRIPT DEVVM
 done
 unset enrol_name enrol_site enrol_from
 # The shared token's line as site.env has it, whatever else set or unset it: setup-dev
-# stops on it for an agent machine (d7, decision 1)
+# on an agent machine says that it does not use it (the owner, 2026-12-09)
 SITE_CLAUDE_TOKEN_FILE=$(site_value DEVVM_CLAUDE_TOKEN_FILE '')
 # Read-only from here when devvm runs as a command: an assignment in a file sourced later
 # (commands.sh) stops devvm with bash's error
@@ -3578,6 +3578,21 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
         added_pairs+=" --checkout ~/$(printf %q "$(work_repo_name "$r")") --upstream $(printf %q "$r")"
     done <<< "$entries"
 
+    # The key must work without a question: the connections below run under a time limit,
+    # out of the terminal's foreground, where ssh cannot ask for a passphrase (at the owner's
+    # first rollout, five silent minutes and "Cannot unpack"). Checked before anything is sent.
+    local probe
+    probe=$(probe_ssh 3) || {   # status 2: the reason is already on stderr
+        [ -z "$probe" ] || echo "No SSH connection to $DEVVM_VM_NAME; last error: $probe" >&2
+        echo "Nothing was sent." >&2
+        exit 1
+    }
+    if [ "$probe" = interactive ]; then
+        echo "setup-dev connects to $DEVVM_VM_NAME several times, each with a time limit, and cannot ask for" >&2
+        echo "a passphrase there: load the key first (ssh-add), then run the same command again. Nothing was sent." >&2
+        exit 1
+    fi
+
     # Row I2: exactly that commit, fetched on the workstation, where nothing of it runs
     as_user mkdir -p "$DEVVM_POOL_DIR"
     defs_lock
@@ -3662,13 +3677,15 @@ enrol_ssh() {   # SECONDS COMMAND
     local seconds=$1
     shift
     local rc=0
-    # --foreground: a question of ssh (a key's passphrase) reaches the terminal; under a
-    # plain timeout ssh was stopped silently until the limit
-    SSH_PREFIX="timeout --foreground $seconds" vm_ssh -o RequestTTY=no "$@" 2>&1 |
+    # A plain timeout, not --foreground: that one signals ssh alone, and a ProxyCommand left
+    # behind kept the step open past its limit. ssh cannot ask a question here (it is out of
+    # the terminal's foreground); setup_dev_agent checks the key before the first connection.
+    SSH_PREFIX="timeout $seconds" vm_ssh -o RequestTTY=no "$@" 2>&1 |
         { stdbuf -o0 head -c "$ENROL_MAX_BYTES"; cat > /dev/null; } |
         LC_ALL=C stdbuf -o0 tr -c '\011\012\040-\176' '?' || rc=$?
-    [ "$rc" != 124 ] ||
-        echo "$PROG: gave up after $seconds s without an answer from $DEVVM_VM_NAME (did ssh wait for a passphrase? ssh-add first)" >&2
+    # The enrolment's own step says it when it reaches its limit
+    [ "$rc" != 124 ] || [ "$seconds" != "$ENROL_STEP_TIMEOUT" ] ||
+        echo "$PROG: the connection to $DEVVM_VM_NAME reached its time limit of $seconds s and was stopped" >&2
     return "$rc"
 }
 
