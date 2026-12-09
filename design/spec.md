@@ -698,7 +698,9 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   step sets `RequestTTY force`). FILE must be a readable regular file that
   group and others cannot read (decision 2, where an ordinary VM only warns).
   `DEVVM_CLAUDE_TOKEN_FILE` set anywhere (the variable after all settings, or the line
-  of `site.env`) stops `setup-dev` before anything is sent (answer 54). The file stays,
+  of `site.env`) is not used; without `--claude-token-file` a line says so and how to
+  give a token; the named file is used even when it is the same file (the owner,
+  2026-12-09, in place of answer 54, under which the line stopped `setup-dev`). The file stays,
   and `setup-dev` names it (decision 6). `--claude-token-file` on an ordinary VM is
   refused, naming `DEVVM_CLAUDE_TOKEN_FILE`.
 - I5, I6: what comes back from the VM on every connection of `setup-dev` (unpacking the

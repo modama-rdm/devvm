@@ -496,7 +496,8 @@ the pool. The `.devvm/` of a checkout runs unasked, as before.
 
 An agent machine is a VM in which a coding agent works with `sudo`, and which holds
 nothing of yours: no folder of this workstation, no forwarded SSH agent, no git identity
-and no shared Claude token. It is made from a remote, never from a checkout:
+and no Claude token but the one you name for it. It is made from a remote, never from a
+checkout:
 
 ```
 devvm -n agent-1 create --agent --from https://github.com/me/project
@@ -613,8 +614,8 @@ It goes to the enrolment on standard input, never as an argument (`--claude-toke
 tells it so); without the option the enrolment is run without it, and standard input is
 empty. A token file that others can read is refused (`chmod 600`). The file stays on this
 workstation, and `setup-dev` says so: removing it is yours. `DEVVM_CLAUDE_TOKEN_FILE`, the
-token shared by every VM, stops `setup-dev` on an agent machine wherever it is set: remove
-that line on a workstation for agent machines. `--claude-token-file` is for agent
+token shared by every VM, is not used in an agent machine; name a file with
+`--claude-token-file`, which may be that same file. `--claude-token-file` is for agent
 machines only.
 
 **Several repositories in one agent machine.** The repository named with `--from` defines

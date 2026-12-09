@@ -524,14 +524,12 @@ EOF
     # shellcheck disable=SC2088  # text devvm prints
     assert_contains "$out" "Added:      ~/crawler, not cloned: add-work could not clone https://devvm-e2e.invalid/o/crawler"
 
-    step "setup-dev: a shared token line stops it; the enrolment runs with the machine's own token"
+    step "setup-dev: a shared token line is not used; the enrolment runs with the machine's own token"
     echo "DEVVM_CLAUDE_TOKEN_FILE=$TMP/token" >> "$HOME/.config/devvm/site.env"
-    rc=0
-    "$DEVVM" -n "$name" setup-dev > "$TMP/shared.log" 2>&1 || rc=$?
+    "$DEVVM" -n "$name" setup-dev > "$TMP/shared.log" 2>&1 ||
+        { cat "$TMP/shared.log"; fail "setup-dev stopped at a shared token line"; }
     cat "$TMP/shared.log"
-    [ "$rc" -ne 0 ] || fail "setup-dev went on with a shared token line"
-    assert_contains "$(cat "$TMP/shared.log")" "Nothing was sent"
-    "$DEVVM" -n "$name" ssh 'test ! -e ~/enrol-record' || fail "the enrolment ran"
+    assert_contains "$(cat "$TMP/shared.log")" "not used in an agent machine"
     cp "$TMP/site.env.before" "$HOME/.config/devvm/site.env"
     # An ssh configuration that asks for a terminal on every connection: ssh reads the
     # home of the user database, so -F stands for ~/.ssh/config, in a function that devvm

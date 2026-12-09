@@ -284,29 +284,38 @@ test_the_stored_definition_does_not_name_the_enrolment() {
     assert_contains "$(cat "$TMP/out")" "ignored DEVVM_ENROL_COMMIT=$COMMIT7"
 }
 
-test_the_shared_token_line_stops_setup_dev() {
+# The shared token's line is not used in an agent machine, wherever it is set: the file
+# named with --claude-token-file is, even the same file; without the option, no token,
+# and a line says why. The owner: "They name the token file, we use it, end of story."
+test_the_shared_token_line_is_ignored_in_an_agent_machine() {
     make_enrolment
     enrol_site
     stored_vm
+    (umask 077; echo "sk-ant-oat01-SHARED-ONE-FOR-EVERY-VM-0000000000000" > "$TMP/shared-token")
     local where
     for where in site environment project; do
         grep -v DEVVM_CLAUDE_TOKEN_FILE "$HOME/.config/devvm/site.env" > "$TMP/site.env.new" || true
         cp "$TMP/site.env.new" "$HOME/.config/devvm/site.env"
         : > "$TMP/pool/$VM.definition/.devvm/config.env"
-        rm -f "$TMP/vm-commands"
         case $where in
-            site) set_site "DEVVM_CLAUDE_TOKEN_FILE=$(token_file)" ;;
-            environment) export DEVVM_CLAUDE_TOKEN_FILE; DEVVM_CLAUDE_TOKEN_FILE=$(token_file) ;;
-            project) echo "DEVVM_CLAUDE_TOKEN_FILE=$(token_file)" > "$TMP/pool/$VM.definition/.devvm/config.env" ;;
+            site) set_site "DEVVM_CLAUDE_TOKEN_FILE=$TMP/shared-token" ;;
+            environment) export DEVVM_CLAUDE_TOKEN_FILE; DEVVM_CLAUDE_TOKEN_FILE=$TMP/shared-token ;;
+            project) echo "DEVVM_CLAUDE_TOKEN_FILE=$TMP/shared-token" > "$TMP/pool/$VM.definition/.devvm/config.env" ;;
         esac
         (
             . "$DEVVM" -n $VM
             stubs
             setup_dev --claude-token-file "$(token_file)"
-            [ "$RC" -ne 0 ] || fail "setup-dev went on with the line in the $where"
+            assert_eq "$RC" 0 "status with the line in the $where: $(cat "$TMP/out")"
+            assert_contains "$(record)" "stdin=[sk-ant-oat01-MADE-UP-FOR-A-TEST-0000000000000000]"
+            setup_dev --claude-token-file "$TMP/shared-token"
+            assert_eq "$RC" 0 "status with the shared file named, line in the $where: $(cat "$TMP/out")"
+            assert_contains "$(record)" "stdin=[sk-ant-oat01-SHARED-ONE-FOR-EVERY-VM-0000000000000]"
+            setup_dev
+            assert_eq "$RC" 0 "status without the option, line in the $where: $(cat "$TMP/out")"
+            assert_contains "$(record)" "stdin=[]"
+            assert_contains "$(cat "$TMP/out")" "not used in an agent machine"
             assert_contains "$(cat "$TMP/out")" "--claude-token-file"
-            assert_contains "$(cat "$TMP/out")" "DEVVM_CLAUDE_TOKEN_FILE"
-            [ ! -e "$TMP/vm-commands" ] || fail "something was sent: $(cat "$TMP/vm-commands")"
         )
         unset DEVVM_CLAUDE_TOKEN_FILE
     done
