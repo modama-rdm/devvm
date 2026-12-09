@@ -32,22 +32,34 @@ for a in "${args[@]}"; do
     case $a in
         private)
             echo "== private data"
-            (cd "$here/.." && python3 -I tools/check_private_data.py) || rc=1 ;;
+            if (cd "$here/.." && python3 -I tools/check_private_data.py); then
+                echo "  ok    no private data in the tracked files"
+            else
+                rc=1
+            fi ;;
         lint) echo "== lint"; bash "$here/lint.sh" || rc=1 ;;
         unit)
             # All files at once, each with TESTS_JOBS tests at a time; the reports follow in
-            # the files' order
+            # the files' order. Interrupted, it prints the files that finished and removes
+            # its folder.
             out=$(mktemp -d)
+            report() {   # the files that finished, in order
+                local f
+                for f in "$here/unit"/*.sh; do
+                    [ -e "$out/$(basename "$f").rc" ] || continue
+                    echo "== unit/$(basename "$f")"
+                    cat "$out/$(basename "$f").out"
+                    [ "$(cat "$out/$(basename "$f").rc")" = 0 ] || rc=1
+                done
+            }
+            trap 'report; echo "Interrupted: files without a report did not finish"; rm -rf "${out:?}"; exit 130' INT TERM
             for f in "$here/$a"/*.sh; do
                 (TESTS_JOBS=${TESTS_JOBS:-4} bash "$f" > "$out/$(basename "$f").out" 2>&1
                  echo $? > "$out/$(basename "$f").rc") &
             done
             wait
-            for f in "$here/$a"/*.sh; do
-                echo "== $a/$(basename "$f")"
-                cat "$out/$(basename "$f").out"
-                [ "$(cat "$out/$(basename "$f").rc")" = 0 ] || rc=1
-            done
+            trap - INT TERM
+            report
             rm -rf "${out:?}" ;;
         e2e)
             for f in "$here/$a"/*.sh; do

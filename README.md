@@ -809,9 +809,9 @@ private-data check, and `shellcheck` for linting and `python3-yaml` for some uni
 are optional (tests that need them are skipped):
 
 ```
-tests/run.sh                  # private data, lint and unit tests, about 20 s on 16 processors, no VM
+tests/run.sh                  # private data, lint and unit tests; no VM; about 20 s
 tests/run.sh e2e              # real VMs: create, ssh, test, reset, destroy; minutes
-tests/run.sh all              # everything: after a larger change, and before handing a branch over
+tests/run.sh all              # everything: after a larger change, before a hand-over
 tests/run.sh tests/unit/mounts.sh
 ```
 
@@ -832,9 +832,9 @@ project, with a fresh key, in your `DEVVM_POOL_DIR` (or `DEVVM_E2E_POOL_DIR`), a
 remove it afterwards.
 
 CI (`.github/workflows/tests.yml`) runs lint and unit tests, and the e2e test on a
-runner with KVM, on pull requests, not on pushes, to spare GitHub's runners. To try the workflow before pushing, use
-[act](https://github.com/nektos/act) (needs Docker; install a release binary and check
-its checksum):
+runner with KVM, on pull requests, not on pushes, to spare GitHub's runners. To try the
+workflow before pushing, use [act](https://github.com/nektos/act) (needs Docker;
+install a release binary and check its checksum):
 
 ```
 act -j lint-unit -P ubuntu-24.04=catthehacker/ubuntu:act-24.04
