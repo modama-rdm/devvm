@@ -436,8 +436,8 @@ test_every_connection_asks_for_no_terminal_and_has_a_time_limit() {
     local line n=0
     while IFS= read -r line; do
         n=$((n + 1))
-        if [ "$n" = 1 ]; then
-            assert_contains "$line" "options=[-o ConnectTimeout=5 -o BatchMode=yes] true"
+        if [ "$n" = 1 ]; then   # the probe, limited in time also after the key exchange
+            assert_contains "$line" "prefix=[timeout 20] options=[-o ConnectTimeout=5 -o BatchMode=yes] true"
             continue
         fi
         assert_contains "$line" "options=[-o RequestTTY=no]"
@@ -462,9 +462,38 @@ test_a_key_that_needs_a_passphrase_stops_before_anything_is_sent() {
     }
     setup_dev --claude-token-file "$(token_file)"
     [ "$RC" -ne 0 ] || fail "setup-dev went on with a key that needs a passphrase"
-    assert_contains "$(cat "$TMP/out")" "ssh-add"
+    [ -n "$SSH_KEY" ] || fail "the test needs a private key beside the public one"
+    # The key by its path: ssh-add alone loads only the default names in ~/.ssh
+    assert_contains "$(cat "$TMP/out")" "ssh-add $SSH_KEY"
     assert_contains "$(cat "$TMP/out")" "Nothing was sent"
     assert_eq "$(wc -l < "$TMP/vm-commands")" 1 "connections: $(cat "$TMP/vm-commands")"
+    # No private key beside the public one: probe_ssh says where ssh looks; no ssh-add
+    : > "$TMP/vm-commands"
+    SSH_KEY=''
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev went on without a private key"
+    assert_contains "$(cat "$TMP/out")" "finds no private key"
+    assert_not_contains "$(cat "$TMP/out")" "ssh-add"
+    assert_contains "$(cat "$TMP/out")" "Nothing was sent"
+}
+
+# SSH does not answer: setup-dev stops after the probe's tries, before anything is sent
+test_no_ssh_connection_stops_before_anything_is_sent() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    vm_ssh() {
+        printf '%s\n' "$*" >> "$TMP/vm-commands"
+        echo "ssh: connect to host 192.0.2.2 port 22: Connection refused" >&2
+        return 255
+    }
+    sleep() { :; }   # the probe's pause between tries
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev went on without SSH"
+    assert_contains "$(cat "$TMP/out")" "No SSH connection to $VM; last error: ssh: connect to host"
+    assert_contains "$(cat "$TMP/out")" "Nothing was sent"
+    assert_eq "$(grep -vc BatchMode=yes "$TMP/vm-commands")" 0 "connections beyond the probe: $(cat "$TMP/vm-commands")"
 }
 
 # Each step says what it does before it starts, so a long wait has a name
@@ -495,6 +524,8 @@ test_a_step_at_its_time_limit_says_so() {
     setup_dev --claude-token-file "$(token_file)"
     [ "$RC" -ne 0 ] || fail "setup-dev went on after the time limit"
     assert_contains "$(cat "$TMP/out")" "reached its time limit of 300 s"
+    # A key that left the agent after the probe would end here: the hint stays
+    assert_contains "$(cat "$TMP/out")" "ssh-add"
     assert_contains "$(cat "$TMP/out")" "Cannot unpack the enrolment"
     vm_ssh() {   # now the enrolment itself
         while [ "${1:-}" = -o ]; do shift 2; done

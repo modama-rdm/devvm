@@ -713,10 +713,14 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   since I have to wait a bit", the principal, 2026-12-07]); each connection is limited in
   time like the look of
   `unpushed_report` (`timeout`: 300 s per step, 3600 s for the enrolment, which then
-  ends with status 124 and a message; a 300 s step that reaches its limit says so too).
+  ends with status 124 and a message; a 300 s step that reaches its limit says so too,
+  with a hint to `ssh-add` for a key that left the agent after the probe).
   Under `timeout` ssh cannot ask a question: before the first connection, `wait`'s probe
-  in batch mode checks that the key works without one; a key that needs its passphrase
-  stops `setup-dev` before anything is sent, with "load the key first (ssh-add)". At the
+  in batch mode (each try within `timeout 20`) checks that the key works without one; a
+  key that needs its passphrase stops `setup-dev` before anything is sent, with "load
+  the key first (ssh-add KEY)", the key by its path; without a private key beside the
+  public one, the probe's own message says where ssh looks; no answer after three tries
+  stops it as well, with the last error. At the
   owner's first rollout, 2026-12-09, the question never showed, and the unpacking ended
   silently after 300 s. Not `timeout --foreground`, which shows the question but signals
   ssh alone: a ProxyCommand left behind kept the step open past its limit (review). Each

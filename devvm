@@ -3581,15 +3581,20 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
     # The key must work without a question: the connections below run under a time limit,
     # out of the terminal's foreground, where ssh cannot ask for a passphrase (at the owner's
     # first rollout, five silent minutes and "Cannot unpack"). Checked before anything is sent.
+    # Each try limited in time also after the key exchange, which ConnectTimeout does not cover
     local probe
-    probe=$(probe_ssh 3) || {   # status 2: the reason is already on stderr
-        [ -z "$probe" ] || echo "No SSH connection to $DEVVM_VM_NAME; last error: $probe" >&2
+    probe=$(SSH_PREFIX="timeout 20" probe_ssh 3) || {
+        rc=$?   # 2: the reason is already on stderr
+        [ "$rc" = 2 ] || echo "No SSH connection to $DEVVM_VM_NAME${probe:+; last error: $probe}" >&2
         echo "Nothing was sent." >&2
         exit 1
     }
     if [ "$probe" = interactive ]; then
-        echo "setup-dev connects to $DEVVM_VM_NAME several times, each with a time limit, and cannot ask for" >&2
-        echo "a passphrase there: load the key first (ssh-add), then run the same command again. Nothing was sent." >&2
+        if [ -n "$SSH_KEY" ]; then   # probe_ssh said why; without a key, it said where ssh looks
+            echo "setup-dev connects to $DEVVM_VM_NAME several times, each with a time limit, and cannot ask for" >&2
+            echo "a passphrase there: load the key first (ssh-add $SSH_KEY), then run the same command again." >&2
+        fi
+        echo "Nothing was sent." >&2
         exit 1
     fi
 
@@ -3685,7 +3690,7 @@ enrol_ssh() {   # SECONDS COMMAND
         LC_ALL=C stdbuf -o0 tr -c '\011\012\040-\176' '?' || rc=$?
     # The enrolment's own step says it when it reaches its limit
     [ "$rc" != 124 ] || [ "$seconds" != "$ENROL_STEP_TIMEOUT" ] ||
-        echo "$PROG: the connection to $DEVVM_VM_NAME reached its time limit of $seconds s and was stopped" >&2
+        echo "$PROG: the connection to $DEVVM_VM_NAME reached its time limit of $seconds s and was stopped (a key that needs its passphrase? ssh-add)" >&2
     return "$rc"
 }
 
