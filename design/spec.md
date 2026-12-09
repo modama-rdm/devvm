@@ -712,12 +712,16 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   [Werkstatt's uellue-bot/werkstatt#46: "It would be great if I could see what is going on
   since I have to wait a bit", the principal, 2026-12-07]); each connection is limited in
   time like the look of
-  `unpushed_report` (`timeout --foreground`: 300 s per step, 3600 s for the enrolment,
-  which then ends with status 124 and a message that names the limit and a passphrase
-  ssh may have waited for; `--foreground`, so that such a question reaches the
-  terminal: under a plain `timeout` it never did, and the step ended silently after
-  300 s, at the owner's first rollout, 2026-12-09). Each step says what it does before
-  it starts (fetching, sending, copying the parameters, running); no hint of devvm's that names `claude`; the status
+  `unpushed_report` (`timeout`: 300 s per step, 3600 s for the enrolment, which then
+  ends with status 124 and a message; a 300 s step that reaches its limit says so too).
+  Under `timeout` ssh cannot ask a question: before the first connection, `wait`'s probe
+  in batch mode checks that the key works without one; a key that needs its passphrase
+  stops `setup-dev` before anything is sent, with "load the key first (ssh-add)". At the
+  owner's first rollout, 2026-12-09, the question never showed, and the unpacking ended
+  silently after 300 s. Not `timeout --foreground`, which shows the question but signals
+  ssh alone: a ProxyCommand left behind kept the step open past its limit (review). Each
+  step says what it does before it starts (fetching, sending, copying the parameters,
+  running); no hint of devvm's that names `claude`; the status
   of the remote command is `setup-dev`'s.
 - I8: no git identity, no token but I4's, nothing of `guest/setup-dev.sh`.
 
