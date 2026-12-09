@@ -101,7 +101,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   On an agent machine (F15) `setup-dev` instead runs the enrolment that the site names in
   `site.env`, at a full commit id, through a fixed interface, with no git identity and
   no installs of its own; the Claude token is the machine's own, named on the command,
-  on standard input; the shared token's line stops it. [uellue-bot/devvm#7; the principal
+  on standard input; the shared token's line is not used there (it stopped `setup-dev`
+  until the owner, at the first rollout: "They name the token file, we use it, end of
+  story." [owner, 2026-12-09]). [uellue-bot/devvm#7; the principal
   in Werkstatt's `openspec/stage-3-answers.md`, answers 1 ("Yes!") and 54; Werkstatt's
   changes d7-6-enrolment-interface and d7-devvm-agent-machine, decisions 1 to 3, 6]
   The enrolment may also be named with options of `setup-dev`, which win over

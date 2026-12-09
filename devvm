@@ -3505,12 +3505,11 @@ ENROL_DIR=/var/lib/devvm/enrolment
 setup_dev_agent() {   # TOKEN_FILE, may be empty
     local token_file=$1 p v missing=() remote commit script params upstream mode rc=0
     p=$(prog_for_vm)
-    # One token for every VM is not placed in an agent machine, wherever the line is set
-    if [ -n "${DEVVM_CLAUDE_TOKEN_FILE:-}$SITE_CLAUDE_TOKEN_FILE" ]; then
-        echo "$DEVVM_VM_NAME is an agent machine, and DEVVM_CLAUDE_TOKEN_FILE is set (in $(setting_origin DEVVM_CLAUDE_TOKEN_FILE)):" >&2
-        echo "one Claude token for every VM is not placed in an agent machine. Remove that line, and give" >&2
-        echo "this machine a token of its own: $p setup-dev --claude-token-file FILE. Nothing was sent." >&2
-        exit 1
+    # The token for every VM is not used in an agent machine, wherever the line is set; the
+    # file named with --claude-token-file is, even the same file (the owner, 2026-12-09)
+    if [ -z "$token_file" ] && [ -n "${DEVVM_CLAUDE_TOKEN_FILE:-}$SITE_CLAUDE_TOKEN_FILE" ]; then
+        echo "DEVVM_CLAUDE_TOKEN_FILE (in $(setting_origin DEVVM_CLAUDE_TOKEN_FILE)) is not used in an agent machine;" >&2
+        echo "to give $DEVVM_VM_NAME a Claude token: $p setup-dev --claude-token-file FILE" >&2
     fi
     [ -z "$ENROL_IGNORED" ] || printf '%s' "$ENROL_IGNORED" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
     # Per value: the option, else the value stored for this machine, else the line of
