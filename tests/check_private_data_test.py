@@ -1,5 +1,5 @@
-"""Tests of tools/check_private_data.py in scratch git repositories; tests/unit/private_data.sh runs them, and
-tests the pre-push hook itself.
+"""Tests of tools/check_private_data.py in scratch git repositories. tests/unit/private_data.sh runs them and
+also tests the pre-push hook.
 
 Copied from Werkstatt's tests/test_check_private_data.py (uellue/werkstatt at 15f649c) without its tests of
 Werkstatt's own hook; keep the two in step until the project check of uellue-bot/werkstatt#86 replaces both.

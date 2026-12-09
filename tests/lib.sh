@@ -62,6 +62,7 @@ run_tests() {
     local t out rc failed=0 passed=0 skipped=0 results='' running=0
     if [ "${TESTS_JOBS:-1}" -gt 1 ] && [ -z "${TESTS_VERBOSE:-}" ]; then
         results=$(mktemp -d)
+        trap 'rm -rf "${results:?}"; exit 130' INT TERM
         for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
             if [ "$running" -ge "$TESTS_JOBS" ]; then
                 wait -n || true
@@ -69,13 +70,16 @@ run_tests() {
             fi
             (
                 set +e
-                out=$(set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; "$t" 2>&1 < /dev/null)
+                # An interrupt becomes an exit, so that the EXIT trap removes the test's folder
+                out=$(set -e; setup_env; trap 'rm -rf "$TMP"' EXIT; trap 'exit 130' INT TERM
+                      "$t" 2>&1 < /dev/null)
                 echo $? > "$results/$t.rc"
                 printf '%s' "$out" > "$results/$t.out"
             ) &
             running=$((running + 1))
         done
         wait || true
+        trap - INT TERM
     fi
     for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
         # Not in a condition: there, errexit would be off in the subshell

@@ -7,8 +7,9 @@ details under "Developing devvm" in the README.
 Check: switch on the hooks once in your checkout (`git config core.hooksPath .githooks`);
 git then runs the private-data check on what a push publishes, and `tests/run.sh`, before
 every push. Never push with `--no-verify`; that is a person's decision. Run the whole
-`tests/run.sh all` after a larger change that could have side effects elsewhere, and once
-before handing a branch over; say "ready" only with its output. CI runs only on pull
+`DEVVM_E2E_REQUIRED=1 tests/run.sh all` (skips fail) after a larger change that could have
+side effects elsewhere, and once before handing a branch over; say "ready" only with its
+output. CI runs only on pull
 requests: do not push to make CI run, and do not wait for CI before a hand-over. A text you
 post (issue, comment, pull request body) goes through
 `python3 -I tools/check_private_data.py --files <file>` first.
