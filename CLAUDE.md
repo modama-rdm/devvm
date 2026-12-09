@@ -46,7 +46,7 @@ From the kaizen plugin's standing instructions (uellue/skills README).
   against. Act only if the verdict is yes and the step is cheap to undo; otherwise wait for
   the person.
 - Report evidence: the command run and its output, the screenshot, the diff of a re-recorded
-  expectation. Report "clean" only from the commands CI runs (`tests/run.sh lint unit`;
+  expectation. Report "clean" only from the commands CI runs (`tests/run.sh private lint unit`;
   `DEVVM_E2E_REQUIRED=1 tests/run.sh unit e2e`, where a missing prerequisite fails instead
   of skipping), with the number of skipped tests. A local run is not CI's: here the user is
   in the libvirt group, the lint-unit runner is not (see above for its view).
