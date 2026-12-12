@@ -181,11 +181,15 @@ free to do all of that, while its mistakes must not hit the host [README].
   `create` and before libvirt starts or reverts the VM. [4ba05da, b9afb11, S]
 - **N7 Few dependencies**: bash, git, libvirt, `virt-install`, `qemu-img`, and
   `virtiofsd` for shares; for `cp` (F14), GNU `tar`, `cp` and `find` on the host and
-  `tar` and `cp` in the VM, all of Debian's base system; `stdbuf` of GNU coreutils for
+  `tar` and `cp` in the VM, in the base system of every family of the set; `stdbuf` of GNU coreutils for
   the enrolment's output (uellue-bot/werkstatt#46). The tests are plain bash;
   `shellcheck` and `python3-yaml` are optional. The private-data check of the
   repository's own tests and hook needs `python3`, standard library only (owner,
-  2026-12-09). [README; d5]
+  2026-12-09). [README; d5] In Rocky guests, Docker CE from Docker's own rpm
+  repository (`download.docker.com/linux/rhel`), since Rocky has no Docker package;
+  in `setup-dev` on Rocky, EPEL and CRB for xdotool and ImageMagick. Both accepted by
+  the owner [round 137 of Werkstatt's record, item 373; Werkstatt's change `distros`,
+  decisions 8 and 10].
 - **N8 Tested**: lint, unit tests without VMs, and an end-to-end test with real VMs,
   also in CI on a KVM runner. New behaviour comes with tests. A test that skips in CI
   while CI reports success is a defect. The e2e test includes `setup-dev`, accepting the
@@ -223,14 +227,19 @@ From the owner, in the sessions [S]:
 
 - Host: Linux x86_64 (the current state, not a requirement) [owner, 2026-11-04] with KVM and libvirt (`qemu:///system`). Debian 13 and Ubuntu 26.04
   work; live snapshots of a VM with a share fail with Ubuntu 24.04's virtiofsd and QEMU.
-  [6837c1e, fd65f74]
+  [6837c1e, fd65f74] Rocky 9 and 10 work as hosts (SELinux enforcing, the pool under
+  `/var/lib/libvirt/images`); on a host with Docker and libvirt's nftables backend
+  (Rocky 10), Docker's forward policy drops the guests' traffic until two
+  `DOCKER-USER` rules allow it (README) [probe P3 of Werkstatt's change `distros`,
+  2026-12-12]. Ubuntu 22.04 as a host only in unit tests in a container, not with VMs.
 - Guest: Debian 13 cloud image (amd64) with Docker by default [e11fd57, code]; any
   release of Debian, Ubuntu LTS and Rocky in the distributor's standard support, chosen
   with `--image` or `DEVVM_IMAGE`, a short name of the table `images` or a cloud image's
   URL with its checksum ("support both as a host and as a guest all supported stable
   versions of Debian, Ubuntu and Rocky … an option to insert a parameter or URL to
   specify the guest") [owner, round 136 of Werkstatt's record, item 361; Werkstatt's
-  change `distros`]. The other families' packages: in progress on the branch `distros`.
+  change `distros`]. Probe P1 made a guest of each of the six names with ssh, sudo, a
+  share and Docker; Rocky 10 guests lack Xvfb and xdotool [round 137, item 369].
 - About 100 GB of disk per VM in the pool directory. [README]
 - Nested VMs work (devvm's own development and its e2e test). [9671719]
 

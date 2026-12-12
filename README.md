@@ -8,7 +8,7 @@ Like a devcontainer, but a whole machine: for Docker Compose orchestration
 kernel and system settings, system-wide installs, or a coding agent that should be free
 to do all of that, where its mistakes do not hit the host system.
 
-The VMs run Debian 13 with Docker. As in a devcontainer, the checkout is shared into
+The VMs run Debian 13 with Docker, or Ubuntu or Rocky (see "The guest's image"). As in a devcontainer, the checkout is shared into
 the VM read-write, at `/workspaces/<folder name>`; further host folders and VM-local
 volumes can be added. Alternatively, a VM gets commits pushed from the host repository
 and shares nothing with the host. No host credentials are passed to the VM, except a
@@ -21,8 +21,24 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
 ## Prerequisites
 
 - KVM, libvirt, `virt-install` and `qemu-img` on the host, and `virtiofsd` for shared
-  folders (Debian: `apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd`;
-  `qemu-img` is in `qemu-utils`, which `qemu-system-x86` only recommends)
+  folders. Hosts of Debian 13, Ubuntu 22.04, 24.04 and 26.04 and Rocky 9 and 10 are
+  supported:
+  - Debian and Ubuntu: `sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd`
+    (`qemu-img` is in `qemu-utils`, which `qemu-system-x86` only recommends; Ubuntu
+    22.04 has no `virtiofsd` package, its QEMU brings the old one: leave it out there).
+  - Rocky: `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd`, then
+    `sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket`
+    (the install enables them for the next boot only). With SELinux enforcing, keep
+    the pool under `/var/lib/libvirt/images`; elsewhere `devvm setup` prints the
+    `semanage` and `restorecon` lines that label it.
+  - A host that also runs Docker, with libvirt's nftables backend (Rocky 10): Docker
+    sets the forward policy to drop, and the VMs reach nothing beyond the host
+    (cloud-init then fails at its packages). Allow the traffic of libvirt's bridge
+    once per boot:
+    `sudo iptables -I DOCKER-USER -i virbr0 -j ACCEPT` and
+    `sudo iptables -I DOCKER-USER -o virbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`
+    (Docker's documentation, docs.docker.com/engine/network/firewall-iptables/,
+    "Allow forwarding between host interfaces", read 2026-12-12).
 - Membership in the `libvirt` group, so that `devvm` needs no `sudo`:
   `sudo usermod -aG libvirt $USER`, then log in again. `devvm setup` and every
   command that uses libvirt check both and print what is missing in the order to fix
@@ -668,8 +684,9 @@ devvm snapshot dev                # optional: a baseline with Claude Code
 devvm ssh                         # starts in the workspace; then: claude
 ```
 
-`setup-dev` installs the Debian packages `xvfb`, `xterm`, `xdotool` and `imagemagick`,
-which let an agent drive a terminal and judge it by screenshots (the `hallway-test`
+`setup-dev` installs `xvfb`, `xterm`, `xdotool` and `imagemagick` (on Rocky from EPEL
+and CRB, which it enables; Rocky 10 has no Xvfb and no xdotool, and `setup-dev` says
+so), which let an agent drive a terminal and judge it by screenshots (the `hallway-test`
 skill of the kaizen plugin), and Claude Code with the official installer
 (`https://claude.ai/install.sh`) into `~/.local/bin`, then the `kaizen` plugin (skills for
 requirements, walk-throughs, hallway tests and debriefs) from the `uellue/skills`
@@ -678,8 +695,8 @@ marketplace, at user scope. It also installs the two companions kaizen recommend
 user scope; its `code-review` skill shares the name of Claude Code's built-in
 `/code-review`, call it as `/mattpocock-skills:code-review`) and
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) (`openspec`, from npm), with
-Node.js 22 LTS from nodejs.org (checksum verified) in `~/.local`, since Debian's is too
-old. OpenSpec's telemetry is turned off with `OPENSPEC_TELEMETRY=0` in `~/.bashrc`.
+Node.js 22 LTS from nodejs.org (checksum verified) in `~/.local`, since the
+distributions' is too old. OpenSpec's telemetry is turned off with `OPENSPEC_TELEMETRY=0` in `~/.bashrc`.
 `setup-dev` also puts `~/.local/bin` and `~/bin` on the `PATH` in `~/.bashrc`, so that
 shells started after it find these tools, including `devvm ssh CMD` and shells from a
 login made before `setup-dev` created `~/.local/bin` (Debian adds it only at login, if it
@@ -776,6 +793,11 @@ project. `devvm init` creates a starting `config.env`. All files are optional:
   DEVVM_RAM_MB=8192
   DEVVM_TEST_COMMAND="uv run pytest"
   ```
+  `DEVVM_PACKAGES` names the guest's own packages; its default is
+  `git curl ca-certificates @docker`, where `@docker` stands for the family's Docker
+  (`docker.io` with Compose and buildx on Debian and Ubuntu, Docker CE from Docker's
+  repository on Rocky). A project that supports several families sets its packages
+  next to its `DEVVM_IMAGE`.
 - **`provision.sh`**: runs once in a new VM, as the VM user (with passwordless `sudo`),
   after the packages are installed, from cloud-init. `devvm create` reports a failure,
   with the end of the cloud-init log. Install toolchains here, e.g. `uv` or `rustup`.
