@@ -519,6 +519,30 @@ test_libvirt_that_cannot_list_stops_the_command() {
     assert_contains "$(cat "$TMP/out")" "failed to connect to the hypervisor"
     [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
 }
+# libvirt answers at start-up, and its list fails at the read of the mark: devvm stops
+# (decision 8d; review 3 of the change, M2)
+test_libvirt_that_fails_after_start_up_stops_the_command() {
+    set_site DEVVM_SSH_FORWARD_AGENT=1
+    libvirt_stub
+    ssh_stub
+    mark_vm $VM
+    eval "virsh_stub() $(declare -f virsh | tail -n +2)"
+    echo 0 > "$TMP/list-count"
+    virsh() {
+        local a n
+        for a; do
+            [ "$a" = list ] || continue
+            n=$(( $(cat "$TMP/list-count") + 1 )); echo "$n" > "$TMP/list-count"
+            [ "$n" != 2 ] || { echo "error: failed to connect to the hypervisor" >&2; return 1; }
+        done
+        virsh_stub "$@"
+    }
+    export -f virsh virsh_stub
+    run_devvm -n $VM ssh -A true
+    [ "$RC" -ne 0 ] || fail "ssh went on"
+    assert_contains "$(cat "$TMP/out")" "Cannot ask libvirt"
+    [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
+}
 
 test_the_environment_cannot_unmark_a_vm() {
     set_site DEVVM_SSH_FORWARD_AGENT=1

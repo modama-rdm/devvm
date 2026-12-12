@@ -927,6 +927,17 @@ test_create_refuses_while_a_tool_does_not_answer() {
     [ ! -s "$TMP/ctr/docker/calls" ] || fail "Docker was asked: $(cat "$TMP/ctr/docker/calls")"
 }
 
+# Both tools silent: the way on leaves both out (review 3, L2)
+test_the_way_on_leaves_every_silent_tool_out() {
+    ctr_stub podman docker
+    libvirt_stub
+    touch "$TMP/ctr/docker/unreachable" "$TMP/ctr/podman/unreachable"
+    run_devvm -n $VM create --backend libvirt
+    [ "$RC" != 0 ] || fail "create went on"
+    assert_contains "$(cat "$TMP/out")" "Or leave Podman Docker out"
+    assert_contains "$(cat "$TMP/out")" 'DEVVM_CONTAINER_TOOLS="" in'
+}
+
 # A tool left out by DEVVM_CONTAINER_TOOLS (site.env or the environment) is not asked:
 # ls says so, and create --backend of it refuses
 test_a_tool_left_out_is_not_asked() {
@@ -948,6 +959,13 @@ test_a_tool_left_out_is_not_asked() {
     # The environment beats site.env, as for other settings
     DEVVM_CONTAINER_TOOLS="podman docker" run_devvm ls -a
     assert_contains "$(cat "$TMP/out")" d-one
+    # A project's config.env neither sets it nor is named as its origin
+    mkdir -p .devvm
+    echo "DEVVM_CONTAINER_TOOLS='podman docker'" > .devvm/config.env
+    run_devvm ls -a
+    assert_not_contains "$(cat "$TMP/out")" d-one
+    assert_contains "$(cat "$TMP/out")" "DEVVM_CONTAINER_TOOLS ($HOME/.config/devvm/site.env)"
+    rm -r .devvm
     DEVVM_CONTAINER_TOOLS="podman lxc" run_devvm ls -a
     [ "$RC" != 0 ] || fail "ls went on: $(cat "$TMP/out")"
     assert_contains "$(cat "$TMP/out")" "DEVVM_CONTAINER_TOOLS (set in the environment) takes podman and docker, not: lxc"
@@ -972,7 +990,7 @@ test_the_remedy_for_docker_fits_the_groups() {
     id() { if [ "${1:-}" = -nG ]; then echo "users docker"; else command id "$@"; fi; }
     assert_fails cmd_create --backend docker
     assert_not_contains "$(cat "$TMP/out")" "usermod"
-    assert_contains "$(cat "$TMP/out")" "Docker's daemon does not answer"
+    assert_contains "$(cat "$TMP/out")" "Docker's daemon itself does not answer"
 }
 
 # Bug 7: a machine of a tool that does not answer is not reported as missing alone

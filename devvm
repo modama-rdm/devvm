@@ -819,6 +819,10 @@ fi
 # neither asked nor listed, so that create does not refuse for a tool this user cannot
 # reach (the hallway test of 2026-12-12, bug 1, on the lean of item 98)
 [ -z "$ENV_CONTAINER_TOOLS_SET" ] || DEVVM_CONTAINER_TOOLS=$ENV_CONTAINER_TOOLS
+# Where the value came from, for messages: a project's file does not count (review 3, L3)
+if [ -n "$ENV_CONTAINER_TOOLS_SET" ]; then CONTAINER_TOOLS_ORIGIN="the environment"
+elif [ -f "$SITE_ENV" ] && grep -Eq "^[[:space:]]*(export[[:space:]]+)?DEVVM_CONTAINER_TOOLS=" "$SITE_ENV"; then CONTAINER_TOOLS_ORIGIN=$SITE_ENV
+else CONTAINER_TOOLS_ORIGIN=$HERE/defaults.env; fi
 CONTAINER_TOOLS=() CONTAINER_TOOLS_LEFT_OUT=()
 for a in ${DEVVM_CONTAINER_TOOLS:-}; do
     case $a in
@@ -836,7 +840,7 @@ done
 unset a
 [ -n "$NO_COMMAND" ] || container_tools_probe
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-    readonly CONTAINER_TOOLS CONTAINER_TOOLS_LEFT_OUT CONTAINER_TOOLS_ON CONTAINER_TOOLS_SILENT CONTAINER_TOOLS_PROBED CONTAINER_TOOL_WORDS
+    readonly CONTAINER_TOOLS CONTAINER_TOOLS_ORIGIN CONTAINER_TOOLS_LEFT_OUT CONTAINER_TOOLS_ON CONTAINER_TOOLS_SILENT CONTAINER_TOOLS_PROBED CONTAINER_TOOL_WORDS
 fi
 
 # Where a setting comes from, for messages: the last of the sources that sets it.
@@ -1413,7 +1417,6 @@ named after the branch, unless set with: $PROG use VM
   ip                print the VM's IP address (Podman: 127.0.0.1:PORT, Docker: ADDRESS:22)
   status [-v]       show VM state, size, workspace and snapshots; -v adds virsh's details
                     (for a container, a summary of the tool's inspect)
-                    (the tool's inspect for a container)
   start             boot the VM, restore a saved one, or continue a paused one; wait
                     for SSH
   stop              shut the VM down and wait until it is off
@@ -2930,15 +2933,22 @@ create_name_free() {
             echo "libvirt ($MARK_URI) did not answer, so devvm cannot check that it has no machine named $DEVVM_VM_NAME; nothing was made. It said: $LIBVIRT_SILENT" >&2
             exit 1
         fi
+        [ ${#CONTAINER_TOOLS_SILENT[@]} -gt 0 ] || return 0
+        local words=()
         for t in "${CONTAINER_TOOLS_SILENT[@]}"; do
             echo "$(tool_word "$t") did not answer, so devvm cannot check that it has no machine named $DEVVM_VM_NAME; nothing was made. It said: ${CONTAINER_TOOL_WORDS[$t]:-}" >&2
             container_tool_remedy "$t"
-            rest=$(printf '%s\n' "${CONTAINER_TOOLS[@]}" | grep -vx "$t" | paste -sd' ')
-            echo "Or leave $(tool_word "$t") out of devvm on purpose, which then neither lists its machines nor checks their names:" >&2
-            echo "    DEVVM_CONTAINER_TOOLS=${rest:-\"\"} in $SITE_ENV (or the environment)" >&2
-            exit 1
+            words+=("$(tool_word "$t")")
         done
-        return 0
+        # The tools that answered: every silent one left out (review 3, L2)
+        rest=$(printf '%s\n' "${CONTAINER_TOOLS_ON[@]}" | paste -sd' ')
+        echo "Or leave ${words[*]} out of devvm on purpose, which then neither lists their machines nor checks their names:" >&2
+        if [ -n "$ENV_CONTAINER_TOOLS_SET" ]; then
+            echo "    DEVVM_CONTAINER_TOOLS=${rest:-\"\"} in the environment, which sets it now" >&2
+        else
+            echo "    DEVVM_CONTAINER_TOOLS=${rest:-\"\"} in $SITE_ENV (or the environment)" >&2
+        fi
+        exit 1
     fi
     echo "$DEVVM_VM_NAME exists already, as $where; nothing was made. Another name: $PROG -n NAME create" >&2
     exit 1
@@ -2947,13 +2957,15 @@ create_name_free() {
 # a member of the group was told to join it); for Podman, its own words say it
 container_tool_remedy() {   # TOOL
     [ "$1" = docker ] || return 0
-    if ! id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx docker; then
+    if [ "$(id -u)" = 0 ]; then
+        echo "To make Docker answer: root needs no group, so Docker's daemon itself does not answer${DOCKER_HOST:+ (DOCKER_HOST=$DOCKER_HOST)}; check it: sudo systemctl status docker" >&2
+    elif ! id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx docker; then
         echo "To make Docker answer: its daemon answers root and the members of the group docker, which is as good as root on this host:" >&2
         echo "    sudo usermod -aG docker $USER_NAME   (then log in again)" >&2
     elif ! { if [ -n "${SUDO_USER:-}" ]; then id -nG "$USER_NAME"; else id -nG; fi; } | tr ' ' '\n' | grep -qx docker; then
         echo "To make Docker answer: $USER_NAME is in the group docker, but this session is not yet; log in again (or start a shell with: newgrp docker)." >&2
     else
-        echo "To make Docker answer: $USER_NAME is in the group docker, so Docker's daemon does not answer${DOCKER_HOST:+ (DOCKER_HOST=$DOCKER_HOST)}; check it: sudo systemctl status docker" >&2
+        echo "To make Docker answer: $USER_NAME and this session are in the group docker; Docker's daemon itself does not answer${DOCKER_HOST:+ (DOCKER_HOST=$DOCKER_HOST)}; check it: sudo systemctl status docker" >&2
     fi
 }
 # A container's state in devvm's words: running, paused, or shut off (created, exited,
@@ -3006,7 +3018,7 @@ container_require_addr() {
 container_tool_check() {   # TOOL
     local rc=0 out
     if [[ " ${CONTAINER_TOOLS_LEFT_OUT[*]} " == *" $1 "* ]]; then
-        echo "$(tool_word "$1") is left out by DEVVM_CONTAINER_TOOLS (set in $(setting_origin DEVVM_CONTAINER_TOOLS)), so devvm does not use it; nothing was made." >&2
+        echo "$(tool_word "$1") is left out by DEVVM_CONTAINER_TOOLS (set in $CONTAINER_TOOLS_ORIGIN), so devvm does not use it; nothing was made." >&2
         exit 1
     fi
     out=$(container_names "$1" 2>&1) || rc=$?
@@ -4334,7 +4346,7 @@ cmd_ls() {
         done < <(grep "$filter" <<< "$names" || true)
     done
     for t in "${CONTAINER_TOOLS_LEFT_OUT[@]}"; do
-        notes+=("$(tool_word "$t"): left out by DEVVM_CONTAINER_TOOLS ($(setting_origin DEVVM_CONTAINER_TOOLS)), not asked")
+        notes+=("$(tool_word "$t"): left out by DEVVM_CONTAINER_TOOLS ($CONTAINER_TOOLS_ORIGIN), not asked")
     done
     # A name held twice (made by hand): each row says where else, as devvm acts on neither
     local -A where=()

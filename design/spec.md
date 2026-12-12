@@ -850,7 +850,12 @@ decision record.
   (default `podman docker`, from `site.env` or the environment, read before a project's
   file) names the container tools devvm asks; one left out is neither asked nor listed
   (`ls` says so), and `create --backend` of it refuses. libvirt cannot be left out by it:
-  a host without libvirt's prerequisites already goes on without it.
+  a host without libvirt's prerequisites already goes on without it. Not covered (review
+  3 of the change, M1, accepted for now as a question for the principal): where libvirt
+  is installed but the user is not in the group `libvirt`, libvirt counts as missing, so
+  `create` of a container does not check its names and can take a VM's name; the next
+  command on it then stops with both places named. Refusing there would stop every
+  container create on such a host, with no setting to leave libvirt out.
 - **ls:** a name held by two backends (made by hand) is marked on each of its rows.
 - **Address** (decision 3): Podman publishes sshd's port 22 on `127.0.0.1` with a port it
   picks, read with `podman port` at every connection. Docker publishes nothing: its DOCKER
