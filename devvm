@@ -102,6 +102,22 @@ missing_packages() {
 prerequisites_missing() {
     [ -n "$(missing_packages)" ] || { [ "$(id -u)" != 0 ] && ! in_libvirt_group; }
 }
+# libvirt installed but not running: its socket is missing or refuses. On Rocky the install
+# enables libvirt's sockets for the next boot only (hallway test of 2026-12-12, bug 4).
+libvirt_not_running() {   # TEXT: what virsh said
+    case $1 in
+        *"Failed to connect socket"*"No such file or directory"*|*"Failed to connect socket"*"Connection refused"*) return 0 ;;
+    esac
+    return 1
+}
+libvirt_start_hint() {   # URI
+    echo "libvirt is installed but not running: $1 does not answer. Start it:" >&2
+    if [ "$(host_family)" = el ]; then
+        echo "    sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket" >&2
+    else
+        echo "    sudo systemctl start libvirtd" >&2
+    fi
+}
 # Every missing prerequisite in the order they can be fixed: the install first, since
 # the group libvirt does not exist before it (uellue-bot/devvm#17), then the group, then
 # devvm setup when the site's settings are missing
@@ -154,6 +170,7 @@ vm_mark() {   # VM URI
     # -c names the libvirt: LIBVIRT_DEFAULT_URI is read-only after start-up, and -c beats
     # any variable (tried with virsh uri, libvirt 11)
     if ! names=$(LC_ALL=C virsh -c "$2" list --all --name 2>&1); then
+        if libvirt_not_running "$names"; then libvirt_start_hint "$2"; exit 1; fi
         echo "Cannot ask libvirt ($2) which VMs exist, so devvm cannot tell whether $1 is an agent machine; nothing was done. libvirt said:" >&2
         printf '%s\n' "${names:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
         exit 1
@@ -252,6 +269,13 @@ cmd_setup() {
         setup_stop "$SITE_ENV is a link, and setup writes only a file of its own there" \
             "Replace the link with the file it points to, or edit that file by hand."
     fi
+    # The packages first, as every command checks them: without libvirt the default pool's
+    # folder does not exist, and setup failed there after every question (hallway test of
+    # 2026-12-12, bug 5)
+    if [ -n "$(missing_packages)" ]; then
+        prerequisites_hint 2>&1 | grep -v "$PROG setup" >&2 || true
+        setup_stop "libvirt, virt-install or qemu-img is missing" "Install them as above, then run: $PROG setup"
+    fi
     old_pool=$(setup_old DEVVM_POOL_DIR) old_key=$(setup_old DEVVM_SSH_PUBKEY_FILE)
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
     [ "$old_agent" = 1 ] || old_agent=0
@@ -342,9 +366,11 @@ cmd_setup() {
         setup_write "$pool" "$pubkey" "$agent" "$account"
         echo "Wrote $SITE_ENV"
     fi
-    if [ -n "$(missing_packages)" ]; then
-        prerequisites_hint
-    elif in_libvirt_group; then
+    local said
+    if ! said=$(LC_ALL=C virsh -c qemu:///system uri 2>&1) && libvirt_not_running "$said"; then
+        libvirt_start_hint qemu:///system
+    fi
+    if in_libvirt_group; then
         echo "$USER_NAME is in the libvirt group, no sudo needed"
     else
         libvirt_group_hint
@@ -913,11 +939,11 @@ image_names() {
 # (of a table entry) and BASE_IMAGE, the file the image is stored in; fails with a message
 # for a SPEC the libvirt backend cannot use. Downloads nothing.
 image_entry() {   # SPEC
-    local spec=$1 kv key val keys=()
+    local spec=$1 kv key val keys=() seen=''
     IMAGE_URL='' IMAGE_SHA256='' IMAGE_FAMILY='' IMAGE_OSINFO='' IMAGE_EOL='' BASE_IMAGE=''
     case $(image_spec "$spec") in
         oci)
-            echo "$spec is an OCI image reference; an OCI image needs --backend podman or docker, not libvirt" >&2
+            echo "$(vm_text "$(fit "$spec")") is an OCI image reference (it contains /), which a VM cannot use; a VM's image is a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2
             return 1 ;;
         url)
             if ! [[ $spec =~ ^https://[^#[:space:][:cntrl:]\"\'\\]+#[^[:space:][:cntrl:]]+$ ]]; then
@@ -934,6 +960,11 @@ image_entry() {   # SPEC
             IFS='&' read -ra keys <<< "${spec#*#}"
             for kv in "${keys[@]}"; do
                 key=${kv%%=*} val=${kv#*=}
+                case " $seen " in
+                    *" $key "*) echo "$key= is given twice after # of the image's URL; the form is: $IMAGE_FORM" >&2
+                                return 1 ;;
+                esac
+                seen="$seen $key"
                 case $key in
                     sha256) IMAGE_SHA256=$val ;;
                     family) IMAGE_FAMILY=$val ;;
@@ -968,9 +999,15 @@ image_entry() {   # SPEC
             fi ;;
     esac
     : "${IMAGE_OSINFO:=linux2024}"
-    if ! [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || ! [[ $IMAGE_FAMILY =~ ^(debian|ubuntu|el)$ ]] ||
-        ! [[ $IMAGE_OSINFO =~ ^[A-Za-z0-9._-]+$ ]] || ! [[ $IMAGE_URL =~ ^https://[^[:space:][:cntrl:]\"\'\\]+$ ]]; then
-        echo "The image $(vm_text "$(fit "$spec")") needs an https:// URL, sha256= of 64 lowercase hex digits and family=debian, ubuntu or el; the form is: $IMAGE_FORM" >&2
+    # What is wrong, named (hallway test of 2026-12-12: osinfo= got the general message)
+    local wrong=''
+    if ! [[ $IMAGE_URL =~ ^https://[^[:space:][:cntrl:]\"\'\\]+$ ]]; then wrong="an https:// URL"
+    elif ! [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]]; then wrong="sha256= of 64 lowercase hex digits"
+    elif ! [[ $IMAGE_FAMILY =~ ^(debian|ubuntu|el)$ ]]; then wrong="family=debian, ubuntu or el"
+    elif ! [[ $IMAGE_OSINFO =~ ^[A-Za-z0-9._-]+$ ]]; then wrong="osinfo= of letters, digits, '.', '_' and '-' (an id of virt-install --osinfo list)"
+    fi
+    if [ -n "$wrong" ]; then
+        echo "The image $(vm_text "$(fit "$spec")") needs $wrong; the form is: $IMAGE_FORM" >&2
         return 1
     fi
     BASE_IMAGE=$BASE_DIR/sha256-$IMAGE_SHA256.qcow2
@@ -994,8 +1031,12 @@ image_download() {
         return 0
     fi
     echo "Downloading $IMAGE_URL"
-    # ~/.netrc for a server that needs a login (image_entry refuses one in the URL)
-    if ! as_user curl -fL --proto =https --proto-redir =https --netrc-optional -o "$part" "$IMAGE_URL"; then
+    # ~/.netrc for a server that needs a login (image_entry refuses one in the URL). The
+    # progress meter only at a terminal: in a log it is hundreds of lines (hallway test of
+    # 2026-12-12); errors are shown either way.
+    local meter=()
+    [ -t 2 ] || meter=(--no-progress-meter)
+    if ! as_user curl -fL --proto =https --proto-redir =https --netrc-optional "${meter[@]}" -o "$part" "$IMAGE_URL"; then
         as_user rm -f -- "${part:?}"
         exit 1
     fi
@@ -1329,8 +1370,9 @@ require_ip() {
             exit 1
         fi
         case $state in
-            "shut off")
-                echo "$DEVVM_VM_NAME is shut off, see /var/log/libvirt/qemu/$DEVVM_VM_NAME.log" >&2
+            "shut off")   # the way on first (hallway test of 2026-12-12), then where to look
+                echo "$DEVVM_VM_NAME is shut off; start it: $(prog_for_vm) start" >&2
+                echo "(if it stopped by itself, see /var/log/libvirt/qemu/$DEVVM_VM_NAME.log)" >&2
                 exit 1 ;;
             saved)
                 echo "$DEVVM_VM_NAME is saved to disk, see: $PROG start" >&2
@@ -1818,12 +1860,28 @@ user_data_extra() {
 # The workspace in the VM if create shared the checkout; empty for a VM that gets
 # commits by push
 vm_workspace() {
-    virsh metadata "$DEVVM_VM_NAME" --uri "$META_URI" 2> /dev/null |
-        sed -n 's/.* guest="\([^"]*\)".*/\1/p'
+    local m
+    m=$(vm_metadata) || exit 1
+    sed -n 's/.* guest="\([^"]*\)".*/\1/p' <<< "$m"
 }
 vm_workspace_host() {
-    virsh metadata "$DEVVM_VM_NAME" --uri "$META_URI" 2> /dev/null |
-        sed -n 's/.* host="\([^"]*\)".*/\1/p'
+    local m
+    m=$(vm_metadata) || exit 1
+    sed -n 's/.* host="\([^"]*\)".*/\1/p' <<< "$m"
+}
+# devvm's metadata of the VM, nothing for a VM without: libvirt 10.0 (Ubuntu 24.04) fails
+# with "metadata not found" there, where 11.3 prints an empty line; status, push and fetch
+# stopped on it without a word (hallway test of 2026-12-12, bug 2)
+vm_metadata() {
+    local out
+    if out=$(LC_ALL=C virsh metadata "$DEVVM_VM_NAME" --uri "$META_URI" 2>&1); then
+        printf '%s\n' "$out"
+        return
+    fi
+    case $out in *"metadata not found"*) return 0 ;; esac
+    echo "Cannot read the metadata of $DEVVM_VM_NAME from libvirt, which said:" >&2
+    printf '%s\n' "${out:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
+    return 1
 }
 
 # What to do with a new VM, for the two uses: interactive development and test runs
@@ -2505,7 +2563,7 @@ CREATE_DEFINED=''
 MARK_PENDING=''
 
 cmd_create() {
-    local no_wait='' kind='' a image=$DEVVM_IMAGE
+    local no_wait='' kind='' a image=$DEVVM_IMAGE image_from=setting
     for a; do
         [ "$a" != --from ] || { create_from_remote "$@"; return; }
     done
@@ -2516,7 +2574,7 @@ cmd_create() {
             --no-wait) no_wait=1 ;;
             --image)
                 [ $# -ge 2 ] || { echo "--image needs a SPEC: a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2; exit 1; }
-                image=$2
+                image=$2 image_from=option
                 shift ;;
             --agent|--no-agent) kind=$(create_kind "$kind" "$1") || exit 1 ;;
             -n|--vm) echo "Unknown option for create: $1; -n goes before the command: $PROG -n ${2:-NAME} create" >&2; exit 1 ;;
@@ -2545,9 +2603,13 @@ cmd_create() {
     fi
     [ -z "$CREATE_AGENT" ] || DEVVM_SHARE_WORKSPACE=0
     # The image of create --from --image, kept with the stored definition
-    [ -z "$DEF_DIR" ] || [ -z "$(definition_field image)" ] || image=$(definition_field image)
+    [ -z "$DEF_DIR" ] || [ -z "$(definition_field image)" ] || { image=$(definition_field image); image_from=definition; }
     image_old_settings
-    image_entry "$image" || exit 1
+    if ! image_entry "$image"; then
+        # A setting's value names where it is set (hallway test of 2026-12-12)
+        [ "$image_from" != setting ] || echo "DEVVM_IMAGE=$(vm_text "$(fit "$image")") (set in $(setting_origin DEVVM_IMAGE))" >&2
+        exit 1
+    fi
     create_lock
     if virsh dominfo "$DEVVM_VM_NAME" &>/dev/null; then
         echo "VM $DEVVM_VM_NAME already exists" >&2
@@ -2723,7 +2785,7 @@ cmd_wait() {
         echo "Answer ssh's prompt below; loading the key with ssh-add avoids it."
     fi
     echo "SSH is up after $((SECONDS - start)) s. Waiting for cloud-init: packages and the project's"
-    echo "provisioning, usually a few minutes. To watch: $PROG ssh sudo tail -f /var/log/cloud-init-output.log"
+    echo "provisioning, usually a few minutes. To watch: $(prog_for_vm) ssh sudo tail -f /var/log/cloud-init-output.log"
     # One session for the rest, so that a key with a passphrase is asked for once. A failed
     # package install or provisioning script shows up as a cloud-init error (exit 3).
     vm_ssh 'if ! cloud-init status --wait > /dev/null; then
@@ -2834,13 +2896,36 @@ cmd_snapshot() {
         # libvirt cannot overwrite a snapshot: replace it. A failure of the second step
         # leaves no snapshot of that name, so say so.
         virsh snapshot-delete "$DEVVM_VM_NAME" --snapshotname "$snap" > /dev/null
-        virsh snapshot-create-as "$DEVVM_VM_NAME" --name "$snap" --atomic > /dev/null ||
+        snapshot_take "$snap" ||
             { echo "Old snapshot \"$snap\" was deleted, but creating the new one failed" >&2; exit 1; }
         echo "Snapshot $snap of $DEVVM_VM_NAME updated"
     else
-        virsh snapshot-create-as "$DEVVM_VM_NAME" --name "$snap" --atomic > /dev/null
+        snapshot_take "$snap" || exit 1
         echo "Snapshot $snap of $DEVVM_VM_NAME created"
     fi
+    [ -z "$SNAPSHOT_STOPPED" ] || cmd_start
+}
+
+# Takes snapshot NAME. A running VM with a shared folder cannot be snapshotted live where
+# QEMU and virtiofsd lack vhost-user's migration support (Ubuntu 24.04's: "vhost-user
+# backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"); such a VM is snapshotted while it is
+# off, and SNAPSHOT_STOPPED tells the caller to start it again (hallway test of 2026-12-12,
+# bug 1; the lean of the record: Ubuntu 24.04 stays a supported host with the share).
+SNAPSHOT_STOPPED=''
+snapshot_take() {   # NAME
+    local err
+    SNAPSHOT_STOPPED=''
+    if err=$(virsh snapshot-create-as "$DEVVM_VM_NAME" --name "$1" --atomic 2>&1 > /dev/null); then
+        return 0
+    fi
+    if [ "$(vm_state)" != running ] || [[ $err != *vhost-user* ]]; then
+        printf '%s\n' "$err" >&2
+        return 1
+    fi
+    echo "QEMU on this host cannot take a live snapshot of a VM with a shared folder; taking \"$1\" while $DEVVM_VM_NAME is off"
+    cmd_stop
+    SNAPSHOT_STOPPED=1
+    virsh snapshot-create-as "$DEVVM_VM_NAME" --name "$1" --atomic > /dev/null
 }
 
 # What a revert would delete from the VM: repositories directly in the VM user's home
@@ -2848,13 +2933,17 @@ cmd_snapshot() {
 # last: W PATH N (changed files), D PATH N (commits of a detached HEAD on no branch),
 # S PATH N (stashes), B PATH N BRANCH (commits on no remote-tracking ref),
 # H PATH SHA BRANCH (a branch head, of a repository without a remote: the host decides),
-# E PATH [BRANCH] (could not be read). Runs in the VM, as the argument of bash -c.
+# E PATH [BRANCH] (could not be read). Runs in the VM, as the argument of bash -c, with the
+# shared checkout in the VM (or nothing) as its argument $1.
 UNPUSHED_SCRIPT=$(cat <<'EOS'
 shopt -s nullglob
 clean() { printf '%s' "${1//[[:cntrl:]]/}"; }
+ws=''; [ -z "${1:-}" ] || ws=$(readlink -f "$1")
 for g in "$HOME"/*/.git; do
     [ -d "$g" ] || continue
     r=${g%/.git}
+    # The shared checkout is the host's, also where it is linked into the home folder
+    [ -z "$ws" ] || [ "$(readlink -f "$r")" != "$ws" ] || continue
     if ! wts=$(git -C "$r" worktree list --porcelain 2> /dev/null); then
         printf 'E\t%s\n' "$(clean "$r")"; continue
     fi
@@ -2914,14 +3003,15 @@ UNPUSHED_MAX_BYTES=65536
 # Print what a revert of the VM would delete, one finding per line, at most 20, and one
 # line if devvm could not look; nothing if there is nothing. Never fails.
 unpushed_report() {
-    local state out kind path a b lines=() plural
+    local state out kind path a b lines=() plural ws
     if ! state=$(vm_state) || [ "$state" != running ]; then
         echo "Cannot look into $DEVVM_VM_NAME: it is ${state:-gone}, so unpushed work cannot be listed."
         echo "$UNPUSHED_LOST_LINE"
         return 0
     fi
     # Bounded in time and size; an answer that does not end with END is no answer
-    out=$(SSH_PREFIX="timeout $UNPUSHED_TIMEOUT" vm_ssh -o ConnectTimeout=10 "bash -c $(printf %q "$UNPUSHED_SCRIPT")" 2> /dev/null |
+    ws=$(vm_workspace) || ws=''
+    out=$(SSH_PREFIX="timeout $UNPUSHED_TIMEOUT" vm_ssh -o ConnectTimeout=10 "bash -c $(printf %q "$UNPUSHED_SCRIPT") devvm $(printf %q "$ws")" 2> /dev/null |
         head -c "$UNPUSHED_MAX_BYTES") || true
     if [ "${out##*$'\n'}" != END ]; then
         echo "Cannot look into $DEVVM_VM_NAME: no complete answer from it (no SSH connection, too slow or too long), so unpushed work cannot be listed."
@@ -2984,9 +3074,20 @@ cmd_reset() {
         virsh managedsave-remove "$DEVVM_VM_NAME" > /dev/null
         echo "Discarded the saved state of $DEVVM_VM_NAME"
     fi
+    # A snapshot taken while the VM was off (see snapshot_take) holds no memory: the revert
+    # boots the VM, which takes its clock from the host; wait for SSH as start does
+    # (hallway test of 2026-12-12, bug 3)
+    local offline=''
+    [ "$(virsh snapshot-info "$DEVVM_VM_NAME" --snapshotname "${1:-clean}" | awk '$1 == "State:" {print $2}')" != shutoff ] ||
+        offline=1
     virsh snapshot-revert "$DEVVM_VM_NAME" --snapshotname "${1:-clean}" --running > /dev/null
-    echo "Reverted $DEVVM_VM_NAME to snapshot ${1:-clean}"
-    sync_clock
+    if [ -n "$offline" ]; then
+        echo "Reverted $DEVVM_VM_NAME to snapshot ${1:-clean}, taken while it was off; it starts, waiting for SSH ..."
+        await_ssh started
+    else
+        echo "Reverted $DEVVM_VM_NAME to snapshot ${1:-clean}"
+        sync_clock
+    fi
 }
 
 # After a revert, the guest clock resumes at the time the snapshot was taken; after
@@ -3018,7 +3119,7 @@ cmd_status() {
     echo "State:      $state"
     echo "IP:         $(vm_ip || true)"
     echo "Size:       $(awk -F': +' '$1 == "CPU(s)" {c = $2} $1 == "Max memory" {split($2, m, " "); r = int(m[1] / 1024)} END {print c " vCPUs, " r " MB RAM"}' <<< "$info")"
-    ws=$(vm_workspace)
+    ws=$(vm_workspace) || exit 1
     if [ -n "$ws" ]; then
         echo "Workspace:  $(vm_workspace_host) at $ws"
     elif [ -n "$DEF_DIR" ]; then
@@ -3219,7 +3320,7 @@ cmd_use() {
 }
 
 cmd_ls() {
-    local filter name state ip size snaps mark
+    local filter name names state ip size snaps mark
     case "${1:-}" in
         ""|-a) ;;
         *) echo "Unknown option for ls: $1 (only -a)" >&2; exit 1 ;;
@@ -3233,6 +3334,16 @@ cmd_ls() {
         echo "Not in a git repository, listing all VMs" >&2
         filter=.
     fi
+    # Asked first: a libvirt that does not answer stops ls with what to do
+    if ! names=$(LC_ALL=C virsh list --all --name 2>&1); then
+        if libvirt_not_running "$names"; then
+            libvirt_start_hint "$DEVVM_LIBVIRT_URI"
+        else
+            echo "Cannot list the VMs; libvirt ($DEVVM_LIBVIRT_URI) said:" >&2
+            printf '%s\n' "${names:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
+        fi
+        exit 1
+    fi
     printf '  %-28s %-10s %-16s %6s  %s\n' VM STATE IP USED SNAPSHOTS
     while read -r name; do
         [ -n "$name" ] || continue
@@ -3242,7 +3353,7 @@ cmd_ls() {
         snaps=$(virsh snapshot-list "$name" --name | grep . | paste -sd, - | sed 's/,/, /g' || true)
         mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
         printf '%s %-28s %-10s %-16s %6s  %s\n' "$mark" "$name" "$state" "${ip:--}" "${size:--}" "$snaps"
-    done < <(virsh list --all --name | grep "$filter" | sort)
+    done < <(grep "$filter" <<< "$names" | sort)
     # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07]
     if [ -n "${DEVVM_VM_NAME:-}" ] && ! virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
         echo "No VM $DEVVM_VM_NAME for this checkout yet: $PROG create" >&2
@@ -3257,9 +3368,9 @@ cmd_ls() {
 PRUNE_KEEP_DAYS=7
 
 cmd_prune() {
-    local keep=() disk img backing now changed
+    local keep=() disk img backing now changed current=''
     # The image of the current setting, if it names one
-    if image_entry "$DEVVM_IMAGE" 2> /dev/null; then keep+=("$(realpath -m "$BASE_IMAGE")"); fi
+    if image_entry "$DEVVM_IMAGE" 2> /dev/null; then current=$(realpath -m "$BASE_IMAGE"); fi
     # Every VM disk in the pool is an overlay; keep what it is backed by. Paths are
     # canonicalised, a plain string compare could miss the image in use.
     for disk in "$DEVVM_POOL_DIR"/*.qcow2; do
@@ -3275,8 +3386,11 @@ cmd_prune() {
     for img in "$BASE_DIR"/*.qcow2; do
         [ -e "$img" ] || continue
         changed=$(stat -c '%Y %Z' "$img" | tr ' ' '\n' | sort -n | tail -n 1)
-        if printf '%s\n' "${keep[@]}" | grep -qxF "$(realpath -m "$img")"; then
-            echo "keep   $img"
+        # Each with its reason (hallway test of 2026-12-12)
+        if [ ${#keep[@]} -gt 0 ] && printf '%s\n' "${keep[@]}" | grep -qxF "$(realpath -m "$img")"; then
+            echo "keep   $img (backs a VM disk)"
+        elif [ "$(realpath -m "$img")" = "$current" ]; then
+            echo "keep   $img (the image of DEVVM_IMAGE, $DEVVM_IMAGE)"
         elif (( now - changed < PRUNE_KEEP_DAYS * 86400 )); then
             echo "keep   $img (changed in the last $PRUNE_KEEP_DAYS days)"
         else
@@ -3302,7 +3416,7 @@ require_unshared() {
         echo "$DEVVM_VM_NAME was made from a remote: it clones and pushes by itself, there is nothing to $1 from here" >&2
         exit 1
     fi
-    ws=$(vm_workspace)
+    ws=$(vm_workspace) || exit 1
     [ -z "$ws" ] && return
     echo "$DEVVM_VM_NAME shares $(vm_workspace_host) at $ws, there is nothing to $1" >&2
     exit 1
@@ -3784,7 +3898,7 @@ cmd_test() {
         check_snapshot_name "$snap"
         cmd_reset "$snap"
     fi
-    ws=$(vm_workspace)
+    ws=$(vm_workspace) || exit 1
     if [ -n "$ws" ]; then
         dir=$(printf %q "$ws")
     else

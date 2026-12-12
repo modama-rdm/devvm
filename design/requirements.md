@@ -227,8 +227,10 @@ From the owner, in the sessions [S]:
 ## Operating conditions
 
 - Host: Linux x86_64 (the current state, not a requirement) [owner, 2026-11-04] with KVM and libvirt (`qemu:///system`). Debian 13 and Ubuntu 26.04
-  work; live snapshots of a VM with a share fail with Ubuntu 24.04's virtiofsd and QEMU.
-  [6837c1e, fd65f74] Rocky 9 and 10 work as hosts (SELinux enforcing, the pool under
+  work; live snapshots of a VM with a share fail with Ubuntu 24.04's virtiofsd and QEMU,
+  so devvm takes them while the VM is off there [6837c1e, fd65f74; hallway test of
+  Werkstatt's change `distros`, 2026-12-12: Ubuntu 24.04 stays a supported host with the
+  share, the lean of its record]. Rocky 9 and 10 work as hosts (SELinux enforcing, the pool under
   `/var/lib/libvirt/images`); on a host with Docker and libvirt's nftables backend
   (Rocky 10), Docker's forward policy drops the guests' traffic until two
   `DOCKER-USER` rules allow it (README) [probe P3 of Werkstatt's change `distros`,

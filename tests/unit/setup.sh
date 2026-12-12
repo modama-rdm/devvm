@@ -56,12 +56,50 @@ test_setup_says_nothing_when_the_path_to_the_pool_is_searchable() {
 }
 
 # The default kind of VM and the agent account (Werkstatt's change d7-devvm-agent-machine,
-# decisions 10 to 13): devvm setup as a command, the answers on standard input, no
-# terminal, HOME a folder of the test
+# decisions 10 to 13): devvm setup in a shell of its own, named devvm, the answers on
+# standard input, no terminal, HOME a folder of the test. libvirt counts as installed and
+# running, whatever the host of the tests has (CI's containers have none): setup stops
+# without it (hallway test of 2026-12-12, bug 5), which the tests below try apart. site.env
+# is set aside while devvm is sourced: setup as a command does not read it as settings.
 site() { echo "$HOME/.config/devvm/site.env"; }
 setup_with() {   # ANSWER...: one per question; output in $TMP/out, status in RC
     RC=0
-    printf '%s\n' "$@" | bash "$DEVVM" setup > "$TMP/out" 2>&1 || RC=$?
+    mv "$(site)" "$TMP/site.aside" 2> /dev/null || true
+    printf '%s\n' "$@" | DEVVM=$DEVVM SITE=$(site) ASIDE=$TMP/site.aside bash -c '
+        . "$DEVVM"
+        mv "$ASIDE" "$SITE" 2> /dev/null || true
+        missing_packages() { :; }
+        virsh() { :; }
+        cmd_setup' devvm > "$TMP/out" 2>&1 || RC=$?
+}
+
+# Missing packages stop setup before its first question: without libvirt the default pool's
+# parent does not exist, and setup failed there after every question (hallway test of
+# 2026-12-12, bug 5)
+test_setup_without_the_packages_stops_before_the_questions() {
+    . "$DEVVM"
+    rm "$SITE_ENV"
+    missing_packages() { echo virsh; }
+    assert_fails cmd_setup < /dev/null
+    assert_contains "$(cat "$TMP/out")" "Install them first"
+    assert_contains "$(cat "$TMP/out")" "did not complete"
+    assert_not_contains "$(cat "$TMP/out")" "DEVVM_POOL_DIR ["
+    [ ! -e "$SITE_ENV" ] || fail "site.env was written"
+}
+
+# libvirt installed but not running (Rocky after dnf install, bug 4): setup writes its file
+# and names the command that starts libvirt
+test_setup_names_how_to_start_libvirt_that_is_not_running() {
+    . "$DEVVM"
+    chmod o+x "$TMP"
+    rm "$SITE_ENV"
+    OS_RELEASE=$TMP/os-release
+    printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
+    missing_packages() { :; }
+    virsh() { echo "error: Failed to connect socket to '/var/run/libvirt/virtqemud-sock': No such file or directory" >&2; return 1; }
+    out=$(printf '%s\n%s\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_contains "$out" "    sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket"
+    [ -f "$SITE_ENV" ] || fail "site.env was not written: $out"
 }
 first_run() {   # ANSWER... after the pool and the key
     chmod o+x "$TMP"

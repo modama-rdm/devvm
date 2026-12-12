@@ -80,6 +80,50 @@ test_ls_says_when_this_checkout_has_no_vm() {
     assert_not_contains "$(cmd_ls 2>&1)" "No VM"
 }
 
+# libvirt installed but not running: on Rocky the install enables its sockets for the next
+# boot only. ls printed its header and libvirt's raw error and exited 0 (hallway test of
+# 2026-12-12, bug 4); it names the command that starts libvirt and fails.
+NOT_RUNNING="error: failed to connect to the hypervisor
+error: Failed to connect socket to '/var/run/libvirt/virtqemud-sock': No such file or directory"
+
+test_ls_names_how_to_start_libvirt_that_is_not_running() {
+    . "$DEVVM"
+    OS_RELEASE=$TMP/os-release
+    printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
+    virsh() { echo "$NOT_RUNNING" >&2; return 1; }
+    assert_fails cmd_ls -a
+    assert_contains "$(cat "$TMP/out")" "libvirt is installed but not running"
+    assert_contains "$(cat "$TMP/out")" "    sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket"
+    assert_not_contains "$(cat "$TMP/out")" "STATE"
+    printf 'ID=ubuntu\nID_LIKE=debian\n' > "$OS_RELEASE"
+    assert_fails cmd_ls -a
+    assert_contains "$(cat "$TMP/out")" "    sudo systemctl start libvirtd"
+}
+
+test_a_command_on_a_vm_names_how_to_start_libvirt() {
+    . "$DEVVM"
+    OS_RELEASE=$TMP/os-release
+    printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
+    virsh() { echo "$NOT_RUNNING" >&2; return 1; }
+    assert_fails vm_mark vm qemu:///system
+    assert_contains "$(cat "$TMP/out")" "sudo systemctl start virtqemud.socket"
+    assert_not_contains "$(cat "$TMP/out")" "agent machine"
+    # Another failure keeps libvirt's words
+    virsh() { echo "error: authentication unavailable" >&2; return 1; }
+    assert_fails vm_mark vm qemu:///system
+    assert_contains "$(cat "$TMP/out")" "authentication unavailable"
+    assert_not_contains "$(cat "$TMP/out")" "systemctl"
+}
+
+test_ls_lists_what_libvirt_says() {
+    . "$DEVVM"
+    virsh() { case "$1 ${2:-}" in "list --all") printf 'b\na\n' ;; esac; }
+    vm_state() { echo "shut off"; }
+    vm_ip() { :; }
+    out=$(cmd_ls -a 2> /dev/null)
+    assert_eq "$(awk 'NR > 1 {print $1}' <<< "$out" | paste -sd ' ')" "a b"
+}
+
 test_confirm_without_a_terminal() {
     . "$DEVVM"
     assert_fails confirm "Destroy x?" "use destroy -y" < /dev/null

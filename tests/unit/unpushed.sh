@@ -71,6 +71,23 @@ test_changed_files_in_a_linked_worktree() {
     assert_contains "$(cat "$TMP/out")" "$HOME/wt/side: 2 changed files"
 }
 
+# The shared checkout is the host's and not looked at (README), also where create linked
+# it into the VM user's home at its host path (hallway test of 2026-12-12, bug 8)
+test_the_shared_checkout_linked_into_home_is_not_looked_at() {
+    . "$DEVVM"; stub_vm
+    git_q init -q -b main "$TMP/shared"
+    touch "$TMP/shared/changed"
+    ln -s "$TMP/shared" "$HOME/p"
+    vm_workspace() { echo "$TMP/shared"; }
+    out=$(cmd_reset < /dev/null)
+    assert_not_contains "$out" "changed file"
+    vm_repo proj
+    touch "$HOME/proj/a"
+    assert_fails cmd_reset
+    assert_contains "$(cat "$TMP/out")" "$HOME/proj: 1 changed file"
+    assert_not_contains "$(cat "$TMP/out")" "$HOME/p:"
+}
+
 test_repository_without_a_remote() {
     . "$DEVVM"; stub_vm
     git_q clone -q "$TMP/repo" "$HOME/vmrepo"

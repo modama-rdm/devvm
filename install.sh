@@ -22,8 +22,10 @@ else
         git clone "$REPO" "$DIR"
     fi
 fi
-# A clone checked out at a tag or commit (a fixed version) has no branch to pull
-if git -C "$DIR" symbolic-ref -q HEAD > /dev/null; then
+# Running it again updates: the link is there. A first install takes the clone as it is;
+# git's "Already up to date." would read as if devvm had been installed before. A clone
+# checked out at a tag or commit (a fixed version) has no branch to pull.
+if [ -L "$DEVVM_BIN_DIR/devvm" ] && git -C "$DIR" symbolic-ref -q HEAD > /dev/null; then
     git -C "$DIR" pull --ff-only
 fi
 [ -x "$DIR/devvm" ] || { echo "No devvm command in $DIR" >&2; exit 1; }

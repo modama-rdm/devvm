@@ -26,6 +26,9 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
   - Debian and Ubuntu: `sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd`
     (`qemu-img` is in `qemu-utils`, which `qemu-system-x86` only recommends; Ubuntu
     22.04 has no `virtiofsd` package, its QEMU brings the old one: leave it out there).
+    On Ubuntu 24.04 (22.04 not tried), QEMU cannot take a live snapshot of a VM with a
+    shared folder: devvm takes those snapshots, also "clean" when it creates the VM, while the
+    VM is off, which restarts it, and `reset` to them boots it.
   - Rocky: `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd`, then
     `sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket`
     (the install enables them for the next boot only). With SELinux enforcing, keep
@@ -43,7 +46,9 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
   `sudo usermod -aG libvirt $USER`, then log in again. `devvm setup` and every
   command that uses libvirt check both and print what is missing in the order to fix
   it: the install first (the group `libvirt` exists only after it), then the group,
-  then `devvm setup` when it has not run yet. Running `devvm` with `sudo`
+  then `devvm setup` when it has not run yet; `setup` stops before its questions while
+  the packages are missing. Where libvirt is installed but not running, they name the
+  command that starts it. Running `devvm` with `sudo`
   works as well; files and SSH then still belong to the invoking user.
 
 ## Installation
@@ -56,6 +61,11 @@ git clone https://github.com/modama-rdm/devvm ~/.local/share/devvm
 ~/.local/share/devvm/install.sh
 devvm setup
 ```
+
+On Ubuntu and Debian, `~/.profile` puts `~/.local/bin` on the PATH of login shells
+only, and only if the folder existed at login: log in again after the first install.
+A command over ssh (`ssh HOST devvm …`) reads no `~/.profile`; call
+`~/.local/bin/devvm` there.
 
 `devvm update` pulls the latest version into the clone (`git pull --ff-only`), and
 `devvm version` shows the installed one. `devvm --version` prints the commit devvm runs
@@ -168,7 +178,10 @@ sits on libvirt's NAT network. Ports are reachable from the host at the VM's add
 Snapshots: `devvm snapshot NAME` creates one (default name "clean"; an existing name is
 refused), `snapshot -u NAME` brings an existing one up to the VM's current state,
 `snapshot -l` lists them with their creation time, `snapshot -d NAME...` deletes
-them. `devvm ls` shows the snapshot names per VM.
+them. `devvm ls` shows the snapshot names per VM. Where QEMU cannot take a live
+snapshot of a VM with a shared folder (Ubuntu 24.04, see "Prerequisites"), `snapshot`
+(and `create` for "clean") says so in one line, shuts the VM down, takes the snapshot
+while it is off and starts it again.
 
 `start` boots a stopped VM and waits until SSH answers; `stop` shuts it down and waits
 until it is off. `save` writes the VM's state (memory and devices) to disk and stops it,
@@ -184,6 +197,8 @@ works anywhere. Commands that take no arguments refuse them, and
 commands on a VM that does not exist say so.
 
 `reset` also sets the VM's clock, which otherwise resumes at the time of the snapshot.
+A snapshot taken while the VM was off holds no running state: `reset` to it boots the
+VM and waits until SSH answers, as `start` does.
 It reverts the VM's disk, including volumes, but not shared folders: they are the host's
 files.
 
@@ -246,8 +261,9 @@ not support POSIX ACLs (`setfacl`) or `chattr`: libvirt starts virtiofsd without
 volume. The guest memory is shared with virtiofsd, which libvirt sets up
 (`memoryBacking` memfd); live snapshots and `reset` work as without shares, given a
 recent virtiofsd and QEMU: with older ones (Ubuntu 24.04's) QEMU refuses a live snapshot
-of a VM with a share ("vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD").
-Debian 13 and Ubuntu 26.04 work.
+of a VM with a share ("vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"), and
+devvm takes the snapshot while the VM is off (see "Usage"). Debian 13, Ubuntu 26.04 and
+Rocky 9 take them live.
 
 With shared folders, the VM protects the host system, not the shared files: a
 `git clean -fdx` or `rm -rf` in the VM acts on the host checkout. Commit before letting

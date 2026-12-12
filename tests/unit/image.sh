@@ -146,10 +146,43 @@ test_a_url_with_credentials_is_refused() {
     assert_eq "$IMAGE_URL" https://example.org/a@b/x.qcow2
 }
 
-test_an_oci_reference_needs_another_backend() {
+# The message names no option this branch lacks (hallway test of 2026-12-12, bug 6: it
+# named --backend, which create refused as unknown)
+test_an_oci_reference_is_refused_for_a_vm() {
     . "$DEVVM"
     assert_fails image_entry ghcr.io/o/image:1
-    assert_contains "$(cat "$TMP/out")" "--backend"
+    assert_contains "$(cat "$TMP/out")" "ghcr.io/o/image:1 is an OCI image reference"
+    assert_contains "$(cat "$TMP/out")" "ubuntu:24.04"
+    assert_not_contains "$(cat "$TMP/out")" "--backend"
+}
+
+# Each refusal of a URL names what is wrong with it (hallway test of 2026-12-12: osinfo=a;b
+# got the general message; a repeated key was taken, the last one winning)
+test_a_refused_url_names_the_key() {
+    . "$DEVVM"
+    local spec said
+    while IFS='|' read -r spec said; do
+        assert_fails image_entry "https://example.org/x.qcow2#$spec"
+        assert_contains "$(cat "$TMP/out")" "$said"
+    done <<EOF
+sha256=$HEX&family=debian&osinfo=a;b|osinfo=
+sha256=$HEX&family=debian&family=el|family= is given twice
+sha256=$HEX&sha256=$HEX&family=debian|sha256= is given twice
+sha256=${HEX:1}&family=debian|sha256=
+sha256=$HEX&family=arch|family=
+EOF
+}
+
+# A bad DEVVM_IMAGE is refused with where it is set (hallway test of 2026-12-12)
+test_a_bad_setting_names_where_it_is_set() {
+    mkdir .devvm
+    echo DEVVM_IMAGE=ubuntu:2404 > .devvm/config.env
+    . "$DEVVM"
+    stub_create
+    assert_fails cmd_create --no-wait
+    assert_contains "$(cat "$TMP/out")" "DEVVM_IMAGE=ubuntu:2404 (set in $TMP/repo/.devvm/config.env)"
+    assert_fails cmd_create --no-wait --image ubuntu:2404
+    assert_not_contains "$(cat "$TMP/out")" "set in"
 }
 
 test_precedence_of_the_settings() {
@@ -218,6 +251,8 @@ test_a_download_is_stored_by_its_checksum() {
     # Credentials come from ~/.netrc (finding 5); https only, also after a redirect
     assert_contains "$(cat "$TMP/curl")" "--netrc-optional"
     assert_contains "$(cat "$TMP/curl")" "--proto =https --proto-redir =https"
+    # No progress meter into a log (hallway test of 2026-12-12)
+    assert_contains "$(cat "$TMP/curl")" "--no-progress-meter"
     : > "$TMP/curl"
     DEVVM_VM_NAME=second DISK=$TMP/pool/second.qcow2
     cmd_create --no-wait --image "https://example.org/other.qcow2#sha256=$sum&family=debian" > "$TMP/out" 2>&1 ||
@@ -398,8 +433,9 @@ test_prune_keeps_the_current_image_and_backing_files() {
     qemu-img() { echo "{\"full-backing-filename\": \"$BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2\"}"; }
     date() { echo $(( $(command date +%s) + 8 * 86400 )); }   # the images are 8 days old
     out=$(cmd_prune)
-    assert_contains "$out" "keep   $current"
-    assert_contains "$out" "keep   $BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2"
+    # Each line with its reason (hallway test of 2026-12-12: only the age had one)
+    assert_contains "$out" "keep   $current (the image of DEVVM_IMAGE, debian:13)"
+    assert_contains "$out" "keep   $BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2 (backs a VM disk)"
     assert_contains "$out" "delete $BASE_DIR/sha256-$HEX.qcow2"
     assert_contains "$out" "delete $BASE_DIR/unused.qcow2"
     [ -e "$current" ] || fail "the current image was deleted"

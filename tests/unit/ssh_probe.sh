@@ -103,4 +103,21 @@ test_wait_with_a_key_that_needs_a_passphrase() {
     assert_eq "$(cat "$TMP/probes")" 3 "probes"
 }
 
+# The hint to watch cloud-init keeps the -n NAME the user gave (hallway test of 2026-12-12)
+test_the_hint_to_watch_names_the_vm_given_with_n() {
+    . "$DEVVM"
+    stub_vm running
+    VM_NAME_FROM=option DEVVM_VM_NAME=other
+    assert_contains "$(cmd_wait 2>&1)" "To watch: $PROG -n other ssh sudo tail -f"
+}
+
+# ssh, cp and the other commands that need the VM running name start first (hallway test)
+test_a_vm_that_is_shut_off_names_start() {
+    . "$DEVVM"
+    virsh() { [ "$1" != domstate ] || echo "shut off"; }
+    VM_NAME_FROM=option DEVVM_VM_NAME=other
+    assert_fails require_ip
+    assert_contains "$(head -n 1 "$TMP/out")" "other is shut off; start it: $PROG -n other start"
+}
+
 run_tests

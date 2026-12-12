@@ -512,6 +512,14 @@ libvirt 11.3.
 
 - libvirt internal snapshots, `--atomic`, of the running VM (live), including volumes,
   not shares. Names starting with `-` are refused.
+- Where libvirt refuses the live snapshot of a running VM with a vhost-user error (QEMU
+  and virtiofsd of Ubuntu 24.04 with a shared folder: "vhost-user backend lacks
+  VHOST_USER_PROTOCOL_F_LOG_SHMFD"), `snapshot` (and so `create` for "clean") says so in
+  one line, stops the VM, takes the snapshot while it is off and starts it again; any
+  other refusal is libvirt's message and a failure. `reset` to a snapshot whose state is
+  `shutoff` boots the VM, waits for SSH as `start` does and sets no clock. [hallway test
+  of Werkstatt's change `distros`, 2026-12-12, bugs 1 and 3; the lean of its record:
+  Ubuntu 24.04 stays a supported host with the share]
 - `snapshot NAME` refuses an existing name; `-u` replaces one (delete, then create;
   libvirt cannot overwrite), `-l` lists, `-d NAME...` deletes, all-or-nothing on missing
   names. [cee2fca]
@@ -537,7 +545,11 @@ libvirt 11.3.
   incomplete, or git fails in a repository, that is a finding too, and `reset` asks.
   Nothing found: no question (a question every time trains `-y`). Not looked at: files
   outside repositories, the shared checkout (the host's). [uellue-bot/devvm#6, measured 2026-12-01; the principal's decision that
-  it holds for every user, also for `reset` of a VM that is shut off]
+  it holds for every user, also for `reset` of a VM that is shut off] The script gets
+  the shared checkout's path in the VM and skips a repository that resolves to it: create
+  links the checkout into the VM at its host path, which lies in the VM user's home when
+  the host user's home has the same path. [hallway test of Werkstatt's change `distros`,
+  2026-12-12, bug 8]
 
 ## test
 
@@ -791,6 +803,19 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   `usermod: group 'libvirt' does not exist` after devvm named the group first] The line
   names `qemu-utils`, which holds `qemu-img` and is only a Recommends of
   `qemu-system-x86`. [review of the field-test fixes, 2026-12-07]
+- `setup` checks the packages before its first question and stops without them (the
+  default pool's parent comes with libvirt). Where virsh cannot reach libvirt's socket
+  ("Failed to connect socket" with "No such file or directory" or "Connection
+  refused"), `setup`, `ls` and every command on a VM say that libvirt is installed but
+  not running and print the command that starts it: `sudo systemctl start
+  virtqemud.socket virtnetworkd.socket virtstoraged.socket` on Rocky (its install enables
+  them for the next boot only), `sudo systemctl start libvirtd` on Debian and Ubuntu.
+  `ls` asks libvirt before it prints its header and fails when libvirt does not answer.
+  [hallway test of Werkstatt's change `distros`, 2026-12-12, bugs 4 and 5]
+- devvm's metadata of a VM (the shared checkout) is read as empty where libvirt says
+  "metadata not found" (libvirt 10.0 of Ubuntu 24.04; 11.3 prints an empty line); any
+  other failure to read it stops the command with libvirt's words. [the same test, bug 2:
+  `status`, `push` and `fetch` stopped with exit 1 and no message]
 - The host's family comes from `/etc/os-release` (`ID`, `ID_LIKE`): the install line is
   apt on Debian and Ubuntu (without `virtiofsd` on Ubuntu 22.04, which has no such
   package), `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd` on
@@ -885,7 +910,9 @@ Things the sources do not settle; the answers belong here once decided.
    push unless asked", but the code and README still push, because the VM would
    otherwise run stale code. Which holds? [HT, S]
 2. `reset` to a snapshot taken while the VM was off ends with a running VM, and a
-   failure to set the clock is only a warning. Intended? [HT]
+   failure to set the clock is only a warning. Intended? [HT] Answered by the hallway
+   test of 2026-12-12 (bug 3): such a reset boots the VM, waits for SSH and sets no
+   clock; see "Snapshots and reset".
 3. Should `create` check that `git status` works in the VM, as #8 suggests?
 4. Help per command (`devvm snapshot --help` prints the whole usage) was deferred
    ("scoped help later"). [S]
