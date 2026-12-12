@@ -96,10 +96,30 @@ comes once, from devvm.
 traversable by the `libvirt-qemu` user, which includes every folder above it: under a
 home folder of mode 0700, run `chmod o+x` on that folder or put the pool outside the home
 folder (`setup` names the first folder that others cannot search). `setup` creates the
-pool or tells you how. The Debian
-cloud image is pinned to a release (`DEVVM_IMAGE_RELEASE`) and verified against the
-release's `SHA512SUMS`; bump it deliberately, test runs are then reproducible. After a
-bump, `devvm prune` deletes downloaded images that no VM uses any more.
+pool or tells you how.
+
+### The guest's image
+
+The VMs run Debian 13 unless you name another guest: `devvm create --image ubuntu:24.04`
+for one VM, or `DEVVM_IMAGE=rocky:9` in the project's `config.env` or in `site.env`.
+`--image` wins over `DEVVM_IMAGE`. A SPEC is one of:
+
+- a short name of the table [`images`](images): `debian:13`, `ubuntu:22.04`,
+  `ubuntu:24.04`, `ubuntu:26.04`, `rocky:9`, `rocky:10`. Each is pinned to a dated build
+  of the distribution's cloud image and its sha256, so that test runs are reproducible;
+- any cloud image (qcow2) by URL, with its checksum and family after `#`:
+  `https://…qcow2#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]`. The family decides the
+  package names and the package tool in the VM; `osinfo` is virt-install's id
+  (default `linux2024`).
+
+A download whose sha256 differs is not used. Base images are stored in
+`DEVVM_POOL_DIR/base/` by their checksum, so two names of the same file share it. Where
+the host's virt-install does not know the image's osinfo id, create uses `linux2024` and
+says so. `devvm prune` deletes downloaded images that no VM uses any more and that the
+current setting does not name. The variables `DEVVM_IMAGE_RELEASE`,
+`DEVVM_IMAGE_BASE_URL`, `DEVVM_IMAGE_VARIANT` and `DEVVM_OS_VARIANT` of earlier versions
+are no longer read; create stops while one is set. A new entry of the table, or a newer
+build: `tools/image-entry` prints its line.
 
 To address a VM other than the one of this checkout, give its name with `-n`:
 `devvm -n myproject-test status`.

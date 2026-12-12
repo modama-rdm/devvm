@@ -197,10 +197,14 @@ test_the_default_from_a_project_does_not_count() {
 
 # Stubs for create up to the VM, as in create.sh; virt-install defines the VM in the stub
 stub_plain_create() {
+    image_entry "$DEVVM_IMAGE"
     mkdir -p "$BASE_DIR"
-    : > "$BASE_DIR/$IMAGE_FILE"
+    : > "$BASE_IMAGE"
     qemu-img() { : > "$DISK"; }
-    virt-install() { echo "$DEVVM_VM_NAME" >> "$TMP/libvirt/vms"; echo "virt-install" >> "$TMP/libvirt/calls"; }
+    virt-install() {
+        [ "$*" != "--osinfo list" ] || { echo debian13; return; }
+        echo "$DEVVM_VM_NAME" >> "$TMP/libvirt/vms"; echo "virt-install" >> "$TMP/libvirt/calls"
+    }
     ensure_network() { :; }
     require_ip() { echo 192.0.2.1; }
     # The create of a stored definition waits, clones in the VM and takes the snapshot
@@ -309,6 +313,7 @@ test_create_interrupted_before_the_mark_leaves_nothing_behind() {
 test_create_interrupted_in_virt_install_removes_no_vm() {
     agent_child
     virt-install() {
+        [ "$*" != "--osinfo list" ] || return 0
         echo "$DEVVM_VM_NAME" >> "$TMP/libvirt/vms"; echo virt-install >> "$TMP/libvirt/calls"
         kill -TERM "$(cat "$TMP/create.pid")"; sleep 5
     }

@@ -9,8 +9,9 @@
 # when the network cannot be started; it is inactive, and not started, until then.
 stub_create() {
     DEVVM_SHARE_WORKSPACE=0
+    image_entry "$DEVVM_IMAGE"
     mkdir -p "$BASE_DIR"
-    : > "$BASE_DIR/$IMAGE_FILE"
+    : > "$BASE_IMAGE"
     NET_STATE=no
     virsh() {
         case "$1" in
@@ -37,24 +38,7 @@ error: internal error: Network is already in use by interface eth0"
     [ ! -e "$DISK" ] || fail "disk $DISK was made"
 }
 
-# A base image that does not match SHA512SUMS stops create by its own check, also
-# without errexit: it is not installed, and no disk is made from it
-test_a_base_image_with_a_wrong_checksum_is_not_installed() {
-    . "$DEVVM"
-    stub_create
-    rm "$BASE_DIR/$IMAGE_FILE"
-    curl() {
-        local o=''
-        while [ $# -gt 0 ]; do [ "$1" != -o ] || o=$2; shift; done
-        case $o in
-            */SHA512SUMS) printf '%0128d  %s\n' 0 "$IMAGE_FILE" > "$o" ;;
-            *) echo not-the-image > "$o" ;;
-        esac
-    }
-    assert_fails cmd_create --no-wait
-    [ ! -e "$BASE_DIR/$IMAGE_FILE" ] || fail "the image was installed"
-    [ ! -e "$DISK" ] || fail "a disk was made"
-}
+# A base image with a wrong checksum: tests/unit/image.sh
 
 # create --no-wait as the script runs it, with errexit on (assert_fails would switch it
 # off); it must fail, its output is in $TMP/out

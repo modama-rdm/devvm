@@ -704,8 +704,9 @@ test_test_with_a_reset_is_refused() {
 # wait and before the snapshot "clean"
 stub_vm_create() {
     : > "$TMP/calls"
+    image_entry "$DEVVM_IMAGE"
     mkdir -p "$BASE_DIR"
-    : > "$BASE_DIR/$IMAGE_FILE"
+    : > "$BASE_IMAGE"
     virsh() { case "$1" in dominfo) return 1 ;; net-info) echo "Active: yes" ;; esac; }
     qemu-img() { : > "$DISK"; }
     virt-install() { :; }

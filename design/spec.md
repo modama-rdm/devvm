@@ -141,9 +141,19 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    disk". They used to be printed after the VM existed, with only read-only ones marked.
    [uellue-bot/devvm#2, third proposal; Werkstatt's change d7-devvm-agent-machine,
    decision 14] Shares need `virtiofsd` on the host.
-3. Download the Debian cloud image of `DEVVM_IMAGE_RELEASE` into `<pool>/base/` once,
-   verified against the release's `SHA512SUMS`. A bump is deliberate; `prune` deletes
-   images that no disk and no setting uses.
+3. The guest's image from `--image SPEC`, else `DEVVM_IMAGE` (default `debian:13`): a
+   short name of the table `images` (url of a dated build, sha256, osinfo, family, eol;
+   unknown keys ignored, for other backends' columns), or an `https://` URL with
+   `#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]`. An OCI reference (contains `/`,
+   no `://`) is refused on libvirt. Every refusal comes before anything is made. The
+   variables `DEVVM_IMAGE_BASE_URL`, `DEVVM_IMAGE_RELEASE`, `DEVVM_IMAGE_VARIANT` and
+   `DEVVM_OS_VARIANT` stop create while set. Downloaded once into
+   `<pool>/base/sha256-HEX.qcow2`; a download whose sha256 differs is removed and named
+   with both checksums. `prune` deletes images that no disk and no setting uses. An
+   osinfo id that `virt-install --osinfo list` lacks becomes `linux2024`, said in one
+   line. `create --from --image SPEC` checks SPEC before the fetch and keeps it as
+   `image=` in the definition's `source`, where it wins over the definition's
+   `DEVVM_IMAGE`. [Werkstatt's change `distros`, decisions 2 to 7; round 136, item 361]
 4. Generate the VM's ed25519 host key in the pool, unless it exists (kept across
    re-creates), and write `known_hosts` from it.
 5. Disk: a qcow2 overlay on the base image. If `create` fails before `virt-install` has
@@ -152,6 +162,7 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    [uellue-bot/devvm#10, trial of 2026-12-01]
 6. `virt-install --import` with `--cpu host-passthrough`, virtio disk and network on
    libvirt's NAT network, `--cloud-init` with the rendered user-data, `--graphics none`
+   `--osinfo` of step 3,
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
    and for shares `memoryBacking` memfd/shared plus one virtiofs filesystem per share.
 7. Record the shared workspace (`host`, `guest`) in libvirt metadata

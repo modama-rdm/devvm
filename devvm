@@ -840,10 +840,115 @@ unset VIRSH_DEFAULT_CONNECT_URI
 # shellcheck disable=SC2034  # VIRSH_DEFAULT_CONNECT_URI: read-only and unset, for virsh
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly DEVVM_LIBVIRT_URI LIBVIRT_DEFAULT_URI VIRSH_DEFAULT_CONNECT_URI; fi
 
-IMAGE_URL=$DEVVM_IMAGE_BASE_URL/$DEVVM_IMAGE_RELEASE
-IMAGE_FILE=debian-13-$DEVVM_IMAGE_VARIANT-amd64-$DEVVM_IMAGE_RELEASE.qcow2
 DISK=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.qcow2
 BASE_DIR=$DEVVM_POOL_DIR/base
+
+# The guest's image (Werkstatt's change "distros", decisions 2 to 6). A SPEC is a URL
+# (contains ://), an OCI image reference (contains /, for the container backends), or a
+# short name of the table IMAGES_FILE.
+IMAGES_FILE=$HERE/images
+IMAGE_FORM='https://…qcow2#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]'
+image_spec() {   # SPEC: url, oci or name
+    case $1 in
+        *://*) echo url ;;
+        */*) echo oci ;;
+        *) echo name ;;
+    esac
+}
+# The short names of the table, one per line
+image_names() {
+    awk '$1 !~ /^#/ && NF {print $1}' "$IMAGES_FILE"
+}
+# Sets IMAGE_URL (without fragment), IMAGE_SHA256, IMAGE_FAMILY, IMAGE_OSINFO, IMAGE_EOL
+# (of a table entry) and BASE_IMAGE, the file the image is stored in; fails with a message
+# for a SPEC the libvirt backend cannot use. Downloads nothing.
+image_entry() {   # SPEC
+    local spec=$1 kv key val keys=()
+    IMAGE_URL='' IMAGE_SHA256='' IMAGE_FAMILY='' IMAGE_OSINFO='' IMAGE_EOL='' BASE_IMAGE=''
+    case $(image_spec "$spec") in
+        oci)
+            echo "$spec is an OCI image reference; an OCI image needs --backend podman or docker, not libvirt" >&2
+            return 1 ;;
+        url)
+            if ! [[ $spec =~ ^https://[^#[:space:][:cntrl:]\"\'\\]+#[^[:space:][:cntrl:]]+$ ]]; then
+                echo "A guest's image by URL is https:// with its checksum and family after #: $IMAGE_FORM" >&2
+                return 1
+            fi
+            IMAGE_URL=${spec%%#*}
+            IFS='&' read -ra keys <<< "${spec#*#}"
+            for kv in "${keys[@]}"; do
+                key=${kv%%=*} val=${kv#*=}
+                case $key in
+                    sha256) IMAGE_SHA256=$val ;;
+                    family) IMAGE_FAMILY=$val ;;
+                    osinfo) IMAGE_OSINFO=$val ;;
+                    *) echo "Unknown key $(vm_text "$(fit "$key")") after # of the image's URL; the form is: $IMAGE_FORM" >&2
+                       return 1 ;;
+                esac
+            done ;;
+        name)
+            local line
+            line=$(awk -v n="$spec" '$1 == n {print; exit}' "$IMAGES_FILE")
+            if [ -z "$line" ]; then
+                echo "Unknown image $(vm_text "$(fit "$spec")"); the short names are: $(image_names | paste -sd ' ' -)" >&2
+                echo "or name a cloud image by URL: $IMAGE_FORM" >&2
+                return 1
+            fi
+            read -ra keys <<< "$line"
+            # shellcheck disable=SC2034  # IMAGE_EOL: read by the unit test of the table
+            for kv in "${keys[@]:1}"; do
+                val=${kv#*=}
+                case ${kv%%=*} in
+                    url) IMAGE_URL=$val ;;
+                    sha256) IMAGE_SHA256=$val ;;
+                    family) IMAGE_FAMILY=$val ;;
+                    osinfo) IMAGE_OSINFO=$val ;;
+                    eol) IMAGE_EOL=$val ;;
+                esac
+            done
+            if [ -z "$IMAGE_URL" ]; then
+                echo "$spec has no image for the libvirt backend in $IMAGES_FILE" >&2
+                return 1
+            fi ;;
+    esac
+    : "${IMAGE_OSINFO:=linux2024}"
+    if ! [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || ! [[ $IMAGE_FAMILY =~ ^(debian|ubuntu|el)$ ]] ||
+        ! [[ $IMAGE_OSINFO =~ ^[A-Za-z0-9._-]+$ ]] || ! [[ $IMAGE_URL =~ ^https://[^[:space:][:cntrl:]\"\'\\]+$ ]]; then
+        echo "The image $(vm_text "$(fit "$spec")") needs an https:// URL, sha256= of 64 lowercase hex digits and family=debian, ubuntu or el; the form is: $IMAGE_FORM" >&2
+        return 1
+    fi
+    BASE_IMAGE=$BASE_DIR/sha256-$IMAGE_SHA256.qcow2
+}
+# The image's file in BASE_DIR, downloaded and checked once; a download whose sha256
+# differs is not kept. Each step with its own check, also where errexit is off.
+image_download() {
+    [ ! -f "$BASE_IMAGE" ] || return 0
+    local part=$BASE_IMAGE.part actual
+    as_user mkdir -p "$BASE_DIR" || exit 1
+    echo "Downloading $IMAGE_URL"
+    if ! as_user curl -fL -o "$part" "$IMAGE_URL"; then
+        as_user rm -f -- "${part:?}"
+        exit 1
+    fi
+    actual=$(sha256sum < "$part" | cut -d' ' -f1)
+    if [ "$actual" != "$IMAGE_SHA256" ]; then
+        as_user rm -f -- "${part:?}"
+        echo "The download of $IMAGE_URL has sha256 $actual, not $IMAGE_SHA256 as expected; it is not used." >&2
+        exit 1
+    fi
+    as_user mv -- "$part" "$BASE_IMAGE" || exit 1
+}
+# The osinfo id for virt-install: the image's, or linux2024 where the host's osinfo-db
+# does not know it (virt-install stops at an unknown id)
+image_osinfo() {
+    # One line per OS, its aliases after commas: "debian13, debiantrixie"
+    if virt-install --osinfo list 2> /dev/null | sed 's/, */\n/g' | grep -qxF -- "$IMAGE_OSINFO"; then
+        echo "$IMAGE_OSINFO"
+    else
+        echo "virt-install on this host does not know $IMAGE_OSINFO; it is told linux2024 instead" >&2
+        echo linux2024
+    fi
+}
 # The VM's SSH host key is generated here once and installed by cloud-init, so the
 # VM's identity is known before the first connection and survives re-creation
 HOSTKEY=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.hostkey
@@ -891,12 +996,15 @@ named after the branch, unless set with: $PROG use VM
                     * marks the one of this checkout
   use [VM|--clear]  set the VM of this checkout, instead of the one named after the
                     branch (e.g. to keep a VM across branches); without VM: show it
-  create [--no-wait] [--no-agent]
+  create [--no-wait] [--no-agent] [--image SPEC]
                     download base image, create and start the VM; shares this checkout
                     at $DEVVM_WORKSPACE_ROOT/<folder> unless DEVVM_SHARE_WORKSPACE=0, and DEVVM_MOUNTS;
-                    then waits for it (as wait) and takes snapshot "clean", unless --no-wait
+                    then waits for it (as wait) and takes snapshot "clean", unless --no-wait.
+                    --image SPEC names the guest (default: DEVVM_IMAGE, $DEVVM_IMAGE): a
+                    short name of $HERE/images, or a cloud image's URL
+                    $IMAGE_FORM
   create --from REMOTE [--commit REV] [--work REMOTE] [--branch BRANCH] [-y]
-         [--trust-unread-definition] [--agent|--no-agent]
+         [--trust-unread-definition] [--agent|--no-agent] [--image SPEC]
                     with -n VM: a VM from a Git remote, without a checkout here. Asks once
                     whether you trust the remote's .devvm/ (it runs on this workstation),
                     again when it changed; the work repository (default: REMOTE) is
@@ -1827,14 +1935,15 @@ create_vm_from_definition() {
 }
 
 create_from_remote() {
-    local from='' rev='' work='' branch='' yes='' unread='' kind='' args=("$@") hint=() a
+    local from='' rev='' work='' branch='' yes='' unread='' kind='' image='' args=("$@") hint=() a
     while [ $# -gt 0 ]; do
         case $1 in
-            --from|--commit|--work|--branch)
+            --from|--commit|--work|--branch|--image)
                 [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 1; } ;;
         esac
         case $1 in
             --from) from=$2; shift 2 ;;
+            --image) image=$2; shift 2 ;;
             --commit) rev=$2; shift 2 ;;
             --work) work=$2; shift 2 ;;
             --branch) branch=$2; shift 2 ;;
@@ -1851,6 +1960,9 @@ create_from_remote() {
         echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
         exit 1
     fi
+    # The image is checked before anything is fetched, and kept with the definition; the
+    # definition's DEVVM_IMAGE applies without it
+    [ -z "$image" ] || image_entry "$image" || exit 1
     # Start-up reads no .devvm/ of the current folder for create --from; never go on if it did
     [ -z "$CWD_PROJECT_READ" ] || { echo "Internal error: the current folder's .devvm/ was read" >&2; exit 1; }
     # The kind, from the options and site.env alone, recorded for the create of the
@@ -1989,7 +2101,7 @@ create_from_remote() {
     as_user mkdir "$FROM_TMP_DIR/.devvm" || exit 1
     [ -z "$tree" ] || definition_write "$entries" "$FROM_TMP_DIR/.devvm" || exit 1
     printf '%s\n' "# Where devvm create --from took the definition of $DEVVM_VM_NAME. Read by devvm, never sourced." \
-        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "agent=$agent" "date=$(date -Is)" |
+        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "agent=$agent" "image=$image" "date=$(date -Is)" |
         as_user tee "$FROM_TMP_DIR/source" > /dev/null || exit 1
     if [ -n "$how" ]; then
         defs_lock
@@ -2206,6 +2318,19 @@ create_kind() {   # SO_FAR OPTION
     echo "$2"
 }
 
+# The variables that chose the Debian image before DEVVM_IMAGE are no longer read: one
+# that is set stops create, so that a project does not get another guest unnoticed
+image_old_settings() {
+    local v
+    for v in DEVVM_IMAGE_BASE_URL DEVVM_IMAGE_RELEASE DEVVM_IMAGE_VARIANT DEVVM_OS_VARIANT; do
+        if [ -n "${!v+x}" ]; then
+            echo "$v (from $(setting_origin "$v")) is no longer read: the guest is chosen with DEVVM_IMAGE=debian:13," >&2
+            echo "another short name of $IMAGES_FILE, or a URL (README, \"The guest's image\"). Nothing was made." >&2
+            exit 1
+        fi
+    done
+}
+
 # Set by cmd_create for an agent machine; not from the environment
 CREATE_AGENT=''
 # Set by cmd_create once its own virt-install has returned with success
@@ -2214,7 +2339,7 @@ CREATE_DEFINED=''
 MARK_PENDING=''
 
 cmd_create() {
-    local no_wait='' kind='' a
+    local no_wait='' kind='' a image=$DEVVM_IMAGE
     for a; do
         [ "$a" != --from ] || { create_from_remote "$@"; return; }
     done
@@ -2223,6 +2348,10 @@ cmd_create() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --no-wait) no_wait=1 ;;
+            --image)
+                [ $# -ge 2 ] || { echo "--image needs a SPEC: a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2; exit 1; }
+                image=$2
+                shift ;;
             --agent|--no-agent) kind=$(create_kind "$kind" "$1") || exit 1 ;;
             -n|--vm) echo "Unknown option for create: $1; -n goes before the command: $PROG -n ${2:-NAME} create" >&2; exit 1 ;;
             *) echo "Unknown option for create: $1" >&2; exit 1 ;;
@@ -2249,6 +2378,10 @@ cmd_create() {
         exit 1
     fi
     [ -z "$CREATE_AGENT" ] || DEVVM_SHARE_WORKSPACE=0
+    # The image of create --from --image, kept with the stored definition
+    [ -z "$DEF_DIR" ] || [ -z "$(definition_field image)" ] || image=$(definition_field image)
+    image_old_settings
+    image_entry "$image" || exit 1
     create_lock
     if virsh dominfo "$DEVVM_VM_NAME" &>/dev/null; then
         echo "VM $DEVVM_VM_NAME already exists" >&2
@@ -2258,6 +2391,8 @@ cmd_create() {
     create_size
     check_limits
     ensure_network
+    local osinfo
+    osinfo=$(image_osinfo)
     echo "Creating $DEVVM_VM_NAME: $DEVVM_VCPUS vCPUs, $DEVVM_RAM_MB MB RAM, $DEVVM_DISK_GB GB disk"
     plan_mounts
     print_shares
@@ -2275,21 +2410,7 @@ cmd_create() {
             fs_opts+=(--filesystem "type=mount,accessmode=passthrough,driver.type=virtiofs,source.dir=${FS_SRC[i]},target.dir=${FS_TAG[i]}${FS_RO[i]:+,readonly=yes}")
         done
     fi
-    as_user mkdir -p "$BASE_DIR"
-
-    if [ ! -f "$BASE_DIR/$IMAGE_FILE" ]; then
-        # Each step with its own check, also where errexit is off: an image that does not
-        # match its checksum is never installed
-        as_user curl -fL -o "$BASE_DIR/$IMAGE_FILE.part" "$IMAGE_URL/$IMAGE_FILE" || exit 1
-        as_user curl -fL -o "$BASE_DIR/SHA512SUMS" "$IMAGE_URL/SHA512SUMS" || exit 1
-        if ! (cd "$BASE_DIR" &&
-            grep " $IMAGE_FILE\$" SHA512SUMS | sed "s|$IMAGE_FILE\$|$IMAGE_FILE.part|" |
-            sha512sum -c -); then
-            echo "The download of $IMAGE_FILE does not match SHA512SUMS of $IMAGE_URL; it is not used. Run create again to download it again." >&2
-            exit 1
-        fi
-        as_user mv "$BASE_DIR/$IMAGE_FILE.part" "$BASE_DIR/$IMAGE_FILE" || exit 1
-    fi
+    image_download
 
     # Copy-on-write overlay, the base image stays untouched
     if [ -e "$DISK" ]; then
@@ -2327,11 +2448,11 @@ cmd_create() {
     write_known_hosts
 
     NEW_DISK=$DISK
-    as_user qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_DIR/$IMAGE_FILE" "$DISK" "${DEVVM_DISK_GB}G"
+    as_user qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_IMAGE" "$DISK" "${DEVVM_DISK_GB}G"
     # Checked here, not left to errexit, which is off where create is called in a condition
     # (pipefail: the status is virt-install's)
     if ! virt-install --name "$DEVVM_VM_NAME" --vcpus "$DEVVM_VCPUS" --memory "$DEVVM_RAM_MB" \
-        --cpu host-passthrough --osinfo "$DEVVM_OS_VARIANT" \
+        --cpu host-passthrough --osinfo "$osinfo" \
         --disk path="$DISK",bus=virtio \
         --network network="$DEVVM_NETWORK",model=virtio \
         --cloud-init "user-data=$ci_dir/user-data,meta-data=$ci_dir/meta-data,disable=on" \
@@ -2963,7 +3084,8 @@ cmd_ls() {
 
 cmd_prune() {
     local keep=() disk img backing
-    keep+=("$(realpath -m "$BASE_DIR/$IMAGE_FILE")")
+    # The image of the current setting, if it names one
+    if image_entry "$DEVVM_IMAGE" 2> /dev/null; then keep+=("$(realpath -m "$BASE_IMAGE")"); fi
     # Every VM disk in the pool is an overlay; keep what it is backed by. Paths are
     # canonicalised, a plain string compare could miss the image in use.
     for disk in "$DEVVM_POOL_DIR"/*.qcow2; do

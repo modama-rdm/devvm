@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v shellcheck > /dev/null || { echo "  shellcheck is not installed" >&2; exit 1; }
 # -x: follow the files that the scripts source, relative to the repository root
-files=(devvm install.sh guest/*.sh .devvm/*.sh .githooks/* tests/*.sh tests/unit/*.sh tests/e2e/*.sh)
+files=(devvm install.sh tools/image-entry guest/*.sh .devvm/*.sh .githooks/* tests/*.sh tests/unit/*.sh tests/e2e/*.sh)
 # One shellcheck per file, as many at a time as there are processors: each test file sources
 # devvm, so one run over all files takes about five times as long
 if printf '%s\0' "${files[@]}" | xargs -0 -n 1 -P "$(nproc)" shellcheck -x; then

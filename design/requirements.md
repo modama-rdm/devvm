@@ -224,7 +224,13 @@ From the owner, in the sessions [S]:
 - Host: Linux x86_64 (the current state, not a requirement) [owner, 2026-11-04] with KVM and libvirt (`qemu:///system`). Debian 13 and Ubuntu 26.04
   work; live snapshots of a VM with a share fail with Ubuntu 24.04's virtiofsd and QEMU.
   [6837c1e, fd65f74]
-- Guest: Debian 13 cloud image (amd64) with Docker. [e11fd57, code]
+- Guest: Debian 13 cloud image (amd64) with Docker by default [e11fd57, code]; any
+  release of Debian, Ubuntu LTS and Rocky in the distributor's standard support, chosen
+  with `--image` or `DEVVM_IMAGE`, a short name of the table `images` or a cloud image's
+  URL with its checksum ("support both as a host and as a guest all supported stable
+  versions of Debian, Ubuntu and Rocky … an option to insert a parameter or URL to
+  specify the guest") [owner, round 136 of Werkstatt's record, item 361; Werkstatt's
+  change `distros`]. The other families' packages: in progress on the branch `distros`.
 - About 100 GB of disk per VM in the pool directory. [README]
 - Nested VMs work (devvm's own development and its e2e test). [9671719]
 
