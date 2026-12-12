@@ -40,6 +40,37 @@ error: internal error: Network is already in use by interface eth0"
 
 # A base image with a wrong checksum: tests/unit/image.sh
 
+# Two creates at once (Werkstatt makes machines in parallel): virt-install of a user on
+# qemu:///system uploads the cloud-init ISO into a pool of libvirt's, and two at once fail
+# with "pool 'boot-scratch' already exists" or "has asynchronous jobs running" (hallway
+# test of Werkstatt's change "distros", 2026-12-12). devvm runs one virt-install at a time
+# per pool; the stub fails as libvirt does when a second one runs during the first.
+test_two_creates_at_once_run_virt_install_one_after_the_other() {
+    . "$DEVVM"
+    stub_create
+    virt-install() {
+        [ "$*" != "--osinfo list" ] || return 0
+        mkdir "$TMP/virt-install-running" 2> /dev/null ||
+            { echo "ERROR    pool 'boot-scratch' already exists" >&2; return 1; }
+        sleep 1
+        rmdir "$TMP/virt-install-running"
+    }
+    create_named() {   # NAME
+        local DEVVM_VM_NAME=$1 DISK=$TMP/pool/$1.qcow2 HOSTKEY=$TMP/pool/$1.hostkey \
+            KNOWN_HOSTS=$TMP/pool/$1.known_hosts
+        cmd_create --no-wait
+    }
+    local name pids=()
+    for name in one two; do
+        create_named "$name" > "$TMP/out-$name" 2>&1 &
+        pids+=("$!")
+    done
+    for name in one two; do
+        wait "${pids[0]}" || fail "create of $name: $(cat "$TMP/out-$name")"
+        pids=("${pids[@]:1}")
+    done
+}
+
 # create --no-wait as the script runs it, with errexit on (assert_fails would switch it
 # off); it must fail, its output is in $TMP/out
 create_fails() {

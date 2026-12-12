@@ -2519,6 +2519,25 @@ create_lock() {
     flock -n "$CREATE_LOCK_FD" ||
         { echo "Another create of $DEVVM_VM_NAME is running; nothing was made." >&2; exit 1; }
 }
+# One virt-install at a time per pool, held only while it runs: virt-install of a user on
+# qemu:///system uploads the cloud-init ISO into libvirt's pool of /var/lib/libvirt/boot,
+# which the first one defines as "boot-scratch"; two at once fail with "pool 'boot-scratch'
+# already exists", or "has asynchronous jobs running" when one refreshes the pool during
+# the other's upload (virt-install 5.0, virtinst/install/volumeupload.py; hallway test of
+# Werkstatt's change "distros", 2026-12-12). Runs of virt-install outside devvm, or of
+# devvm with another pool, are not covered.
+VIRT_INSTALL_LOCK_FD=''
+virt_install_lock() {
+    local f=$DEVVM_POOL_DIR/virt-install.lock
+    [ ! -L "$f" ] || { echo "$f is a link; devvm locks only a file of its own there. Remove the link." >&2; exit 1; }
+    as_user touch "$f"
+    exec {VIRT_INSTALL_LOCK_FD}< "$f"
+    if ! flock -n "$VIRT_INSTALL_LOCK_FD"; then
+        echo "Waiting for another create's virt-install"
+        flock "$VIRT_INSTALL_LOCK_FD" || exit 1
+    fi
+}
+virt_install_unlock() { exec {VIRT_INSTALL_LOCK_FD}<&-; }
 remove_unmarked_vm() {
     local names
     virsh destroy "$DEVVM_VM_NAME" &> /dev/null || true
@@ -2679,6 +2698,7 @@ cmd_create() {
     as_user qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_IMAGE" "$DISK" "${DEVVM_DISK_GB}G"
     # Checked here, not left to errexit, which is off where create is called in a condition
     # (pipefail: the status is virt-install's)
+    virt_install_lock
     if ! virt-install --name "$DEVVM_VM_NAME" --vcpus "$DEVVM_VCPUS" --memory "$DEVVM_RAM_MB" \
         --cpu host-passthrough --osinfo "$osinfo" \
         --disk path="$DISK",bus=virtio \
@@ -2692,6 +2712,7 @@ cmd_create() {
         echo "virt-install failed; $DEVVM_VM_NAME was not made by this run" >&2
         exit 1
     fi
+    virt_install_unlock
     CREATE_DEFINED=1   # this run's virt-install made the VM
     NEW_DISK=   # the VM exists now, and destroy removes its disk
     if [ -n "$CREATE_AGENT" ]; then

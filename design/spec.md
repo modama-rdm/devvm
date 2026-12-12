@@ -175,6 +175,13 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    `--osinfo` of step 3,
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
    and for shares `memoryBacking` memfd/shared plus one virtiofs filesystem per share.
+   One `virt-install` at a time per pool (`flock` on `<pool>/virt-install.lock`, held
+   only while it runs; a second create says it waits): as a user on `qemu:///system`,
+   virt-install uploads the cloud-init ISO into libvirt's pool `boot-scratch`
+   (`/var/lib/libvirt/boot`), and two at once failed with "pool 'boot-scratch' already
+   exists" on a fresh host, or "has asynchronous jobs running" [hallway test of
+   Werkstatt's change `distros`, 2026-12-12; Werkstatt makes machines in parallel].
+   virt-install runs outside devvm, or with another pool, are not held back.
 7. Record the shared workspace (`host`, `guest`) in libvirt metadata
    (`https://devvm.invalid/1`); commands later read it to tell shared from unshared VMs.
 8. `wait`, then snapshot `clean`, then print the next steps for interactive work and

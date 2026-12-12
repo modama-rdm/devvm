@@ -593,7 +593,9 @@ For an agent machine:
   name gets a new one; `create` never takes a host key left by an earlier VM of that
   name. The file `DEVVM_POOL_DIR/<vm>.create.lock` stays in the pool after `destroy`; it
   is harmless: a running `create` of that name holds it, which is why `destroy` does not
-  remove it.
+  remove it. Likewise `DEVVM_POOL_DIR/virt-install.lock`: creates run at once, but
+  their `virt-install` steps one after the other, since two at once fail in libvirt's
+  pool `boot-scratch`.
 
 What holds against a project's files: a plain assignment in the stored definition or a
 checkout's `.devvm/` (`config.env`, `commands.sh`) cannot change the mark, its
