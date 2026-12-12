@@ -813,6 +813,57 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   of the remote command is `setup-dev`'s.
 - I8: no git identity, no token but I4's, nothing of `guest/setup-dev.sh`.
 
+## Machines in containers (F16)
+
+The decisions are numbered as in Werkstatt's change `containers` (`design.md` there),
+which gives each its source; the principal's words are rounds 136 and 137 of Werkstatt's
+decision record.
+
+- **Backend** (decision 1): `create --backend B`, else `DEVVM_BACKEND`, libvirt by
+  default. `create --from` records it in the stored definition's `source` (`backend=`),
+  from the option or `DEVVM_BACKEND` as start-up read it, so that a remote's `.devvm/`
+  does not choose where its machine runs.
+- **Lookup** (decision 2): at start-up, with the mark, devvm asks Podman, Docker and
+  libvirt for the name (`machine_find`); a name held twice stops devvm. Only containers
+  with the label `devvm.machine=1` count. A tool that is not installed (exit 127) is
+  skipped; one that does not answer is skipped and named under `ls`. Where libvirt's
+  prerequisites are missing but Podman or Docker is installed, devvm goes on without
+  libvirt (`LIBVIRT_OFF`), and `create --backend libvirt` prints libvirt's hint.
+- **Address** (decision 3): sshd's port 22 published on `127.0.0.1` with a port the tool
+  picks, read with `podman/docker port` at every connection (Docker picks a new one at each
+  start); `vm_ssh` and `vm_git` add `-p PORT`. Not `exec`, which would bypass sshd and its
+  checks.
+- **No systemd** (round 137, items 366 and 367): `tini` is PID 1 and runs `devvm-start`,
+  which runs `cloud-init init --local` and `init` before sshd and the config and final
+  stages beside it, then `exec sshd -D`; later starts run sshd only. `tini` comes from the
+  image, not from the tools' `--init`: Podman's needs `catatonit` on the host (probe
+  P-B7). No added capability. The generated `setup.sh` mounts nothing and runs no
+  `systemctl`; volume folders are given to the user (`own_vol`).
+- **Image** (decision 5): `container/Containerfile` on `docker.io/library/debian:13`,
+  tagged `localhost/devvm-debian-13:<first 12 of the sha256 of Containerfile and
+  devvm-start>`, labelled `devvm.image=1`, built with the backend's tool when missing.
+  Other distributions come with the short-name table of Werkstatt's change `distros`.
+- **Seed** (decision 6): user-data without `hostname:` and with `preserve_hostname: true`
+  (cloud-init cannot set a container's hostname and reports it as an error otherwise),
+  meta-data without `local-hostname`, a first `bootcmd` that removes the user Podman
+  writes into `/etc/passwd` for `--userns=keep-id` (`podman create` has no
+  `--passwd=false`); copied with `podman/docker cp` into the created container, then
+  started; `devvm-start` deletes `user-data` (it holds the private host key) after the init
+  stages.
+- **Run options:** `--hostname NAME`, `-p 127.0.0.1::22`, `--cpus`, `--memory NNNm`,
+  labels `devvm.machine`, `devvm.agent`, `devvm.gpu`, `devvm.workspace.host/guest`,
+  `devvm.volumes`; Podman adds `--userns=keep-id --user 0:0`. Mounts as `-v`; volumes as
+  named volumes `NAME-VOLUME`.
+- **Commands** (decisions 9, 10): `status` shows backend, image, kind, state, address,
+  cores and memory, GPU, workspace; `-v` adds the tool's `inspect`. `start`, `stop` use the
+  tool (stop: SIGTERM through tini, the tool's 10 s). `destroy` removes the container, its
+  volumes, `known_hosts`, an agent machine's host key and a stored definition.
+  `snapshot`, `reset`, `save` and `test` without `--no-reset` are refused in one line that
+  names the machine, its backend and what to do instead.
+- **GPU** (decision 12): Docker `--gpus all` after `docker info` lists the runtime
+  `nvidia`; Podman `--device nvidia.com/gpu=all` after `nvidia-ctk cdi list` names it.
+  Refused for libvirt.
+
 ## Privileges
 
 - `setup` makes the pool searchable by others (`o+x`) and walks the folders above it
@@ -972,3 +1023,8 @@ Things the sources do not settle; the answers belong here once decided.
    that holds the destination. Is a bound wanted, and which?
 10. `cp`: uellue-bot/devvm#5 asks for a note on `sshfs` in the README; left out, because
     nobody has tried it.
+11. Containers (F16), on a lean: `test` on a container is refused without `--no-reset`
+    (Werkstatt's question Q2); `--gpu` takes all GPUs, none by index until a host has two;
+    a tool that is installed but does not answer is skipped, not a stop (it cannot reach
+    its machines either). A second long-running service in a container would need a
+    supervisor; the principal named supervisord as the option then (round 137).

@@ -151,6 +151,19 @@ free to do all of that, while its mistakes must not hit the host [README].
   fork to a VM since that happens quite often"; Werkstatt's change
   w2-several-repositories, D4 and D5, question 6: "sounds about right!"]
 
+- **F16 Machines in containers.** `create --backend podman|docker` (or `DEVVM_BACKEND`)
+  makes the machine a container; libvirt stays the default, and the backend is fixed for
+  the machine's life. Afterwards the same commands work ("A switch specified in `create`
+  for werkstatt and devvm, and after that it works the same"); `ls -a` lists all machines
+  with their backend; a name is unique across the three. What containers do not offer
+  (snapshots, `reset`, `save`, `test` with a reset, Docker inside) is refused with what
+  to do instead. An agent machine may be a container, and the documentation says that a
+  container shares the host's kernel and that Docker's daemon runs as root. No systemd in
+  a container and no added capability, Podman and Docker alike. `create --gpu` gives a
+  container the host's NVIDIA GPUs; not yet for VMs. [the principal in Werkstatt's
+  decision record, round 136, items 361 to 365 (leans 76, 77, 79), and round 137, items
+  366 and 367 ("yes I'd say so"); Werkstatt's change `containers`; uellue-bot/devvm#29]
+
 ## Non-functional requirements
 
 - **N1 The VM protects the host system.** No host credentials go into the VM, except a
@@ -196,7 +209,10 @@ free to do all of that, while its mistakes must not hit the host [README].
   signed with Docker's key as devvm ships it (`cloud-init/docker-ce-rhel.asc`);
   in `setup-dev` on Rocky, EPEL and CRB for xdotool and ImageMagick. Both accepted by
   the owner [round 137 of Werkstatt's record, item 373; Werkstatt's change `distros`,
-  decisions 8 and 10].
+  decisions 8 and 10]. Optional, each only for its backend (F16): Podman or Docker
+  on the host, the NVIDIA Container Toolkit for `--gpu`; in the container image, Debian's
+  `tini`, `openssh-server`, `sudo`, `cloud-init`, `iproute2`. [Werkstatt's change
+  `containers`, decision 14; flagged in uellue-bot/werkstatt#108]
 - **N8 Tested**: lint, unit tests without VMs, and an end-to-end test with real VMs,
   also in CI on a KVM runner. New behaviour comes with tests. A test that skips in CI
   while CI reports success is a defect. The e2e test includes `setup-dev`, accepting the
@@ -250,6 +266,10 @@ From the owner, in the sessions [S]:
   specify the guest") [owner, round 136 of Werkstatt's record, item 361; Werkstatt's
   change `distros`]. Probe P1 made a guest of each of the six names with ssh, sudo, a
   share and Docker; Rocky 10 guests lack Xvfb and xdotool [round 137, item 369].
+  A container: an image built from `docker.io/library/debian:13`, without systemd or
+  Docker (F16).
+- Containers: tried with rootless Podman 5.4.2 and Docker 26.1.5 on Debian 13, cgroup v2
+  (Werkstatt's research `design/research/containers-gpu-2026-12.md`, probes P-B1 to P-B7).
 - About 100 GB of disk per VM in the pool directory. [README]
 - Nested VMs work (devvm's own development and its e2e test). [9671719]
 
