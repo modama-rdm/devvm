@@ -1,0 +1,19 @@
+# The image of a devvm machine in a container (Podman or Docker), built by devvm create
+# from the distribution's own image. No systemd: tini is PID 1 and runs devvm-start, which
+# runs cloud-init's stages on the first start and then sshd in the foreground (Werkstatt's
+# change "containers", decisions 4 and 5; the principal, round 137).
+ARG BASE=docker.io/library/debian:13
+FROM ${BASE}
+RUN if command -v apt-get > /dev/null; then \
+        export DEBIAN_FRONTEND=noninteractive && apt-get update && \
+        apt-get install -y --no-install-recommends tini openssh-server sudo cloud-init iproute2 ca-certificates && \
+        rm -rf /var/lib/apt/lists/*; \
+    else \
+        echo "devvm: the base image has no apt-get; devvm builds machines from Debian-family images only so far" >&2; \
+        exit 1; \
+    fi && \
+    rm -f /etc/ssh/ssh_host_* && \
+    mkdir -p /var/lib/cloud/seed/nocloud
+COPY devvm-start /usr/local/sbin/devvm-start
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/sbin/devvm-start"]

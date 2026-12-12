@@ -1,0 +1,596 @@
+#!/bin/bash
+# Machines in containers (Werkstatt's change "containers"): create --backend podman|docker,
+# the lookup of a name across libvirt, Podman and Docker, ls with the column BACKEND,
+# the address on 127.0.0.1 with a published port, status, start, stop, destroy, prune,
+# the refusals of what containers do not offer, the agent mark as a label, --gpu and the
+# prerequisites per backend. Podman, Docker and libvirt are stubs that keep their state in
+# files under $TMP; they are exported functions, so that devvm run as a command sees them.
+# shellcheck disable=SC1090,SC2016,SC2030,SC2031,SC2034,SC2317  # SC2317: stubs, called indirectly
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/../lib.sh"
+
+VM=ctr-vm
+
+# A container tool: $TMP/ctr/TOOL/c/NAME/ per container (labels, state, the arguments of
+# create, the seed copied in), images in $TMP/ctr/TOOL/images, every call in
+# $TMP/ctr/TOOL/calls. A tool without its folder is not installed (exit 127, as the
+# shell's); the file "unreachable" in its folder makes it fail as a daemon it cannot
+# reach; "runtimes" is what docker info says.
+ctr() {
+    local t=$1 d c a k f n
+    shift
+    d=$TMP/ctr/$t
+    [ -d "$d" ] || return 127
+    echo "$*" >> "$d/calls"
+    if [ -e "$d/unreachable" ]; then echo "permission denied while trying to connect to the daemon" >&2; return 1; fi
+    case $1 in
+        --version) echo "$t version 0" ;;
+        ps)
+            f=${*: -1}
+            for c in "$d"/c/*; do
+                if [ ! -d "$c" ] || ! grep -qx devvm.machine=1 "$c/labels"; then continue; fi
+                case $f in
+                    '{{.Names}}') basename "$c" ;;
+                    '{{.Image}}') cat "$c/image" ;;
+                esac
+            done ;;
+        inspect)
+            f=$3 n=$4 c=$d/c/$4
+            [ -d "$c" ] || { echo "Error: no such container $n" >&2; return 125; }
+            case $f in
+                '{{.State.Status}}') cat "$c/state" ;;
+                *Config.Labels*) k=${f#*\"}; k=${k%%\"*}; sed -n "s/^$k=//p" "$c/labels" ;;
+                *Mounts*) cat "$c/binds" ;;
+                *NanoCpus*) cat "$c/size" ;;
+                *Config.Image*) cat "$c/image" ;;
+                *) cat "$c/args" ;;
+            esac ;;
+        create)
+            shift
+            n='' c=''
+            local args=("$@") i
+            for ((i = 0; i < ${#args[@]}; i++)); do
+                case ${args[i]} in
+                    --name) n=${args[i + 1]} ;;
+                esac
+            done
+            c=$d/c/$n
+            mkdir -p "$c"
+            printf '%s\n' "$*" > "$c/args"
+            : > "$c/labels"; : > "$c/binds"
+            for ((i = 0; i < ${#args[@]}; i++)); do
+                case ${args[i]} in
+                    --label) echo "${args[i + 1]}" >> "$c/labels" ;;
+                    -v) a=${args[i + 1]}; [[ ${a%%:*} != /* ]] || echo "devvm ${a%%:*}" >> "$c/binds" ;;
+                esac
+            done
+            echo "${args[-1]}" > "$c/image"
+            echo created > "$c/state"
+            echo 0123abcd ;;
+        cp) c=$d/c/${3%%:*}; mkdir -p "$c/seed"; cp -r "$2" "$c/seed/" ;;
+        start) [ ! -e "$d/fail-start" ] || { echo "Error: start failed" >&2; return 125; }
+               echo running > "$d/c/$2/state" ;;
+        stop) echo exited > "$d/c/$2/state" ;;
+        unpause) echo running > "$d/c/$2/state" ;;
+        rm) rm -rf "${d:?}/c/${*: -1}" ;;
+        port) [ "$(cat "$d/c/$2/state")" != running ] || echo "127.0.0.1:4022" ;;
+        volume) ;;
+        image) [ "$2" = inspect ] && grep -qxF -- "$3" "$d/images" ;;
+        build) echo "${*: -1}" > /dev/null; k=''
+               for a; do [ "$k" != -t ] || echo "$a" >> "$d/images"; k=$a; done ;;
+        images) cat "$d/images" ;;
+        rmi) grep -vxF -- "$2" "$d/images" > "$d/images.new" || true; mv "$d/images.new" "$d/images" ;;
+        info) cat "$d/runtimes" 2> /dev/null || echo '{"runc":{}}' ;;
+    esac
+}
+ctr_stub() {   # TOOLS that are installed
+    local t
+    # Here, not at the top: setup_env defines them as tools that are not installed
+    podman() { ctr podman "$@"; }
+    docker() { ctr docker "$@"; }
+    for t; do mkdir -p "$TMP/ctr/$t/c"; touch "$TMP/ctr/$t/images" "$TMP/ctr/$t/calls"; done
+    export -f ctr podman docker
+    export TMP
+}
+# A container made as create makes it
+container() {   # TOOL NAME [LABEL...]
+    local c=$TMP/ctr/$1/c/$2
+    mkdir -p "$c"
+    printf '%s\n' devvm.machine=1 "${@:3}" > "$c/labels"
+    echo running > "$c/state"
+    echo localhost/devvm-debian-13:x > "$c/image"
+    echo "2000000000 2147483648" > "$c/size"
+    : > "$c/binds"
+}
+
+# libvirt: the VMs in $TMP/vms, no metadata; with the prerequisites of a host that has
+# libvirt, unless LIBVIRT=no
+libvirt_stub() {
+    touch "$TMP/vms"
+    virsh() {
+        case $1 in -c) shift 2 ;; esac
+        case $1 in
+            list) cat "$TMP/vms" ;;
+            dominfo) grep -qxF -- "$2" "$TMP/vms" ;;
+            metadata) echo "error: metadata not found: Requested metadata element is not present" >&2; return 1 ;;
+            domstate) echo running ;;
+            domifaddr) echo " vnet0 52:54:00:00:00:01 ipv4 192.0.2.1/24" ;;
+            snapshot-list) ;;
+        esac
+    }
+    if [ "${LIBVIRT:-}" = no ]; then
+        id() { if [ "${1:-}" = -nG ]; then echo users; else command id "$@"; fi; }
+        getent() { if [ "$*" = "group libvirt" ]; then return 2; else command getent "$@"; fi; }
+        export -f virsh id getent
+        return
+    fi
+    id() { if [ "${1:-}" = -nG ]; then echo "users libvirt"; else command id "$@"; fi; }
+    getent() { if [ "$*" = "group libvirt" ]; then echo "libvirt:x:120:"; else command getent "$@"; fi; }
+    virt-install() { echo "unit test: the real virt-install was reached" >&2; exit 97; }
+    qemu-img() { echo "unit test: the real qemu-img was reached" >&2; exit 97; }
+    curl() { echo "unit test: a download was reached: $*" >&2; exit 97; }
+    export -f virsh id getent virt-install qemu-img curl
+}
+
+# devvm as a command; output in $TMP/out, status in RC
+run_devvm() {
+    RC=0
+    bash "$DEVVM" "$@" > "$TMP/out" 2>&1 < /dev/null || RC=$?
+}
+
+# ssh: the real ssh -G (devvm checks what it would forward), the connection a stub
+ssh_stub() {
+    ssh() {
+        local a
+        for a; do [ "$a" != -G ] || exec /usr/bin/ssh "$@"; done
+        echo "ssh $*" >> "$TMP/connected"
+    }
+    export -f ssh
+    echo "ssh-ed25519 AAAA test" > "$TMP/pool/$VM.hostkey.pub"
+}
+
+# What create of a container needs beyond the tools: the stubs of what follows it
+create_stubs() {
+    DEVVM_SHARE_WORKSPACE=0
+    cmd_wait() { echo "waited"; }
+}
+
+# --- The backend, and one name space (decisions 1 and 2)
+
+test_an_unknown_backend_is_refused() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    assert_fails cmd_create --backend lxc
+    assert_contains "$(cat "$TMP/out")" "--backend takes libvirt, podman or docker"
+    DEVVM_BACKEND=lxc
+    assert_fails cmd_create
+    assert_contains "$(cat "$TMP/out")" "DEVVM_BACKEND"
+    [ ! -s "$TMP/ctr/podman/calls" ] || assert_not_contains "$(cat "$TMP/ctr/podman/calls")" create
+}
+
+# E94: a name that libvirt holds is not taken by a container
+test_a_name_of_a_vm_is_refused_for_a_container() {
+    ctr_stub docker
+    libvirt_stub
+    echo $VM > "$TMP/vms"
+    . "$DEVVM" -n $VM
+    create_stubs
+    assert_fails cmd_create --backend docker
+    assert_contains "$(cat "$TMP/out")" "$VM exists already, as a libvirt VM"
+    assert_not_contains "$(cat "$TMP/ctr/docker/calls")" create
+}
+
+test_a_name_of_a_container_is_refused_for_a_vm() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM
+    . "$DEVVM" -n $VM
+    assert_fails cmd_create
+    assert_contains "$(cat "$TMP/out")" "$VM exists already, as a Podman container"
+}
+
+test_a_name_in_libvirt_and_a_container_stops_devvm() {
+    ctr_stub podman
+    libvirt_stub
+    echo $VM > "$TMP/vms"
+    container podman $VM
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "devvm went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "both a libvirt VM"
+}
+
+test_a_name_in_podman_and_docker_stops_devvm() {
+    ctr_stub podman docker
+    libvirt_stub
+    container podman $VM
+    container docker $VM
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "devvm went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "both Podman and Docker"
+}
+
+# A container without devvm's label is not devvm's
+test_containers_without_the_label_are_not_listed() {
+    ctr_stub podman
+    libvirt_stub
+    container podman other
+    : > "$TMP/ctr/podman/c/other/labels"
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls"
+    assert_not_contains "$(cat "$TMP/out")" "other"
+}
+
+# E90: one table, with the column BACKEND
+test_ls_lists_vms_and_containers_in_one_table() {
+    ctr_stub podman docker
+    libvirt_stub
+    echo b-vm > "$TMP/vms"
+    container podman a-pod
+    container docker c-dock
+    echo exited > "$TMP/ctr/docker/c/c-dock/state"
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    grep -q "^  VM  *BACKEND  *STATE" "$TMP/out" || fail "no header with BACKEND: $(cat "$TMP/out")"
+    grep -q "^  a-pod  *podman  *running  *127.0.0.1:4022" "$TMP/out" || fail "podman row: $(cat "$TMP/out")"
+    grep -q "^  b-vm  *libvirt  *running  *192.0.2.1" "$TMP/out" || fail "libvirt row: $(cat "$TMP/out")"
+    grep -q "^  c-dock  *docker  *shut off" "$TMP/out" || fail "docker row: $(cat "$TMP/out")"
+    # Sorted by name across the backends
+    assert_eq "$(sed -n '2,4s/^  \([a-z-]*\).*/\1/p' "$TMP/out" | paste -sd' ')" "a-pod b-vm c-dock" "order"
+}
+
+# A tool that is installed but does not answer is named under the table
+test_ls_names_a_tool_it_cannot_ask() {
+    ctr_stub podman docker
+    libvirt_stub
+    container podman a-pod
+    touch "$TMP/ctr/docker/unreachable"
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "a-pod"
+    assert_contains "$(cat "$TMP/out")" "Docker did not answer"
+}
+
+# E99: a host with Podman and without libvirt
+test_ls_on_a_host_without_libvirt() {
+    ctr_stub podman
+    LIBVIRT=no libvirt_stub
+    container podman a-pod
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "a-pod"
+    assert_contains "$(cat "$TMP/out")" "libvirt: not asked"
+    # Commands on the container need no libvirt either
+    run_devvm -n a-pod ip
+    assert_eq "$RC" 0 "ip: $(cat "$TMP/out")"
+    assert_eq "$(cat "$TMP/out")" "127.0.0.1:4022"
+}
+
+# E99, task 2.7: libvirt's prerequisites where libvirt is used
+test_a_vm_on_a_host_without_libvirt_names_what_is_missing() {
+    ctr_stub podman
+    LIBVIRT=no libvirt_stub
+    run_devvm -n $VM create --backend libvirt
+    [ "$RC" != 0 ] || fail "create went on"
+    assert_contains "$(cat "$TMP/out")" "sudo usermod -aG libvirt"
+    # And the old message where no backend is there at all
+    rm -r "$TMP/ctr/podman"
+    run_devvm ls -a
+    [ "$RC" != 0 ] || fail "ls went on without any backend"
+    assert_contains "$(cat "$TMP/out")" "sudo usermod -aG libvirt"
+}
+
+test_a_backend_that_is_not_installed_is_named() {
+    ctr_stub docker
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    assert_fails cmd_create --backend podman
+    assert_contains "$(cat "$TMP/out")" "Podman is not installed"
+    touch "$TMP/ctr/docker/unreachable"
+    assert_fails cmd_create --backend docker
+    assert_contains "$(cat "$TMP/out")" "Docker does not answer"
+    assert_contains "$(cat "$TMP/out")" "group docker"
+}
+
+# --- create (decisions 3 to 8, 10)
+
+test_create_makes_a_podman_container() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_SHARE_WORKSPACE=1 DEVVM_VCPUS=2 DEVVM_RAM_MB=2048
+    DEVVM_MOUNTS='source=cache,target=/var/cache/x,type=volume'
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    local c=$TMP/ctr/podman/c/$VM args
+    args=$(cat "$c/args")
+    for a in "--name $VM" "--hostname $VM" "--userns=keep-id --user 0:0" "-p 127.0.0.1::22" \
+        "--cpus 2" "--memory 2048m" "--label devvm.machine=1" \
+        "-v $TMP/repo:/workspaces/repo" "-v $VM-cache:/var/cache/x"; do
+        assert_contains "$args" "$a"
+    done
+    assert_not_contains "$args" "devvm.agent"
+    assert_not_contains "$args" "SYS_ADMIN"
+    assert_not_contains "$args" "privileged"
+    assert_contains "$(cat "$c/labels")" "devvm.workspace.guest=/workspaces/repo"
+    # The image is built once, from devvm's Containerfile
+    assert_contains "$(cat "$TMP/ctr/podman/calls")" "build"
+    assert_contains "$(cat "$TMP/ctr/podman/calls")" "$HERE/container/Containerfile"
+    # The seed: copied in before the first start, without hostname, with the host key
+    grep -n '' "$TMP/ctr/podman/calls" | grep -q ":cp .*:start\|cp " || fail "no cp: $(cat "$TMP/ctr/podman/calls")"
+    [ "$(grep -n '^cp ' "$TMP/ctr/podman/calls" | cut -d: -f1)" -lt "$(grep -n '^start ' "$TMP/ctr/podman/calls" | cut -d: -f1)" ] ||
+        fail "started before the seed was copied: $(cat "$TMP/ctr/podman/calls")"
+    local ud
+    ud=$(cat "$c"/seed/user-data)
+    assert_not_contains "$ud" "
+hostname:"
+    assert_contains "$ud" "preserve_hostname: true"
+    assert_contains "$ud" "userdel"
+    assert_contains "$ud" "ed25519_private"
+    assert_not_contains "$(cat "$c"/seed/meta-data)" "local-hostname"
+    # The setup script mounts nothing and needs no systemd; the volume goes to the user
+    local setup
+    setup=$(sed -n 's/^    content: //p' <<< "$ud" | head -n 1 | base64 -d)
+    assert_not_contains "$setup" "mount_fs devvm"
+    assert_not_contains "$setup" "systemctl"
+    assert_contains "$setup" "own_vol /var/cache/x"
+    # No copy of the seed with the private key stays on the host
+    [ -z "$(find "$TMP" -path "$TMP/ctr" -prune -o -name user-data -print)" ] || fail "a user-data stayed on the host"
+    assert_contains "$out" "waited"
+    assert_contains "$out" "no disk size"
+    assert_not_contains "$out" 'snapshot "clean"'
+    assert_not_contains "$out" "DEVVM_DISK_GB"
+}
+
+test_create_makes_a_docker_container_without_extra_privileges() {
+    ctr_stub docker
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(DEVVM_BACKEND=docker cmd_create 2>&1) || fail "create failed: $out"
+    args=$(cat "$TMP/ctr/docker/c/$VM/args")
+    assert_contains "$args" "-p 127.0.0.1::22"
+    assert_not_contains "$args" "--userns"
+    for a in SYS_ADMIN privileged cgroupns apparmor; do assert_not_contains "$args" "$a"; done
+}
+
+test_the_image_is_reused() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    podman rm -f $VM > /dev/null
+    : > "$TMP/ctr/podman/calls"
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_not_contains "$(cat "$TMP/ctr/podman/calls")" "build"
+}
+
+# Decision 10: no Docker inside a container, said by create
+test_docker_packages_are_left_out_of_a_container() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_PACKAGES="git docker.io curl docker-compose docker-buildx"
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "left out docker.io docker-compose docker-buildx"
+    ud=$(cat "$TMP/ctr/podman/c/$VM"/seed/user-data)
+    assert_contains "$ud" "  - curl"
+    assert_not_contains "$ud" "docker.io"
+}
+
+# A start that fails leaves no container behind, so that create can be run again
+test_a_failed_create_removes_its_container() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    touch "$TMP/ctr/podman/fail-start"
+    assert_fails cmd_create --backend podman
+    [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "the container is left"
+}
+
+# The size of a container: cores and memory, no disk; the site's disk limit is not in the way
+test_a_container_has_no_disk_size() {
+    ctr_stub podman
+    libvirt_stub
+    echo DEVVM_MAX_DISK_GB=10 >> "$HOME/.config/devvm/site.env"
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_not_contains "$out" "disk:"
+}
+
+# --- Using a container (decisions 3 and 9)
+
+test_ip_ssh_and_git_use_the_published_port() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM
+    ssh_stub
+    run_devvm -n $VM ip
+    assert_eq "$(cat "$TMP/out")" "127.0.0.1:4022"
+    run_devvm -n $VM ssh true
+    assert_eq "$RC" 0 "ssh: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/connected")" "-p 4022 dev@127.0.0.1"
+    . "$DEVVM" -n $VM
+    env() { echo "env $*" >> "$TMP/connected"; }
+    vm_git fetch "dev@127.0.0.1:repo"
+    assert_contains "$(tail -n 1 "$TMP/connected")" "-p 4022"
+}
+
+test_a_stopped_container_has_no_address() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    echo exited > "$TMP/ctr/docker/c/$VM/state"
+    run_devvm -n $VM ip
+    [ "$RC" != 0 ] || fail "ip went on"
+    assert_contains "$(cat "$TMP/out")" "$VM is shut off, see: devvm start"
+}
+
+test_status_of_a_container() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM devvm.gpu=all
+    run_devvm -n $VM status
+    assert_eq "$RC" 0 "status: $(cat "$TMP/out")"
+    for a in "Backend:    Podman container" "State:      running" "IP:         127.0.0.1:4022" \
+        "Size:       2 cores, 2048 MB memory" "GPU:        all" "Snapshots:  not offered for containers"; do
+        assert_contains "$(cat "$TMP/out")" "$a"
+    done
+}
+
+test_start_and_stop_a_container() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    . "$DEVVM" -n $VM
+    probe_ssh() { echo ok; }
+    out=$(cmd_stop 2>&1) || fail "stop failed: $out"
+    assert_eq "$(cat "$TMP/ctr/docker/c/$VM/state")" exited "state after stop"
+    assert_contains "$out" "$VM is shut off"
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_eq "$(cat "$TMP/ctr/docker/c/$VM/state")" running "state after start"
+    assert_contains "$out" "$VM is up, at 127.0.0.1:4022"
+    out=$(cmd_start 2>&1)
+    assert_contains "$out" "already running"
+}
+
+test_destroy_removes_the_container_and_its_volumes() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM devvm.volumes=$VM-cache
+    : > "$TMP/pool/$VM.known_hosts"
+    : > "$TMP/pool/$VM.hostkey"
+    run_devvm -n $VM destroy -y
+    assert_eq "$RC" 0 "destroy: $(cat "$TMP/out")"
+    [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "the container is left"
+    assert_contains "$(cat "$TMP/ctr/podman/calls")" "volume rm $VM-cache"
+    [ ! -e "$TMP/pool/$VM.known_hosts" ] || fail "known_hosts is left"
+    [ -e "$TMP/pool/$VM.hostkey" ] || fail "the host key of an ordinary machine went"
+}
+
+test_prune_removes_devvm_images_no_container_uses() {
+    ctr_stub podman
+    LIBVIRT=no libvirt_stub
+    container podman $VM
+    printf '%s\n' localhost/devvm-debian-13:x localhost/devvm-debian-13:old > "$TMP/ctr/podman/images"
+    run_devvm -n $VM prune
+    assert_eq "$RC" 0 "prune: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "delete podman image localhost/devvm-debian-13:old"
+    assert_contains "$(cat "$TMP/out")" "keep   podman image localhost/devvm-debian-13:x"
+    assert_eq "$(cat "$TMP/ctr/podman/images")" localhost/devvm-debian-13:x "images left"
+}
+
+# --- What containers do not offer (decision 10; E92, E93)
+
+test_snapshots_reset_and_save_are_refused() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM
+    for cmd in snapshot "snapshot -l" reset save; do
+        # shellcheck disable=SC2086  # the command's words
+        run_devvm -n $VM $cmd
+        [ "$RC" != 0 ] || fail "$cmd went on"
+        assert_contains "$(cat "$TMP/out")" "$VM is a Podman container:"
+        assert_contains "$(cat "$TMP/out")" "devvm create --backend libvirt"
+    done
+}
+
+test_test_without_no_reset_is_refused() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    . "$DEVVM" -n $VM
+    DEVVM_TEST_COMMAND=true
+    assert_fails cmd_test
+    assert_contains "$(cat "$TMP/out")" "$VM is a Docker container: it cannot be reset"
+    assert_contains "$(cat "$TMP/out")" "test --no-reset"
+    vm_workspace() { echo /workspaces/repo; }
+    vm_ssh() { echo "ssh $*"; }
+    out=$(cmd_test --no-reset 2>&1) || fail "test --no-reset failed: $out"
+    assert_contains "$out" 'cd\ /workspaces/repo\ \&\&\ true'
+}
+
+# --- Agent machines in containers (decision 11, E95)
+
+test_the_agent_mark_is_a_label_read_at_start_up() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM devvm.agent=1
+    ssh_stub
+    echo DEVVM_SSH_FORWARD_AGENT=1 >> "$HOME/.config/devvm/site.env"
+    run_devvm -n $VM ssh -A true
+    [ "$RC" != 0 ] || fail "ssh -A went on"
+    assert_contains "$(cat "$TMP/out")" "$VM is an agent machine"
+    [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
+    run_devvm -n $VM status
+    assert_contains "$(cat "$TMP/out")" "Kind:       agent machine"
+}
+
+test_an_unreadable_label_stops_devvm() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM devvm.agent=1
+    # The list answers, the read of the labels fails
+    ctr() {
+        if [ "$2" = inspect ]; then echo "Error: storage is broken" >&2; return 125; fi
+        [ "$1" = podman ] || return 127
+        shift
+        [ "$1" != ps ] || echo ctr-vm
+    }
+    export -f ctr
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "status went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Cannot read whether $VM is an agent machine"
+}
+
+test_create_from_a_remote_records_the_backend() {
+    ctr_stub docker
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    assert_fails create_from_remote --from https://example.invalid/r --backend lxc
+    assert_contains "$(cat "$TMP/out")" "--backend takes libvirt, podman or docker"
+}
+
+# --- GPU (decision 12; E97 by stub, E98)
+
+test_gpu_is_refused_for_a_vm() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    assert_fails cmd_create --gpu
+    assert_contains "$(cat "$TMP/out")" "not offered for libvirt machines yet"
+}
+
+test_gpu_with_docker_needs_the_nvidia_runtime() {
+    ctr_stub docker
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    assert_fails cmd_create --backend docker --gpu
+    assert_contains "$(cat "$TMP/out")" "nvidia-ctk runtime configure --runtime=docker"
+    [ ! -e "$TMP/ctr/docker/c/$VM" ] || fail "a container was made"
+    echo '{"nvidia":{"path":"nvidia-container-runtime"},"runc":{}}' > "$TMP/ctr/docker/runtimes"
+    out=$(cmd_create --backend docker --gpu 2>&1) || fail "create failed: $out"
+    assert_contains "$(cat "$TMP/ctr/docker/c/$VM/args")" "--gpus all"
+    assert_contains "$(cat "$TMP/ctr/docker/c/$VM/labels")" "devvm.gpu=all"
+}
+
+test_gpu_with_podman_needs_a_cdi_specification() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    nvidia-ctk() { return 127; }
+    assert_fails cmd_create --backend podman --gpu
+    assert_contains "$(cat "$TMP/out")" "nvidia-ctk cdi generate"
+    nvidia-ctk() { echo "INFO Found 2 CDI devices"; echo nvidia.com/gpu=0; echo nvidia.com/gpu=all; }
+    out=$(cmd_create --backend podman --gpu 2>&1) || fail "create failed: $out"
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM/args")" "--device nvidia.com/gpu=all"
+}
+
+run_tests

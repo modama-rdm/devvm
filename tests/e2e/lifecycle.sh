@@ -95,7 +95,7 @@ EOF
     # tee would hide create's exit status: take it from PIPESTATUS
     "$DEVVM" create 2>&1 | tee "$TMP/create.log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || fail "devvm create failed"
-    "$DEVVM" ls | grep -q "^\* $name *running" || fail "ls does not show $name running"
+    "$DEVVM" ls | grep -q "^\* $name *libvirt *running" || fail "ls does not show $name running"
 
     step "the command create prints to watch cloud-init"
     out=$(sed -n 's/.*To watch: //p' "$TMP/create.log")
@@ -234,7 +234,7 @@ EOF
     # /dev/shm is in RAM: it survives only a restore, not a boot
     "$DEVVM" ssh "echo in-ram > /dev/shm/mark"
     "$DEVVM" save
-    "$DEVVM" ls | grep -q "^\* $name *saved " || fail "ls does not show $name saved"
+    "$DEVVM" ls | grep -q "^\* $name *libvirt *saved " || fail "ls does not show $name saved"
     assert_contains "$("$DEVVM" status)" "State:      saved"
     rc=0
     "$DEVVM" ssh true > "$TMP/saved-ssh.log" 2>&1 || rc=$?

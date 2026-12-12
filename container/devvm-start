@@ -1,0 +1,21 @@
+#!/bin/sh
+# Started by tini as the machine's only process tree (no systemd). On the first start,
+# cloud-init's stages provision the machine from the seed that devvm create copied to
+# /var/lib/cloud/seed/nocloud: the two init stages before sshd (they make the user and
+# install the host key), the config and final stages (packages, runcmd, the project's
+# provisioning) beside it, so that `devvm wait` sees them through `cloud-init status
+# --wait` as in a VM. A later start runs sshd only. The output is in
+# /var/log/cloud-init-output.log, as in a VM.
+set -u
+done_file=/var/lib/devvm/provisioned
+if [ ! -e "$done_file" ]; then
+    mkdir -p /var/lib/devvm
+    : > "$done_file"
+    cloud-init init --local > /dev/null 2>&1
+    cloud-init init > /dev/null 2>&1
+    # The seed holds the machine's private host key; cloud-init has installed it
+    rm -f /var/lib/cloud/seed/nocloud/user-data
+    { cloud-init modules --mode=config; cloud-init modules --mode=final; } > /dev/null 2>&1 &
+fi
+mkdir -p /run/sshd
+exec /usr/sbin/sshd -D -e
