@@ -1,21 +1,44 @@
 #!/bin/sh
-# Started by tini as the machine's only process tree (no systemd). On the first start,
-# cloud-init's stages provision the machine from the seed that devvm create copied to
+# Started by tini as the machine's only process tree (no systemd). cloud-init's stages
+# provision the machine from the seed that devvm create copied to
 # /var/lib/cloud/seed/nocloud: the two init stages before sshd (they make the user and
 # install the host key), the config and final stages (packages, runcmd, the project's
 # provisioning) beside it, so that `devvm wait` sees them through `cloud-init status
-# --wait` as in a VM. A later start runs sshd only. The output is in
-# /var/log/cloud-init-output.log, as in a VM.
+# --wait` as in a VM. Each group of stages runs at every start until it has finished, not
+# only begun, so that a machine stopped or killed half-way gets its host key and a
+# cloud-init status that ends; cloud-init's own per-instance records skip each module that
+# had begun, the cut-off one included, which the output log then says (Werkstatt's change
+# "containers", review 1, finding 3). Once both have finished, a start runs sshd only. The output is in
+# /var/log/cloud-init-output.log, as in a VM. DEVVM_START_ROOT stands for / in devvm's
+# unit tests only.
 set -u
-done_file=/var/lib/devvm/provisioned
-if [ ! -e "$done_file" ]; then
-    mkdir -p /var/lib/devvm
-    : > "$done_file"
+root=${DEVVM_START_ROOT:-}
+state=$root/var/lib/devvm
+mkdir -p "$state"
+host_key() { ls "$root"/etc/ssh/ssh_host_*_key > /dev/null 2>&1; }
+if [ ! -e "$state/init-done" ]; then
     cloud-init init --local > /dev/null 2>&1
     cloud-init init > /dev/null 2>&1
-    # The seed holds the machine's private host key; cloud-init has installed it
-    rm -f /var/lib/cloud/seed/nocloud/user-data
-    { cloud-init modules --mode=config; cloud-init modules --mode=final; } > /dev/null 2>&1 &
+    if host_key; then
+        : > "$state/init-done"
+        # The seed holds the machine's private host key; cloud-init has installed it
+        rm -f "$root/var/lib/cloud/seed/nocloud/user-data"
+    fi
 fi
-mkdir -p /run/sshd
-exec /usr/sbin/sshd -D -e
+if ! host_key; then
+    echo "devvm-start: no SSH host key, so sshd cannot start: cloud-init's init stages did not install it (its log: /var/log/cloud-init.log in the machine's files). They run again at the next start (devvm start); if that does not help, remove the machine and make it again (devvm destroy, then create)." >&2
+    exit 1
+fi
+if [ ! -e "$state/final-done" ]; then
+    if [ -e "$state/final-begun" ]; then
+        # cloud-init runs each module once per instance, and a module that had begun counts
+        # as run: what the stop cut off is not done again, and cloud-init status reports the
+        # restart as a recoverable error, which devvm wait shows
+        echo "devvm-start: the machine was stopped while cloud-init's config and final stages ran; they run again now, but a module that had begun (such as the project's provisioning) is not repeated. Check its output above, or make the machine again (devvm destroy, then create)." \
+            >> "$root/var/log/cloud-init-output.log"
+    fi
+    : > "$state/final-begun"
+    { cloud-init modules --mode=config; cloud-init modules --mode=final; : > "$state/final-done"; } > /dev/null 2>&1 &
+fi
+mkdir -p "$root/run/sshd"
+exec "$root/usr/sbin/sshd" -D -e

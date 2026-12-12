@@ -2830,9 +2830,18 @@ container_state() {   # TOOL NAME
         *) echo "shut off" ;;
     esac
 }
-# 127.0.0.1:PORT, where the tool publishes the container's sshd; empty when it is not
-# running. Read every time: Docker gives a new port at each start (probe P-B7).
+# Where the host reaches the container's sshd, empty when it is not running: for Podman
+# 127.0.0.1:PORT, where it publishes port 22; for Docker the container's address on its
+# own network. Read every time.
 container_addr() {   # TOOL NAME
+    local ip
+    if [ "$1" = docker ]; then
+        # Docker: the machine's address on its own network, port 22, as the host reaches
+        # it; nothing is published (review 1, finding 2, the principal's item 90)
+        ip=$(ctool docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$2" 2> /dev/null || true)
+        [[ ! $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || echo "$ip:22"
+        return 0
+    fi
     ctool "$1" port "$2" 22/tcp 2> /dev/null | grep -m 1 '^127\.0\.0\.1:[0-9]*$' || true
 }
 # require_ip for a container: its address, or why there is none
@@ -2929,8 +2938,11 @@ container_create_cleanup() {   # SEED_DIR
         ctool "$CREATE_CONTAINER" rm -f "$DEVVM_VM_NAME" > /dev/null 2>&1 || true
         echo "Removed the container $DEVVM_VM_NAME that this run made: no machine was left behind." >&2
     fi
+    if [ -n "$NETWORK_MADE" ]; then
+        ctool docker network rm "devvm-$DEVVM_VM_NAME" > /dev/null 2>&1 || true
+    fi
 }
-CONTAINER_MADE=''
+CONTAINER_MADE='' NETWORK_MADE=''
 
 # create for --backend podman|docker (decisions 2 to 8, 10 to 12)
 container_create() {   # TOOL NO_WAIT GPU
@@ -2950,6 +2962,17 @@ container_create() {   # TOOL NO_WAIT GPU
     check_limits
     echo "Creating $DEVVM_VM_NAME as a $(tool_word "$tool") container: $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory (no disk size: its files live in $(tool_word "$tool")'s storage)"
     plan_mounts
+    # -v SRC:DST[:ro] splits at ':', and a target ending in :U or :z would be read as the
+    # tool's options (Podman's U chowns the source on the host): such paths are refused
+    # (review 1, finding 5)
+    local p
+    for p in "${FS_SRC[@]}" "${FS_TGT[@]}" "${VOL_TGT[@]}"; do
+        case $p in
+            *:*|*,*)
+                echo "$(vm_text "$(fit "$p")") cannot be shared into a container: its path holds ':' or ','. Nothing was made." >&2
+                exit 1 ;;
+        esac
+    done
     print_shares
     # No Docker inside a container (decision 10)
     for pkg in $DEVVM_PACKAGES; do
@@ -2963,8 +2986,18 @@ container_create() {   # TOOL NO_WAIT GPU
         DEVVM_PACKAGES=${kept[*]}
     fi
     image=$(container_image "$tool")
-    args=(--name "$DEVVM_VM_NAME" --hostname "$DEVVM_VM_NAME" -p 127.0.0.1::22
+    args=(--name "$DEVVM_VM_NAME" --hostname "$DEVVM_VM_NAME"
         --cpus "$DEVVM_VCPUS" --memory "${DEVVM_RAM_MB}m" --label devvm.machine=1)
+    # Podman (rootless) publishes sshd on 127.0.0.1 only. Docker would open a published
+    # port to every interface that routes to its bridge, whatever address it is bound to
+    # (its DOCKER chain): instead the machine gets a network of its own, without traffic
+    # between containers, and no published port; the host reaches it at its address, the
+    # LAN and libvirt's VMs do not (probe of review 1, finding 2; the principal's item 90)
+    if [ "$tool" = docker ]; then
+        args+=(--network "devvm-$DEVVM_VM_NAME")
+    else
+        args+=(-p 127.0.0.1::22)
+    fi
     # Rootless Podman: the host user's uid is the same number inside, root is the
     # container's own (probe P-B1); Docker has no user namespace, the uids are the host's
     [ "$tool" != podman ] || args+=(--userns=keep-id --user 0:0)
@@ -2984,7 +3017,8 @@ container_create() {   # TOOL NO_WAIT GPU
 
     # The seed holds the machine's private host key: made in a folder of its own, copied
     # into the container before its first start, and removed (decision 6)
-    ci_dir=$(mktemp -d)
+    # The user's, also under sudo: the tool's cp runs as the user (review 1, finding 4)
+    ci_dir=$(as_user mktemp -d)
     # shellcheck disable=SC2064  # expanded now: ci_dir is local
     trap "container_create_cleanup '$ci_dir'" EXIT
     if [ -n "$CREATE_AGENT" ]; then
@@ -2994,10 +3028,16 @@ container_create() {   # TOOL NO_WAIT GPU
     if [ ! -f "$HOSTKEY" ]; then
         as_user ssh-keygen -q -t ed25519 -N '' -C "$DEVVM_VM_NAME host key" -f "$HOSTKEY"
     fi
-    (umask 077; container_user_data > "$ci_dir/user-data"
-     render "$HERE/cloud-init/meta-data.tmpl" | grep -v '^local-hostname:' > "$ci_dir/meta-data")
+    container_user_data | as_user tee "$ci_dir/user-data" > /dev/null
+    render "$HERE/cloud-init/meta-data.tmpl" | grep -v '^local-hostname:' | as_user tee "$ci_dir/meta-data" > /dev/null
     write_known_hosts
 
+    if [ "$tool" = docker ]; then
+        NETWORK_MADE=1
+        ctool docker network create -o com.docker.network.bridge.enable_icc=false --label devvm.machine=1 \
+            "devvm-$DEVVM_VM_NAME" > /dev/null ||
+            { NETWORK_MADE=''; echo "Docker could not make the network devvm-$DEVVM_VM_NAME; nothing was made" >&2; exit 1; }
+    fi
     CONTAINER_MADE=1
     ctool "$tool" create "${args[@]}" "$image" > /dev/null ||
         { CONTAINER_MADE=''; echo "$(tool_word "$tool") could not make the container; nothing was made" >&2; exit 1; }
@@ -3006,7 +3046,7 @@ container_create() {   # TOOL NO_WAIT GPU
     rm -rf -- "${ci_dir:?}"
     ctool "$tool" start "$DEVVM_VM_NAME" > /dev/null ||
         { echo "$(tool_word "$tool") could not start $DEVVM_VM_NAME" >&2; exit 1; }
-    CONTAINER_MADE=''
+    CONTAINER_MADE='' NETWORK_MADE=''
 
     local addr
     addr=$(require_ip)
@@ -3036,6 +3076,10 @@ container_destroy() {   # [-y]
     for v in ${vols//,/ }; do
         ctool "$tool" volume rm "$v" > /dev/null || echo "Cannot remove the volume $v of $DEVVM_VM_NAME: $tool volume rm $v" >&2
     done
+    if [ "$tool" = docker ]; then
+        ctool docker network rm "devvm-$DEVVM_VM_NAME" > /dev/null 2>&1 ||
+            echo "Cannot remove the network devvm-$DEVVM_VM_NAME: docker network rm devvm-$DEVVM_VM_NAME" >&2
+    fi
     rm -f "$KNOWN_HOSTS"
     [ -z "$agent" ] || as_user rm -f -- "${HOSTKEY:?}" "$HOSTKEY.pub"
     [ -z "$DEF_DIR" ] || as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.definition"
@@ -3329,8 +3373,13 @@ probe_ssh() {   # TRIES
                 fi
                 echo interactive; return ;;
         esac
-        if { is_container && [ "$(vm_state)" = "shut off" ]; } ||
-            { ! is_container && [ "$(virsh domstate "$DEVVM_VM_NAME")" = "shut off" ]; }; then
+        if is_container && [ "$(vm_state)" = "shut off" ]; then
+            # Its first process ended: its last words say why (devvm-start's, review 1, finding 3)
+            echo "$DEVVM_VM_NAME is shut off; the last lines of its output ($(tool_word "$(backend)") logs):" >&2
+            ctool "$(backend)" logs --tail 5 "$DEVVM_VM_NAME" 2>&1 | LC_ALL=C tr -c '\012\040-\176' '?' | head -c 2000 >&2
+            return 2
+        fi
+        if ! is_container && [ "$(virsh domstate "$DEVVM_VM_NAME")" = "shut off" ]; then
             echo "$DEVVM_VM_NAME is shut off" >&2; return 2
         fi
         sleep 3

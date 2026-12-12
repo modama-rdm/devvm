@@ -1,12 +1,14 @@
 # The image of a devvm machine in a container (Podman or Docker), built by devvm create
 # from the distribution's own image. No systemd: tini is PID 1 and runs devvm-start, which
 # runs cloud-init's stages on the first start and then sshd in the foreground (Werkstatt's
-# change "containers", decisions 4 and 5; the principal, round 137).
+# change "containers", decisions 4 and 5; the principal, round 137). curl and xz-utils:
+# setup-dev downloads with curl and unpacks Node.js's .tar.xz, and Debian's cloud image has
+# both, its container image neither (the e2e test of setup-dev).
 ARG BASE=docker.io/library/debian:13
 FROM ${BASE}
 RUN if command -v apt-get > /dev/null; then \
         export DEBIAN_FRONTEND=noninteractive && apt-get update && \
-        apt-get install -y --no-install-recommends tini openssh-server sudo cloud-init iproute2 ca-certificates && \
+        apt-get install -y --no-install-recommends tini openssh-server sudo cloud-init iproute2 ca-certificates xz-utils curl && \
         rm -rf /var/lib/apt/lists/*; \
     else \
         echo "devvm: the base image has no apt-get; devvm builds machines from Debian-family images only so far" >&2; \

@@ -63,6 +63,7 @@ EOF
         \"$DEVVM\" destroy -y > /dev/null 2>&1 || true
         $tool rm -f '$name' > /dev/null 2>&1 || true
         $tool volume rm '$name-cache' > /dev/null 2>&1 || true
+        [ $tool != docker ] || docker network rm 'devvm-$name' > /dev/null 2>&1 || true
         ssh-agent -k > /dev/null
         rm -rf '$TMP'" EXIT
 
@@ -73,7 +74,7 @@ EOF
     assert_contains "$out" "Creating $name as a"
     assert_contains "$out" "left out docker.io of DEVVM_PACKAGES"
     assert_contains "$out" "cloud-init done"
-    "$DEVVM" ls -a | grep -q "^\* $name *$tool *running *127\.0\.0\.1:[0-9]" || fail "ls: $("$DEVVM" ls -a)"
+    "$DEVVM" ls -a | grep -q "^\* $name *$tool *running *[0-9.]*:[0-9]" || fail "ls: $("$DEVVM" ls -a)"
 
     step "the user, provisioning, and no systemd"
     out=$("$DEVVM" ssh id -nG)
@@ -82,6 +83,27 @@ EOF
     assert_eq "$("$DEVVM" ssh "cat ~/provisioned")" provisioned "provisioning"
     assert_eq "$("$DEVVM" ssh 'ps -o comm= -p 1')" tini "PID 1"
     "$DEVVM" ssh 'sudo -n true' || fail "no sudo"
+
+    step "ip, status -v and use (E90)"
+    if [ "$tool" = docker ]; then
+        # Review 1, finding 2: its own address, nothing published
+        "$DEVVM" ip | grep -qx '[0-9.]*:22' || fail "ip: $("$DEVVM" ip)"
+        [ -z "$(docker port "$name")" ] || fail "Docker published a port: $(docker port "$name")"
+    else
+        "$DEVVM" ip | grep -qx '127\.0\.0\.1:[0-9]*' || fail "ip: $("$DEVVM" ip)"
+    fi
+    out=$("$DEVVM" status -v)
+    assert_contains "$out" "Backend:    $(tr '[:lower:]' '[:upper:]' <<< "${tool:0:1}")${tool:1} container"
+    "$DEVVM" use "$name" > /dev/null
+    assert_contains "$("$DEVVM" use)" "$name"
+    "$DEVVM" use --clear > /dev/null
+
+    if [ "$tool" = podman ]; then
+        # E90: setup-dev as on a VM; Podman only, to keep the run short (the same commands over ssh)
+        step "setup-dev (E90)"
+        "$DEVVM" setup-dev < /dev/null > "$TMP/setup-dev.log" 2>&1 || fail "setup-dev: $(tail -n 20 "$TMP/setup-dev.log")"
+        "$DEVVM" ssh 'claude --version' > /dev/null || fail "no claude after setup-dev"
+    fi
 
     step "a shared folder and a volume: files of the host user (E91)"
     "$DEVVM" ssh 'touch /data/from-machine /var/cache/e2e/x' || fail "cannot write"
@@ -125,10 +147,61 @@ EOF
     assert_contains "$("$DEVVM" destroy -y)" "Destroyed $name"
     ! "$tool" container exists "$name" 2> /dev/null || fail "the container is left"
     ! "$tool" volume inspect "$name-cache" > /dev/null 2>&1 || fail "the volume is left"
+    [ "$tool" != docker ] || ! docker network inspect "devvm-$name" > /dev/null 2>&1 || fail "the network is left"
 }
 
 test_podman_machine() { lifecycle podman; }
 test_docker_machine() { lifecycle docker; }
+
+# Review 1, finding 3 (b): a machine stopped while its project's provisioning runs: at the
+# next start wait returns, with cloud-init's report of the restart and devvm-start's line
+# in the output log. cloud-init does not repeat the cut-off module (it counts as run once
+# begun, as in a VM), so the provisioning stays unfinished and is said to be.
+test_podman_machine_stopped_during_provisioning() {
+    local name
+    real_tool podman
+    name=devvm-e2e-podman-$RANDOM-main
+    mkdir .devvm
+    printf '%s\n' "DEVVM_VM_PREFIX=${name%main}" DEVVM_BACKEND=podman DEVVM_PACKAGES=git DEVVM_VCPUS=2 \
+        DEVVM_RAM_MB=2048 DEVVM_SHARE_WORKSPACE=0 > .devvm/config.env
+    cat > .devvm/provision.sh <<'EOF'
+#!/bin/bash
+touch ~/begun
+sleep 20
+echo provisioned > ~/provisioned
+EOF
+    chmod +x .devvm/provision.sh
+    git_q add -A
+    git_q commit -q -m project
+    eval "$(ssh-agent -s)" > /dev/null
+    ssh-add -q "$TMP/key"
+    # shellcheck disable=SC2064  # expanded now
+    trap "
+        \"$DEVVM\" destroy -y > /dev/null 2>&1 || true
+        podman rm -f '$name' > /dev/null 2>&1 || true
+        ssh-agent -k > /dev/null
+        rm -rf '$TMP'" EXIT
+
+    step "create --no-wait, then stop while the provisioning runs"
+    "$DEVVM" create --no-wait
+    for _ in $(seq 120); do
+        ! "$DEVVM" ssh 'test -e ~/begun' 2> /dev/null || break
+        sleep 2
+    done
+    "$DEVVM" ssh 'test -e ~/begun' || fail "the provisioning did not begin"
+    "$DEVVM" ssh 'test ! -e ~/provisioned' || fail "the provisioning ended before the stop"
+    "$DEVVM" stop
+
+    step "start, then wait returns and says what happened"
+    "$DEVVM" start
+    local rc=0
+    timeout 300 "$DEVVM" wait > "$TMP/wait.log" 2>&1 || rc=$?
+    [ "$rc" != 124 ] || fail "wait did not return after a stop during provisioning"
+    [ "$rc" != 0 ] || fail "wait reported success for a cut-off provisioning"
+    assert_contains "$(cat "$TMP/wait.log")" "cloud-init reported an error"
+    assert_contains "$("$DEVVM" ssh 'cat /var/log/cloud-init-output.log')" "stopped while cloud-init's config and final stages ran"
+    assert_contains "$("$DEVVM" ssh 'sudo cloud-init status')" "status: done"
+}
 
 # E95: an agent machine with Podman, from a local remote: it shares nothing, ssh -A is
 # refused whatever the site allows, status names it

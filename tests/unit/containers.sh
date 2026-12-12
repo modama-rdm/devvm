@@ -43,6 +43,7 @@ ctr() {
                 *Mounts*) cat "$c/binds" ;;
                 *NanoCpus*) cat "$c/size" ;;
                 *Config.Image*) cat "$c/image" ;;
+                *IPAddress*) [ "$(cat "$c/state")" != running ] || echo 198.51.100.2 ;;
                 *) cat "$c/args" ;;
             esac ;;
         create)
@@ -69,12 +70,13 @@ ctr() {
             echo 0123abcd ;;
         cp) c=$d/c/${3%%:*}; mkdir -p "$c/seed"; cp -r "$2" "$c/seed/" ;;
         start) [ ! -e "$d/fail-start" ] || { echo "Error: start failed" >&2; return 125; }
-               echo running > "$d/c/$2/state" ;;
+               if [ -e "$d/exits-at-start" ]; then echo exited > "$d/c/$2/state"; else echo running > "$d/c/$2/state"; fi ;;
+        logs) cat "$d/exits-at-start" ;;
         stop) echo exited > "$d/c/$2/state" ;;
         unpause) echo running > "$d/c/$2/state" ;;
         rm) rm -rf "${d:?}/c/${*: -1}" ;;
         port) [ "$(cat "$d/c/$2/state")" != running ] || echo "127.0.0.1:4022" ;;
-        volume) ;;
+        volume|network) ;;
         image) [ "$2" = inspect ] && grep -qxF -- "$3" "$d/images" ;;
         build) echo "${*: -1}" > /dev/null; k=''
                for a; do [ "$k" != -t ] || echo "$a" >> "$d/images"; k=$a; done ;;
@@ -311,8 +313,7 @@ test_create_makes_a_podman_container() {
         assert_contains "$args" "$a"
     done
     assert_not_contains "$args" "devvm.agent"
-    assert_not_contains "$args" "SYS_ADMIN"
-    assert_not_contains "$args" "privileged"
+    for a in --cap-add --security-opt --privileged --cgroupns --device SYS_ADMIN; do assert_not_contains "$args" "$a"; done
     assert_contains "$(cat "$c/labels")" "devvm.workspace.guest=/workspaces/repo"
     # The image is built once, from devvm's Containerfile
     assert_contains "$(cat "$TMP/ctr/podman/calls")" "build"
@@ -350,9 +351,15 @@ test_create_makes_a_docker_container_without_extra_privileges() {
     create_stubs
     out=$(DEVVM_BACKEND=docker cmd_create 2>&1) || fail "create failed: $out"
     args=$(cat "$TMP/ctr/docker/c/$VM/args")
-    assert_contains "$args" "-p 127.0.0.1::22"
+    # Review 1, finding 2 (the principal, item 90): a network of its own without traffic
+    # between containers, and no published port, which Docker opens to every interface
+    assert_contains "$args" "--network devvm-$VM"
+    assert_not_contains "$args" "-p 127.0.0.1"
+    assert_contains "$(cat "$TMP/ctr/docker/calls")" "network create -o com.docker.network.bridge.enable_icc=false --label devvm.machine=1 devvm-$VM"
     assert_not_contains "$args" "--userns"
-    for a in SYS_ADMIN privileged cgroupns apparmor; do assert_not_contains "$args" "$a"; done
+    for a in --cap-add --security-opt --privileged --cgroupns --device --gpus SYS_ADMIN apparmor; do
+        assert_not_contains "$args" "$a"
+    done
 }
 
 test_the_image_is_reused() {
@@ -454,9 +461,26 @@ test_start_and_stop_a_container() {
     assert_contains "$out" "$VM is shut off"
     out=$(cmd_start 2>&1) || fail "start failed: $out"
     assert_eq "$(cat "$TMP/ctr/docker/c/$VM/state")" running "state after start"
-    assert_contains "$out" "$VM is up, at 127.0.0.1:4022"
+    assert_contains "$out" "$VM is up, at 198.51.100.2:22"
     out=$(cmd_start 2>&1)
     assert_contains "$out" "already running"
+}
+
+# Review 1, finding 3: a container whose first process ends at once says why
+test_a_container_that_stops_at_start_shows_its_last_words() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM
+    echo exited > "$TMP/ctr/podman/c/$VM/state"
+    echo "devvm-start: no SSH host key, so sshd cannot start" > "$TMP/ctr/podman/exits-at-start"
+    ssh_stub
+    ssh() { local a; for a; do [ "$a" != -G ] || exec /usr/bin/ssh "$@"; done; echo "Connection refused" >&2; return 255; }
+    export -f ssh
+    run_devvm -n $VM start
+    [ "$RC" != 0 ] || fail "start went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "$VM is shut off"
+    assert_contains "$(cat "$TMP/out")" "no SSH host key"
+    assert_contains "$(cat "$TMP/ctr/podman/calls")" "logs --tail 5 $VM"
 }
 
 test_destroy_removes_the_container_and_its_volumes() {
@@ -471,6 +495,24 @@ test_destroy_removes_the_container_and_its_volumes() {
     assert_contains "$(cat "$TMP/ctr/podman/calls")" "volume rm $VM-cache"
     [ ! -e "$TMP/pool/$VM.known_hosts" ] || fail "known_hosts is left"
     [ -e "$TMP/pool/$VM.hostkey" ] || fail "the host key of an ordinary machine went"
+}
+
+# Review 1, finding 2: a Docker machine is reached at its own address, on its network,
+# which destroy and a failed create remove
+test_a_docker_machine_on_its_own_network() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    run_devvm -n $VM ip
+    assert_eq "$(cat "$TMP/out")" "198.51.100.2:22"
+    run_devvm -n $VM destroy -y
+    assert_eq "$RC" 0 "destroy: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/ctr/docker/calls")" "network rm devvm-$VM"
+    . "$DEVVM" -n $VM
+    create_stubs
+    touch "$TMP/ctr/docker/fail-start"
+    assert_fails cmd_create --backend docker
+    assert_contains "$(tail -n 3 "$TMP/ctr/docker/calls")" "network rm devvm-$VM"
 }
 
 test_prune_removes_devvm_images_no_container_uses() {
@@ -596,6 +638,67 @@ test_create_from_a_remote_records_the_backend() {
     . "$DEVVM" -n $VM
     assert_fails create_from_remote --from https://example.invalid/r --backend lxc
     assert_contains "$(cat "$TMP/out")" "--backend takes libvirt, podman or docker"
+    # Review 1, finding 6: the backend reaches the stored definition's source, from the
+    # option and from DEVVM_BACKEND, and the remote's .devvm/ does not choose it
+    git_q init -q -b main "$TMP/r"
+    mkdir "$TMP/r/.devvm"
+    echo 'DEVVM_BACKEND=libvirt' > "$TMP/r/.devvm/config.env"
+    git_q -C "$TMP/r" add -A
+    git_q -C "$TMP/r" commit -q -m one
+    git_q clone -q --bare "$TMP/r" "$TMP/r.git"
+    create_vm_from_definition() { :; }
+    cmd_create --trust-unread-definition --no-agent --from "$TMP/r.git" --work https://example.invalid/w --backend docker \
+        > "$TMP/out" 2>&1 || fail "create --from failed: $(cat "$TMP/out")"
+    assert_eq "$(grep '^backend=' "$TMP/pool/$VM.definition/source")" backend=docker
+    rm -rf "${TMP:?}/pool/$VM.definition"
+    DEVVM_BACKEND=podman cmd_create --trust-unread-definition --no-agent --from "$TMP/r.git" --work https://example.invalid/w \
+        > "$TMP/out" 2>&1 || fail "create --from failed: $(cat "$TMP/out")"
+    assert_eq "$(grep '^backend=' "$TMP/pool/$VM.definition/source")" backend=podman
+}
+
+# The create of a stored definition takes the recorded backend, whatever DEVVM_BACKEND says
+test_the_create_of_a_definition_takes_its_backend() {
+    ctr_stub podman
+    libvirt_stub
+    mkdir -p "$TMP/pool/$VM.definition/.devvm"
+    printf '%s\n' "remote=https://example.invalid/r" "commit=0123456789012345678901234567890123456789" \
+        "work=https://example.invalid/w" "branch=" "repo=w" agent=0 backend=podman > "$TMP/pool/$VM.definition/source"
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_BACKEND=libvirt
+    # The clone in the machine fails here (no sshd); the container is made first
+    out=$(cmd_create 2>&1) || true
+    [ -e "$TMP/ctr/podman/c/$VM/args" ] || fail "no Podman container: $out"
+}
+
+# Review 1, finding 4: under sudo, the seed folder and its files are the user's, whose
+# podman or docker cp reads them
+test_the_seed_is_written_as_the_user() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    as_user() { echo "$1" >> "$TMP/as-user"; "$@"; }
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_contains "$(cat "$TMP/as-user")" mktemp
+    assert_contains "$(cat "$TMP/as-user")" tee
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM/seed/user-data")" "ed25519_private"
+}
+
+# Review 1, finding 5: -v SRC:DST[:ro] cannot hold a ':' (or a ',' for --mount), and a
+# target ending in :U would be taken as Podman's option that chowns the source
+test_a_path_with_a_colon_is_refused_for_a_container() {
+    ctr_stub podman
+    libvirt_stub
+    mkdir -p "$TMP/a:b" "$TMP/plain"
+    . "$DEVVM" -n $VM
+    create_stubs
+    for m in "source=$TMP/a:b,target=/x" "source=$TMP/plain,target=/x:U"; do
+        DEVVM_MOUNTS=$m
+        assert_fails cmd_create --backend podman
+        assert_contains "$(cat "$TMP/out")" "cannot be shared into a container"
+        [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "a container was made for $m"
+    done
 }
 
 # --- GPU (decision 12; E97 by stub, E98)

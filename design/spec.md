@@ -833,10 +833,16 @@ decision record.
   once had let `ssh -A` reach an agent container). Where libvirt's
   prerequisites are missing but Podman or Docker is installed, devvm goes on without
   libvirt (`LIBVIRT_OFF`), and `create --backend libvirt` prints libvirt's hint.
-- **Address** (decision 3): sshd's port 22 published on `127.0.0.1` with a port the tool
-  picks, read with `podman/docker port` at every connection (Docker picks a new one at each
-  start); `vm_ssh` and `vm_git` add `-p PORT`. Not `exec`, which would bypass sshd and its
-  checks.
+- **Address** (decision 3): Podman publishes sshd's port 22 on `127.0.0.1` with a port it
+  picks, read with `podman port` at every connection. Docker publishes nothing: its DOCKER
+  chain accepts traffic to a published port from every interface that routes to the
+  bridge, whatever the bound address (review 1 of Werkstatt's change, finding 2); each
+  Docker machine gets a network `devvm-NAME` of its own (`enable_icc=false`, label
+  `devvm.machine=1`), and devvm connects to the container's address there, port 22, which
+  the host reaches and a forwarded host (the LAN, libvirt's VMs) or another container does
+  not (probe with Docker 26.1.5, FORWARD policy DROP; the principal, 2026-12-12, item 90:
+  "yes, go with your lean"). `destroy` and a failed `create` remove the network. `vm_ssh`
+  and `vm_git` add `-p PORT`. Not `exec`, which would bypass sshd and its checks.
 - **No systemd** (round 137, items 366 and 367): `tini` is PID 1 and runs `devvm-start`,
   which runs `cloud-init init --local` and `init` before sshd and the config and final
   stages beside it, then `exec sshd -D`; later starts run sshd only. `tini` comes from the
@@ -854,10 +860,23 @@ decision record.
   `--passwd=false`); copied with `podman/docker cp` into the created container, then
   started; `devvm-start` deletes `user-data` (it holds the private host key) after the init
   stages.
-- **Run options:** `--hostname NAME`, `-p 127.0.0.1::22`, `--cpus`, `--memory NNNm`,
-  labels `devvm.machine`, `devvm.agent`, `devvm.gpu`, `devvm.workspace.host/guest`,
-  `devvm.volumes`; Podman adds `--userns=keep-id --user 0:0`. Mounts as `-v`; volumes as
-  named volumes `NAME-VOLUME`.
+- **Run options:** `--hostname NAME`, `--cpus`, `--memory NNNm`, labels `devvm.machine`,
+  `devvm.agent`, `devvm.gpu`, `devvm.workspace.host/guest`, `devvm.volumes`; Podman adds
+  `-p 127.0.0.1::22 --userns=keep-id --user 0:0`, Docker `--network devvm-NAME`. Mounts
+  as `-v`; volumes as named volumes `NAME-VOLUME`. A path with `:` or `,` is refused for a
+  container: `-v` splits at `:`, and a target ending in `:U` would be Podman's option that
+  chowns the source (review 1, finding 5; refusing was chosen over `--mount`, as no case
+  has such a path).
+- **Start** (review 1, finding 3): `devvm-start` runs the init stages until the host key
+  is installed and the config and final stages until they have ended, at each start; a
+  stop half-way is said in cloud-init's output log, and cloud-init does not repeat the
+  module that had begun. Without a host key it ends with a message, which `start` and
+  `wait` show from the tool's logs. Under sudo, the seed is written as the user, whose
+  tool copies it (finding 4).
+- **Image base** (review 1, finding 7): taken by its tag, not pinned; the README says how
+  to rebuild on a newer base. `curl` and `xz-utils` are in the image, as in Debian's
+  cloud image, for `setup-dev`.
+- **Not offered:** `create --from … --gpu` (refused as an unknown option; no case yet).
 - **Commands** (decisions 9, 10): `status` shows backend, image, kind, state, address,
   cores and memory, GPU, workspace; `-v` adds the tool's `inspect`. `start`, `stop` use the
   tool (stop: SIGTERM through tini, the tool's 10 s). `destroy` removes the container, its

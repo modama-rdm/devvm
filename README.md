@@ -581,7 +581,11 @@ How it is built:
 - **The image** is built by devvm from `docker.io/library/debian:13` with
   `container/Containerfile` (openssh-server, sudo, cloud-init, tini), once per version of
   that file, as `localhost/devvm-debian-13:<hash>`, with the backend's own tool. `prune`
-  removes devvm's images that no container uses.
+  removes devvm's images that no container uses. The base is taken by its tag, not a
+  checksum, and the image stays as built: like a VM's base image, it does not get the
+  distribution's later updates by itself. To take them, remove devvm's image and the base
+  (`podman rmi localhost/devvm-debian-13:<hash> docker.io/library/debian:13`, or the same
+  with `docker`) once no machine uses it; the next `create` pulls and builds anew.
 - **No systemd.** `tini` is the first process and runs `container/devvm-start`: on the
   first start it runs cloud-init's stages, then `sshd` in the foreground; on later
   starts only `sshd`. The machine needs no added capability or privilege, with Podman and
@@ -592,14 +596,24 @@ How it is built:
   your uid and gid, the packages, the host key, the project's `provision.sh`. It is
   copied into the container before its first start and removed from it once the host
   key is installed. `devvm wait` waits for it as for a VM.
-- **ssh stays the way in:** the container's sshd is published on `127.0.0.1` with a port
-  the tool picks (`devvm ip` prints `127.0.0.1:PORT`; Docker picks a new one at each
-  start). Host key checks and the refusal of agent forwarding are those of a VM.
+- **ssh stays the way in.** With Podman, the container's sshd is published on
+  `127.0.0.1` with a port Podman picks (`devvm ip` prints `127.0.0.1:PORT`). With Docker,
+  nothing is published: Docker would open a published port to every network that routes
+  to its bridge (the LAN, if a host there routes to it, and libvirt's VMs), whatever
+  address the port is bound to. Instead each Docker machine gets a network of its own,
+  `devvm-<machine>`, without traffic between containers, and devvm connects to the
+  container's address there (`devvm ip` prints `ADDRESS:22`, an address of that network), which the host
+  reaches and the LAN, libvirt's VMs and other containers do not (tried with Docker 26.1.5,
+  whose forwarding policy is DROP). A VM behind libvirt's NAT and rootless Podman take no
+  connection from outside either. Host key checks and the refusal of agent forwarding are
+  those of a VM.
 - **Shared folders** are bind mounts and volumes (`type=volume` in `DEVVM_MOUNTS`) are
   the tool's named volumes, `<machine>-<volume>`, removed by `destroy`. With rootless
   Podman, your uid is the same number inside (`--userns=keep-id`); Docker has no user
   namespace, so the user devvm makes inside has your uid. Either way the files you and
-  the machine write belong to you on both sides. No virtiofsd is needed.
+  the machine's user write belong to you on both sides; a file written as root in the
+  machine (with sudo) belongs to root on the host under Docker, and to a uid of your
+  subordinate range under Podman. No virtiofsd is needed.
 - **Size:** `DEVVM_VCPUS` and `DEVVM_RAM_MB` become `--cpus` and `--memory`; there is no
   disk size, a container's files live in the tool's storage.
 
@@ -619,7 +633,12 @@ libraries and `nvidia-smi`; a project takes CUDA from its own packages (pip whee
 example). `status` shows `GPU: all`. `--gpu` is not offered for VMs yet.
 
 **What a container widens:** it shares the host's kernel; with Docker, the daemon runs as
-root, and membership in the group `docker` is as good as root on the host. See
+root, and membership in the group `docker` is as good as root on the host. Whoever can
+route to Docker's bridges reaches a container's ports there: devvm publishes none and puts
+each Docker machine on a network of its own (above), but a port you publish yourself with
+Docker is open that way whatever address you bind it to. With rootless Podman, the
+container sees the host's LAN address (in its `/etc/hosts`, from Podman's network
+helper pasta) but not the host's own `127.0.0.1`. See
 [Agent machines](#agent-machines) for what this means for an agent's machine.
 
 ## Agent machines
