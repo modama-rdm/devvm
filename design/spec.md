@@ -826,7 +826,11 @@ decision record.
 - **Lookup** (decision 2): at start-up, with the mark, devvm asks Podman, Docker and
   libvirt for the name (`machine_find`); a name held twice stops devvm. Only containers
   with the label `devvm.machine=1` count. A tool that is not installed (exit 127) is
-  skipped; one that does not answer is skipped and named under `ls`. Where libvirt's
+  skipped. Which tools answer is asked once at start-up (`container_tools_probe`): one that
+  does not answer then is left out for the whole run and named under `ls`, so that no later
+  lookup finds a machine whose mark start-up did not read; one that answered then and fails
+  later stops devvm, outside `ls` (Werkstatt's review 1 of the change, finding 1: a failure
+  once had let `ssh -A` reach an agent container). Where libvirt's
   prerequisites are missing but Podman or Docker is installed, devvm goes on without
   libvirt (`LIBVIRT_OFF`), and `create --backend libvirt` prints libvirt's hint.
 - **Address** (decision 3): sshd's port 22 published on `127.0.0.1` with a port the tool
@@ -1025,6 +1029,7 @@ Things the sources do not settle; the answers belong here once decided.
     nobody has tried it.
 11. Containers (F16), on a lean: `test` on a container is refused without `--no-reset`
     (Werkstatt's question Q2); `--gpu` takes all GPUs, none by index until a host has two;
-    a tool that is installed but does not answer is skipped, not a stop (it cannot reach
-    its machines either). A second long-running service in a container would need a
+    a tool that is installed but does not answer at start-up is left out for the run, not
+    a stop, so that a host with Docker and a user outside the group docker keeps using its
+    VMs (a lean; within one run the answer holds, see "Lookup"). A second long-running service in a container would need a
     supervisor; the principal named supervisord as the option then (round 137).

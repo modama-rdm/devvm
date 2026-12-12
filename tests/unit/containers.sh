@@ -548,6 +548,48 @@ test_an_unreadable_label_stops_devvm() {
     assert_contains "$(cat "$TMP/out")" "Cannot read whether $VM is an agent machine"
 }
 
+# Review 1, finding 1: a tool that fails once must not let a later lookup find a machine
+# whose mark start-up did not read. Podman's list fails at its Nth call, answers otherwise.
+podman_fails_at() {   # N
+    echo 0 > "$TMP/ps-count"
+    ctr() {
+        local n
+        if [ "$1" = podman ] && [ "$2" = ps ]; then
+            n=$(( $(cat "$TMP/ps-count") + 1 )); echo "$n" > "$TMP/ps-count"
+            if [ "$n" = "$(cat "$TMP/ps-fails-at")" ]; then echo "Error: cannot connect" >&2; return 125; fi
+        fi
+        ctr_real "$@"
+    }
+    echo "$1" > "$TMP/ps-fails-at"
+    export -f ctr ctr_real
+}
+test_a_tool_that_fails_once_does_not_unmark_an_agent_machine() {
+    ctr_stub podman
+    libvirt_stub
+    eval "ctr_real() $(declare -f ctr | tail -n +2)"
+    container podman $VM devvm.agent=1
+    ssh_stub
+    echo DEVVM_SSH_FORWARD_AGENT=1 >> "$HOME/.config/devvm/site.env"
+    local n
+    for n in 1 2 3; do
+        podman_fails_at "$n"
+        rm -f "$TMP/connected"
+        run_devvm -n $VM ssh -A true
+        [ "$RC" != 0 ] || fail "ssh -A went on with the list failing at call $n: $(cat "$TMP/out")"
+        [ ! -e "$TMP/connected" ] || fail "connected with the list failing at call $n: $(cat "$TMP/connected")"
+    done
+    # A failure after start-up stops devvm and says why
+    podman_fails_at 2
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "status went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Podman answered when devvm started and failed now"
+    # A tool that fails at start-up is left out for the whole run: the machine is not found
+    podman_fails_at 1
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "status went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "No VM $VM"
+}
+
 test_create_from_a_remote_records_the_backend() {
     ctr_stub docker
     libvirt_stub

@@ -221,12 +221,40 @@ container_names() {   # TOOL
     fi
     printf '%s\n' "$out" | grep -v '^$' || true
 }
-# The tool whose devvm container is named NAME, or nothing; a name that both tools hold
-# stops devvm
-container_backend() {   # NAME
-    local t names found=()
+# The tools that answered when devvm started (container_tools_probe). One that is installed
+# but did not answer then is left out for the whole run, so that no later lookup finds a
+# machine whose mark start-up did not read (review 1 of the change, finding 1); one that
+# answered then and fails later stops devvm. Unset where devvm is sourced without a
+# command: then every tool is asked, as before.
+CONTAINER_TOOLS_ON=()
+CONTAINER_TOOLS_PROBED=''
+container_tools_probe() {
+    local t rc
+    CONTAINER_TOOLS_ON=()
     for t in "${CONTAINER_TOOLS[@]}"; do
-        names=$(container_names "$t" 2> /dev/null) || continue
+        rc=0
+        container_names "$t" > /dev/null 2>&1 || rc=$?
+        [ "$rc" != 0 ] || CONTAINER_TOOLS_ON+=("$t")
+    done
+    CONTAINER_TOOLS_PROBED=1
+}
+# The tool whose devvm container is named NAME, or nothing; a name that both tools hold
+# stops devvm, and so does a tool that answered at start-up and fails now
+container_backend() {   # NAME
+    local t names found=() tools=("${CONTAINER_TOOLS[@]}") rc
+    [ -z "$CONTAINER_TOOLS_PROBED" ] || tools=("${CONTAINER_TOOLS_ON[@]}")
+    for t in "${tools[@]}"; do
+        rc=0
+        names=$(container_names "$t" 2>&1) || rc=$?
+        case $rc in
+            0) ;;
+            127) continue ;;
+            *)
+                [ -n "$CONTAINER_TOOLS_PROBED" ] || continue
+                echo "$(tool_word "$t") answered when devvm started and failed now; devvm cannot tell where $1 is, and did nothing. It said:" >&2
+                printf '%s\n' "$names" | head -n 3 >&2
+                exit 1 ;;
+        esac
         ! grep -qxF -- "$1" <<< "$names" || found+=("$t")
     done
     if [ ${#found[@]} -gt 1 ]; then
@@ -709,6 +737,7 @@ elif prerequisites_missing; then
         exit 1
     fi
 fi
+[ -n "$NO_COMMAND" ] || container_tools_probe
 # Stops a command that needs libvirt where its prerequisites are missing
 libvirt_required() {
     [ -z "$LIBVIRT_OFF" ] || { prerequisites_hint; exit 1; }
@@ -1366,7 +1395,9 @@ require_repo() {
 
 # The VM must exist: one message instead of libvirt's "failed to get domain"
 vm_exists() {
-    [ -z "$(container_backend "${1:-$DEVVM_VM_NAME}")" ] || return 0
+    local cb
+    cb=$(container_backend "${1:-$DEVVM_VM_NAME}") || exit 1
+    [ -z "$cb" ] || return 0
     [ -z "$LIBVIRT_OFF" ] || return 1
     virsh list --all --name | grep -xF -- "${1:-$DEVVM_VM_NAME}" > /dev/null
 }
