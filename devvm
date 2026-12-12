@@ -3831,7 +3831,8 @@ setup_dev_agent() {   # TOKEN_FILE, may be empty
             { echo "Cannot fetch commit $commit from $remote (${from[remote]}; ${from[commit]})" >&2; exit 1; }
     fi
     defs_unlock
-    if [ "$(defs_git ls-tree --format='%(objectmode) %(objecttype)' "$commit" -- "$script")" != "100755 blob" ]; then
+    # Mode and type from ls-tree's plain output: --format needs git 2.36, Ubuntu 22.04 has 2.34
+    if [ "$(defs_git ls-tree "$commit" -- "$script" | cut -d' ' -f1,2)" != "100755 blob" ]; then
         echo "${from[script]}: $script is not an executable file in commit $commit of $remote" >&2
         exit 1
     fi
