@@ -578,20 +578,29 @@ made (the label `devvm.machine=1`).
 
 How it is built:
 
-- **The image** is built by devvm from `docker.io/library/debian:13` with
-  `container/Containerfile` (openssh-server, sudo, cloud-init, tini), once per version of
-  that file, as `localhost/devvm-debian-13:<hash>`, with the backend's own tool. `prune`
+- **The image** is chosen with `--image` or `DEVVM_IMAGE`, as for a VM: a short name of
+  the table `images` (`debian:13`, `ubuntu:22.04`, `ubuntu:24.04`, `ubuntu:26.04`,
+  `rocky:9`, `rocky:10`) names the distribution's own container image (key `oci`, e.g.
+  `docker.io/rockylinux/rockylinux:9`), or an OCI image reference of a Debian, Ubuntu or
+  Rocky image (`--image docker.io/library/debian:13`) is used as it is; a cloud image's
+  URL is for VMs only. devvm builds the machine's image on it with
+  `container/Containerfile` (openssh-server, sudo, cloud-init, tini, iproute2, curl, xz;
+  cloud-init set to leave the network and the package sources to the image),
+  once per version of that file and base, as `localhost/devvm-<name>:<hash>` (e.g.
+  `localhost/devvm-rocky-9:<hash>`, or `localhost/devvm-oci:<hash>` for a reference), with
+  the backend's own tool. On Rocky 9, tini comes from EPEL, which the image then has
+  enabled; Rocky 10 has no tini, and catatonit from its AppStream takes its place. `prune`
   removes devvm's images that no container uses. The base is taken by its tag, not a
   checksum, and the image stays as built: like a VM's base image, it does not get the
   distribution's later updates by itself. To take them, remove devvm's image and the base
   (`podman rmi localhost/devvm-debian-13:<hash> docker.io/library/debian:13`, or the same
   with `docker`) once no machine uses it; the next `create` pulls and builds anew.
-- **No systemd.** `tini` is the first process and runs `container/devvm-start`: on the
+- **No systemd.** `tini` (catatonit on Rocky 10) is the first process and runs `container/devvm-start`: on the
   first start it runs cloud-init's stages, then `sshd` in the foreground; on later
   starts only `sshd`. The machine needs no added capability or privilege, with Podman and
   Docker alike. Services that need systemd do not run in it; neither does Docker:
-  `create` leaves `docker.io`, `docker-compose` and `docker-buildx` out of
-  `DEVVM_PACKAGES` and says so.
+  `create` leaves `@docker` and Docker's package names out of `DEVVM_PACKAGES` and says
+  so.
 - **Provisioning** is cloud-init's, from the same user-data as for a VM: the user with
   your uid and gid, the packages, the host key, the project's `provision.sh`. It is
   copied into the container before its first start and removed from it once the host
@@ -602,11 +611,27 @@ How it is built:
   to its bridge (the LAN, if a host there routes to it, and libvirt's VMs), whatever
   address the port is bound to. Instead each Docker machine gets a network of its own,
   `devvm-<machine>`, without traffic between containers, and devvm connects to the
-  container's address there (`devvm ip` prints `ADDRESS:22`, an address of that network), which the host
-  reaches and the LAN, libvirt's VMs and other containers do not (tried with Docker 26.1.5,
-  whose forwarding policy is DROP). A VM behind libvirt's NAT and rootless Podman take no
-  connection from outside either. Host key checks and the refusal of agent forwarding are
-  those of a VM.
+  container's address there (`devvm ip` prints `ADDRESS:22`, an address of that network).
+  Who else reaches every port of a Docker machine there (tried with Docker 26.1.5, as
+  Debian 13 ships it, and 29.10.2 from Docker's repository, with libvirt 11.3):
+  - the host itself, and therefore rootless Podman's containers, whose connections leave
+    as the host's;
+  - with Docker 26, libvirt's VMs on a NAT network (libvirt accepts what they send before
+    the forwarding policy applies); Docker 29 blocks them;
+  - hosts of the LAN that route to this host, unless the host's FORWARD policy is DROP.
+    Docker sets that policy when it enables forwarding, unless its option
+    `ip-forward-no-drop` is set (Docker's page "Packet filtering and firewalls"), and
+    another tool on the host may change it; check it with `sudo iptables -S FORWARD`
+    (first line `-P FORWARD DROP`). `create --backend docker` warns when the policy is not
+    DROP, and says how to check when it cannot read it without root;
+  - not other Docker containers, on their networks or on its own.
+  In the other direction, a Docker machine reaches the ports of libvirt's VMs (tried with
+  Docker 26.1.5: Docker accepts what leaves its bridges before libvirt's rules apply).
+  Each Docker network takes a range of Docker's default address pools
+  (`docker network inspect devvm-<machine>` shows it): with many machines, check that
+  none overlaps a network you need (a VPN, a libvirt network), or set
+  `default-address-pools` in Docker's `daemon.json`.
+  Host key checks and the refusal of agent forwarding are those of a VM.
 - **Shared folders** are bind mounts and volumes (`type=volume` in `DEVVM_MOUNTS`) are
   the tool's named volumes, `<machine>-<volume>`, removed by `destroy`. With rootless
   Podman, your uid is the same number inside (`--userns=keep-id`); Docker has no user

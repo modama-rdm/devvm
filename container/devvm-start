@@ -18,6 +18,10 @@ mkdir -p "$state"
 host_key() { ls "$root"/etc/ssh/ssh_host_*_key > /dev/null 2>&1; }
 if [ ! -e "$state/init-done" ]; then
     cloud-init init --local > /dev/null 2>&1
+    # The container's network is up when it starts; without this file, the network stage
+    # of Ubuntu 26.04's cloud-init waits for it with systemctl, which fails without
+    # systemd and counts as an error (trial of phase 4)
+    mkdir -p "$root/run/cloud-init" && : > "$root/run/cloud-init/.skip-network"
     cloud-init init > /dev/null 2>&1
     if host_key; then
         : > "$state/init-done"

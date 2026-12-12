@@ -210,8 +210,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   in `setup-dev` on Rocky, EPEL and CRB for xdotool and ImageMagick. Both accepted by
   the owner [round 137 of Werkstatt's record, item 373; Werkstatt's change `distros`,
   decisions 8 and 10]. Optional, each only for its backend (F16): Podman or Docker
-  on the host, the NVIDIA Container Toolkit for `--gpu`; in the container image, Debian's
-  `tini`, `openssh-server`, `sudo`, `cloud-init`, `iproute2`. [Werkstatt's change
+  on the host, the NVIDIA Container Toolkit for `--gpu`; in the container image, the
+  distribution's `tini` (Rocky 9: from EPEL; Rocky 10: `catatonit` instead),
+  `openssh-server`, `sudo`, `cloud-init`, `iproute2`, `curl`, `xz`. [Werkstatt's change
   `containers`, decision 14; flagged in uellue-bot/werkstatt#108]
 - **N8 Tested**: lint, unit tests without VMs, and an end-to-end test with real VMs,
   also in CI on a KVM runner. New behaviour comes with tests. A test that skips in CI
@@ -266,8 +267,8 @@ From the owner, in the sessions [S]:
   specify the guest") [owner, round 136 of Werkstatt's record, item 361; Werkstatt's
   change `distros`]. Probe P1 made a guest of each of the six names with ssh, sudo, a
   share and Docker; Rocky 10 guests lack Xvfb and xdotool [round 137, item 369].
-  A container: an image built from `docker.io/library/debian:13`, without systemd or
-  Docker (F16).
+  A container: an image built on the distribution's own container image of the same short
+  names (key `oci` of `images`) or an OCI reference, without systemd or Docker (F16).
 - Containers: tried with rootless Podman 5.4.2 and Docker 26.1.5 on Debian 13, cgroup v2
   (Werkstatt's research `design/research/containers-gpu-2026-12.md`, probes P-B1 to P-B7).
 - About 100 GB of disk per VM in the pool directory. [README]

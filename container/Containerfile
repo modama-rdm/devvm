@@ -1,21 +1,55 @@
 # The image of a devvm machine in a container (Podman or Docker), built by devvm create
-# from the distribution's own image. No systemd: tini is PID 1 and runs devvm-start, which
-# runs cloud-init's stages on the first start and then sshd in the foreground (Werkstatt's
-# change "containers", decisions 4 and 5; the principal, round 137). curl and xz-utils:
-# setup-dev downloads with curl and unpacks Node.js's .tar.xz, and Debian's cloud image has
-# both, its container image neither (the e2e test of setup-dev).
+# from the distribution's own image. No systemd: an init (tini, or catatonit where the
+# distribution has no tini) is PID 1 and runs devvm-start, which runs cloud-init's stages
+# on the first start and then sshd in the foreground (Werkstatt's change "containers",
+# decisions 4 and 5; the principal, round 137). curl and xz: setup-dev downloads with curl
+# and unpacks Node.js's .tar.xz, and the cloud images have both, the container images not
+# all (the e2e test of setup-dev).
+# The package tool says the family: apt-get (Debian, Ubuntu) or dnf (Rocky). tini is in
+# Debian and Ubuntu, in EPEL 9 for Rocky 9, and in neither Rocky 10 nor EPEL 10, whose
+# AppStream has catatonit instead (looked up in the images, 2026-12-12). Rocky 9's image
+# has curl-minimal, which conflicts with the package curl that DEVVM_PACKAGES names: it is
+# replaced by curl, as the cloud image has it.
 ARG BASE=docker.io/library/debian:13
 FROM ${BASE}
 RUN if command -v apt-get > /dev/null; then \
         export DEBIAN_FRONTEND=noninteractive && apt-get update && \
-        apt-get install -y --no-install-recommends tini openssh-server sudo cloud-init iproute2 ca-certificates xz-utils curl && \
-        rm -rf /var/lib/apt/lists/*; \
+        apt-get install -y --no-install-recommends tini openssh-server sudo cloud-init iproute2 ca-certificates xz-utils curl lsb-release && \
+        rm -rf /var/lib/apt/lists/* && \
+        ln -s /usr/bin/tini /usr/local/sbin/devvm-init; \
+    elif command -v dnf > /dev/null; then \
+        if dnf install -y catatonit; then \
+            ln -s /usr/libexec/catatonit/catatonit /usr/local/sbin/devvm-init; \
+        else \
+            dnf install -y epel-release && dnf install -y tini && \
+            ln -s /usr/bin/tini /usr/local/sbin/devvm-init; \
+        fi && \
+        dnf install -y openssh-server sudo cloud-init iproute ca-certificates xz && \
+        dnf install -y --allowerasing curl && \
+        dnf clean all; \
     else \
-        echo "devvm: the base image has no apt-get; devvm builds machines from Debian-family images only so far" >&2; \
+        echo "devvm: the base image has neither apt-get nor dnf; devvm builds machines from Debian, Ubuntu and Rocky images" >&2; \
         exit 1; \
     fi && \
+    test -x /usr/local/sbin/devvm-init && \
+    if grep -qx 'Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config; then \
+        printf '%s\n' 'PasswordAuthentication no' > /etc/ssh/sshd_config.d/50-cloud-init.conf && \
+        chmod 600 /etc/ssh/sshd_config.d/50-cloud-init.conf; \
+    fi && \
     rm -f /etc/ssh/ssh_host_* && \
-    mkdir -p /var/lib/cloud/seed/nocloud
+    mkdir -p /var/lib/cloud/seed/nocloud && \
+    printf '%s\n' '# devvm: the container tool sets up the network; the image keeps its package sources' \
+        'network: {config: disabled}' 'apt: {preserve_sources_list: true}' \
+        > /etc/cloud/cloud.cfg.d/99-devvm-container.cfg
+# Why that file (Ubuntu 22.04's cloud-init 26.1, trial of phase 4): with network config,
+# netplan writes units to /run/systemd/system, after which "cloud-init status --wait"
+# waits for systemctl, without end; and without lsb_release, cloud-init rewrote the
+# sources with the release "UNAVAILABLE", so that no package could be installed.
+# lsb-release: Ubuntu's cloud-init warns without it, and devvm wait counts the warning as
+# an error (Ubuntu 24.04 and 26.04, same trial). 50-cloud-init.conf: the file and value
+# cloud-init writes for the distributions' ssh_pwauth: false; written here, it is found
+# unchanged, and cloud-init does not try to restart sshd, which without systemd fails
+# with a warning that wait counts as an error (Rocky 10, same trial).
 COPY devvm-start /usr/local/sbin/devvm-start
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/local/sbin/devvm-init", "--"]
 CMD ["/usr/local/sbin/devvm-start"]

@@ -227,14 +227,19 @@ container_names() {   # TOOL
 # answered then and fails later stops devvm. Unset where devvm is sourced without a
 # command: then every tool is asked, as before.
 CONTAINER_TOOLS_ON=()
+CONTAINER_TOOLS_SILENT=()
 CONTAINER_TOOLS_PROBED=''
 container_tools_probe() {
     local t rc
-    CONTAINER_TOOLS_ON=()
+    CONTAINER_TOOLS_ON=() CONTAINER_TOOLS_SILENT=()
     for t in "${CONTAINER_TOOLS[@]}"; do
         rc=0
         container_names "$t" > /dev/null 2>&1 || rc=$?
-        [ "$rc" != 0 ] || CONTAINER_TOOLS_ON+=("$t")
+        case $rc in
+            0) CONTAINER_TOOLS_ON+=("$t") ;;
+            127) ;;
+            *) CONTAINER_TOOLS_SILENT+=("$t") ;;
+        esac
     done
     CONTAINER_TOOLS_PROBED=1
 }
@@ -2375,9 +2380,19 @@ from_cleanup() {
     [ -z "$FROM_TMP_REF" ] || defs_git update-ref -d "$FROM_TMP_REF" 2> /dev/null || true
     [ -z "$FROM_TMP_DIR" ] || as_user rm -rf -- "${FROM_TMP_DIR:?}"
     # The definition stays with a VM that exists, and also when libvirt cannot say: a VM
-    # without its definition would read the current folder's .devvm/
-    local names cb
-    cb=$(container_backend "$DEVVM_VM_NAME" 2> /dev/null) || cb=unknown
+    # without its definition would read the current folder's .devvm/. Every container tool
+    # is asked again, also one that did not answer at start-up, and any failure keeps it
+    # (review 2, finding 4b)
+    local names cb='' t rc
+    for t in "${CONTAINER_TOOLS[@]}"; do
+        rc=0
+        names=$(container_names "$t" 2> /dev/null) || rc=$?
+        case $rc in
+            0) ! grep -qxF -- "$DEVVM_VM_NAME" <<< "$names" || cb=$t ;;
+            127) ;;
+            *) cb=unknown ;;
+        esac
+    done
     if [ -n "$FROM_DEF_MADE" ] && [ -z "$cb" ] &&
         { [ -n "$LIBVIRT_OFF" ] || { names=$(virsh list --all --name 2> /dev/null) &&
         ! grep -qxF -- "$DEVVM_VM_NAME" <<< "$names"; }; }; then
@@ -2418,9 +2433,6 @@ create_from_remote() {
         echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
         exit 1
     fi
-    # The image is checked before anything is fetched, and kept with the definition; the
-    # definition's DEVVM_IMAGE applies without it
-    [ -z "$image" ] || image_entry "$image" || exit 1
     # Start-up reads no .devvm/ of the current folder for create --from; never go on if it did
     [ -z "$CWD_PROJECT_READ" ] || { echo "Internal error: the current folder's .devvm/ was read" >&2; exit 1; }
     # The kind, from the options and site.env alone, recorded for the create of the
@@ -2435,6 +2447,12 @@ create_from_remote() {
     # .devvm/ does not choose where its machine runs
     local backend_chosen
     backend_chosen=$(create_backend "$backend_opt") || exit 1
+    # The image is checked for that backend before anything is fetched, and kept with the
+    # definition; the definition's DEVVM_IMAGE applies without it
+    if [ -n "$image" ]; then
+        if [ "$backend_chosen" = libvirt ]; then image_entry "$image" || exit 1
+        else container_image_entry "$image" || exit 1; fi
+    fi
     check_remote --from "$from"
     work=${work:-$from}
     check_remote --work "$work"
@@ -2815,6 +2833,13 @@ create_name_free() {
     elif [ -z "$LIBVIRT_OFF" ] && virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
         where="a libvirt VM"
     else
+        # A tool that is installed and did not answer may hold the name; a later run that
+        # reaches it then stops with both places named. Said, not refused, so that a host
+        # with Docker's daemon closed to this user keeps making VMs (review 2, finding 4a)
+        local t
+        for t in "${CONTAINER_TOOLS_SILENT[@]}"; do
+            echo "Note: $(tool_word "$t") did not answer, so devvm could not check that it has no container named $DEVVM_VM_NAME" >&2
+        done
         return 0
     fi
     echo "$DEVVM_VM_NAME exists already, as $where; nothing was made. Another name: $PROG -n NAME create" >&2
@@ -2856,7 +2881,14 @@ container_require_addr() {
         paused) echo "$DEVVM_VM_NAME is paused, see: $PROG start" >&2; exit 1 ;;
     esac
     addr=$(container_addr "$(backend)" "$DEVVM_VM_NAME")
-    [ -n "$addr" ] || { echo "No published SSH port for $DEVVM_VM_NAME" >&2; exit 1; }
+    if [ -z "$addr" ]; then
+        if [ "$(backend)" = docker ]; then
+            echo "No address of $DEVVM_VM_NAME on its network devvm-$DEVVM_VM_NAME (docker network inspect devvm-$DEVVM_VM_NAME)" >&2
+        else
+            echo "No published SSH port for $DEVVM_VM_NAME (podman port $DEVVM_VM_NAME)" >&2
+        fi
+        exit 1
+    fi
     echo "$addr"
 }
 # The tool must be installed and answer before create makes anything (task 2.7)
@@ -2878,12 +2910,61 @@ container_tool_check() {   # TOOL
     exit 1
 }
 # The image of a machine: devvm's Containerfile on the distribution's image, built once per
-# version of the Containerfile and the start script (decision 5). Only debian:13 so far;
-# the short-name table of Werkstatt's change "distros" adds the others.
-CONTAINER_BASE=docker.io/library/debian:13
-CONTAINER_IMAGE_STEM=localhost/devvm-debian-13
+# version of the Containerfile, the start script and the base (decision 5). The base is
+# the key oci of a short name in IMAGES_FILE, or an OCI image reference given as SPEC.
+CONTAINER_BASE='' CONTAINER_IMAGE_STEM=''
+# Sets CONTAINER_BASE, CONTAINER_IMAGE_STEM and IMAGE_FAMILY (empty for an OCI reference:
+# the built image's /etc/os-release says it); fails with a message for a SPEC a container
+# cannot use. Builds and downloads nothing.
+container_image_entry() {   # SPEC
+    local spec=$1 line kv
+    CONTAINER_BASE='' CONTAINER_IMAGE_STEM='' IMAGE_FAMILY=''
+    case $(image_spec "$spec") in
+        url)
+            echo "A cloud image's URL is for the libvirt backend only; a container takes a short name ($(image_names | paste -sd ' ' -)) or an OCI image reference such as docker.io/library/debian:13" >&2
+            return 1 ;;
+        oci)
+            # The tools' grammar of references, in plain characters (no option, no space)
+            if ! [[ $spec =~ ^[a-z0-9][a-z0-9._-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]; then
+                echo "Not an OCI image reference: $(vm_text "$(fit "$spec")"); the form is REGISTRY/PATH[:TAG][@sha256:HEX], e.g. docker.io/library/debian:13" >&2
+                return 1
+            fi
+            CONTAINER_BASE=$spec CONTAINER_IMAGE_STEM=localhost/devvm-oci ;;
+        name)
+            line=$(awk -v n="$spec" '$1 == n {print; exit}' "$IMAGES_FILE")
+            if [ -z "$line" ]; then
+                echo "Unknown image $(vm_text "$(fit "$spec")"); the short names are: $(image_names | paste -sd ' ' -)" >&2
+                echo "or name an OCI image reference, such as docker.io/library/debian:13" >&2
+                return 1
+            fi
+            for kv in $line; do
+                case $kv in
+                    oci=*) CONTAINER_BASE=${kv#oci=} ;;
+                    family=*) IMAGE_FAMILY=${kv#family=} ;;
+                esac
+            done
+            if [ -z "$CONTAINER_BASE" ]; then
+                echo "$spec has no image for the container backends in $IMAGES_FILE" >&2
+                return 1
+            fi
+            CONTAINER_IMAGE_STEM=localhost/devvm-${spec/:/-} ;;
+    esac
+}
 container_image_tag() {
-    echo "$CONTAINER_IMAGE_STEM:$(cat "$HERE/container/Containerfile" "$HERE/container/devvm-start" | sha256sum | cut -c1-12)"
+    echo "$CONTAINER_IMAGE_STEM:$({ cat "$HERE/container/Containerfile" "$HERE/container/devvm-start"; echo "$CONTAINER_BASE"; } | sha256sum | cut -c1-12)"
+}
+# The family of a built image, from its /etc/os-release, for an OCI reference
+container_family() {   # TOOL TAG
+    local ids
+    # shellcheck disable=SC2016  # expanded in the container
+    ids=$(ctool "$1" run --rm --entrypoint /bin/sh "$2" -c '. /etc/os-release; echo "$ID $ID_LIKE"' 2> /dev/null) || ids=''
+    case " $ids " in
+        *" debian "*) [[ " $ids " == *" ubuntu "* ]] && echo ubuntu || echo debian ;;
+        *" rhel "*|*" fedora "*|*" centos "*) echo el ;;
+        *)
+            echo "The image $CONTAINER_BASE is of the family \"$(vm_text "$(fit "${ids:-unknown}")")\" (its /etc/os-release); devvm makes machines from Debian, Ubuntu or Rocky images. Nothing was made." >&2
+            return 1 ;;
+    esac
 }
 container_image() {   # TOOL: the image's tag on stdout, the build's words on stderr
     local tag
@@ -2944,10 +3025,25 @@ container_create_cleanup() {   # SEED_DIR
 }
 CONTAINER_MADE='' NETWORK_MADE=''
 
+# Before a Docker machine: the host's FORWARD policy. Unless it is DROP, a host of the LAN
+# that routes to this host reaches every port of the machine; with DROP, libvirt's VMs on
+# a NAT network and rootless Podman's containers still do (review 2, finding 1). Said,
+# not refused (the main session's brief of phase 4); read only where devvm runs as root.
+docker_forward_check() {
+    local policy
+    policy=$(PATH=$PATH:/usr/sbin:/sbin iptables -S FORWARD 2> /dev/null | sed -n 's/^-P FORWARD //p') || policy=''
+    case $policy in
+        DROP) ;;
+        "") echo "Note: devvm cannot read this host's FORWARD policy without root. Unless it is DROP, hosts of the LAN that route to this host reach every port of a Docker machine; check with: sudo iptables -S FORWARD (README, \"Machines in containers\")" >&2 ;;
+        *) echo "Warning: this host's FORWARD policy is $policy, not DROP: hosts of the LAN that route to this host reach every port of a Docker machine. To close that: sudo iptables -P FORWARD DROP (README, \"Machines in containers\")" >&2 ;;
+    esac
+}
+
 # create for --backend podman|docker (decisions 2 to 8, 10 to 12)
-container_create() {   # TOOL NO_WAIT GPU
+container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
     local tool=$1 no_wait=$2 gpu=$3 image args=() pkg kept=() dropped=() i ci_dir vols=()
     CREATE_CONTAINER=$tool
+    container_image_entry "$4" || exit 1
     container_tool_check "$tool"
     local gpu_args=() out
     if [ -n "$gpu" ]; then
@@ -2977,7 +3073,7 @@ container_create() {   # TOOL NO_WAIT GPU
     # No Docker inside a container (decision 10)
     for pkg in $DEVVM_PACKAGES; do
         case $pkg in
-            docker.io|docker-compose|docker-buildx) dropped+=("$pkg") ;;
+            @docker|docker.io|docker-compose|docker-compose-v2|docker-buildx) dropped+=("$pkg") ;;
             *) kept+=("$pkg") ;;
         esac
     done
@@ -2986,6 +3082,7 @@ container_create() {   # TOOL NO_WAIT GPU
         DEVVM_PACKAGES=${kept[*]}
     fi
     image=$(container_image "$tool")
+    [ -n "$IMAGE_FAMILY" ] || IMAGE_FAMILY=$(container_family "$tool" "$image") || exit 1
     args=(--name "$DEVVM_VM_NAME" --hostname "$DEVVM_VM_NAME"
         --cpus "$DEVVM_VCPUS" --memory "${DEVVM_RAM_MB}m" --label devvm.machine=1)
     # Podman (rootless) publishes sshd on 127.0.0.1 only. Docker would open a published
@@ -3028,11 +3125,18 @@ container_create() {   # TOOL NO_WAIT GPU
     if [ ! -f "$HOSTKEY" ]; then
         as_user ssh-keygen -q -t ed25519 -N '' -C "$DEVVM_VM_NAME host key" -f "$HOSTKEY"
     fi
+    # Readable by its owner only, here and once copied into the container (review 2,
+    # finding 3): the tools' cp keeps the mode
+    if ! as_user touch "$ci_dir/user-data" || ! as_user chmod 600 "$ci_dir/user-data"; then
+        echo "Cannot write the seed in $ci_dir; nothing was made" >&2
+        exit 1
+    fi
     container_user_data | as_user tee "$ci_dir/user-data" > /dev/null
     render "$HERE/cloud-init/meta-data.tmpl" | grep -v '^local-hostname:' | as_user tee "$ci_dir/meta-data" > /dev/null
     write_known_hosts
 
     if [ "$tool" = docker ]; then
+        docker_forward_check
         NETWORK_MADE=1
         ctool docker network create -o com.docker.network.bridge.enable_icc=false --label devvm.machine=1 \
             "devvm-$DEVVM_VM_NAME" > /dev/null ||
@@ -3089,8 +3193,8 @@ container_destroy() {   # [-y]
 # devvm's images that no devvm container uses, of every tool that answers; the image of
 # the current Containerfile stays, as cmd_prune keeps the current base image
 container_prune() {
-    local t used img current
-    current=$(container_image_tag)
+    local t used img current=''
+    ! container_image_entry "$DEVVM_IMAGE" 2> /dev/null || current=$(container_image_tag)
     for t in "${CONTAINER_TOOLS[@]}"; do
         used=$(ctool "$t" ps -a --filter label=devvm.machine=1 --format '{{.Image}}' 2> /dev/null) || continue
         while read -r img; do
@@ -3192,7 +3296,7 @@ cmd_create() {
     fi
     chosen=$(create_backend "$backend_opt") || exit 1
     if [ "$chosen" != libvirt ]; then
-        container_create "$chosen" "$no_wait" "$gpu"
+        container_create "$chosen" "$no_wait" "$gpu" "$image"
         return
     fi
     if [ -n "$gpu" ]; then

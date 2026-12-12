@@ -81,7 +81,9 @@ EOF
     for g in sudo adm; do tr ' ' '\n' <<< "$out" | grep -qx "$g" || fail "not in $g: $out"; done
     assert_eq "$("$DEVVM" ssh id -u)" "$(id -u)" "uid in the machine"
     assert_eq "$("$DEVVM" ssh "cat ~/provisioned")" provisioned "provisioning"
-    assert_eq "$("$DEVVM" ssh 'ps -o comm= -p 1')" tini "PID 1"
+    # The image's init (tini, or catatonit on Rocky 10) under the link it is started by
+    assert_eq "$("$DEVVM" ssh 'ps -o comm= -p 1')" devvm-init "PID 1"
+    assert_eq "$("$DEVVM" ssh 'readlink /usr/local/sbin/devvm-init')" /usr/bin/tini "the init of Debian's image"
     "$DEVVM" ssh 'sudo -n true' || fail "no sudo"
 
     step "ip, status -v and use (E90)"

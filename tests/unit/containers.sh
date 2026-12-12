@@ -43,7 +43,7 @@ ctr() {
                 *Mounts*) cat "$c/binds" ;;
                 *NanoCpus*) cat "$c/size" ;;
                 *Config.Image*) cat "$c/image" ;;
-                *IPAddress*) [ "$(cat "$c/state")" != running ] || echo 198.51.100.2 ;;
+                *IPAddress*) [ -e "$d/no-ip" ] || [ "$(cat "$c/state")" != running ] || echo 198.51.100.2 ;;
                 *) cat "$c/args" ;;
             esac ;;
         create)
@@ -83,6 +83,8 @@ ctr() {
         images) cat "$d/images" ;;
         rmi) grep -vxF -- "$2" "$d/images" > "$d/images.new" || true; mv "$d/images.new" "$d/images" ;;
         info) cat "$d/runtimes" 2> /dev/null || echo '{"runc":{}}' ;;
+        # What the built image's /etc/os-release says: "ID ID_LIKE"
+        run) cat "$d/os-release" 2> /dev/null || echo "debian" ;;
     esac
 }
 ctr_stub() {   # TOOLS that are installed
@@ -375,6 +377,103 @@ test_the_image_is_reused() {
 }
 
 # Decision 10: no Docker inside a container, said by create
+# --- The image per short name, and an OCI reference (decision 5, task 1.4)
+
+# Every short name of the table names its container image too
+test_every_short_name_has_a_container_image() {
+    . "$DEVVM"
+    local n
+    for n in $(image_names); do
+        container_image_entry "$n" || fail "no container image for $n"
+        [[ $CONTAINER_BASE == */*:* ]] || fail "$n: $CONTAINER_BASE"
+        assert_eq "$CONTAINER_IMAGE_STEM" "localhost/devvm-${n/:/-}"
+    done
+}
+test_a_short_name_builds_from_its_container_image() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(cmd_create --backend podman --image rocky:9 2>&1) || fail "create failed: $out"
+    local calls
+    calls=$(grep '^build ' "$TMP/ctr/podman/calls")
+    assert_contains "$calls" "BASE=docker.io/rockylinux/rockylinux:9"
+    assert_contains "$calls" "-t localhost/devvm-rocky-9:"
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM/image")" localhost/devvm-rocky-9:
+    # The family's admin group, from the table
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM"/seed/user-data)" "groups: [wheel, docker, adm]"
+    # Another short name is another image
+    podman rm -f $VM > /dev/null
+    DEVVM_IMAGE=ubuntu:24.04
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_contains "$(grep '^build ' "$TMP/ctr/podman/calls")" "BASE=docker.io/library/ubuntu:24.04"
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM"/seed/user-data)" "groups: [sudo, docker, adm]"
+}
+test_an_oci_reference_is_the_base_of_the_build() {
+    ctr_stub docker
+    libvirt_stub
+    echo "rocky rhel centos fedora" > "$TMP/ctr/docker/os-release"
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(cmd_create --backend docker --image quay.io/example/el:9 2>&1) || fail "create failed: $out"
+    assert_contains "$(grep '^build ' "$TMP/ctr/docker/calls")" "BASE=quay.io/example/el:9"
+    assert_contains "$(cat "$TMP/ctr/docker/c/$VM/image")" localhost/devvm-oci:
+    assert_contains "$(cat "$TMP/ctr/docker/c/$VM"/seed/user-data)" "groups: [wheel, docker, adm]"
+}
+test_an_oci_image_of_another_family_is_refused() {
+    ctr_stub podman
+    libvirt_stub
+    echo "alpine" > "$TMP/ctr/podman/os-release"
+    . "$DEVVM" -n $VM
+    create_stubs
+    assert_fails cmd_create --backend podman --image docker.io/library/alpine:3
+    assert_contains "$(cat "$TMP/out")" "alpine"
+    assert_contains "$(cat "$TMP/out")" "Debian, Ubuntu or Rocky"
+    [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "a container was made"
+}
+test_a_spec_a_container_cannot_use_is_refused_before_anything_is_made() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    assert_fails cmd_create --backend podman --image "https://example.org/x.qcow2#sha256=$(printf '0%.0s' {1..64})&family=debian"
+    assert_contains "$(cat "$TMP/out")" "for the libvirt backend only"
+    assert_fails cmd_create --backend podman --image debian:12
+    assert_contains "$(cat "$TMP/out")" "debian:13"
+    assert_fails cmd_create --backend podman --image 'Docker.io/x;y'
+    assert_contains "$(cat "$TMP/out")" "OCI image reference"
+    assert_not_contains "$(cat "$TMP/ctr/podman/calls")" "build"
+    assert_not_contains "$(cat "$TMP/ctr/podman/calls")" "create"
+}
+# create --from takes an OCI reference for a container, and keeps it with the definition
+test_create_from_takes_an_oci_reference_for_a_container() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    assert_fails create_from_remote --from https://example.invalid/r --image docker.io/library/debian:13
+    assert_contains "$(cat "$TMP/out")" "needs --backend podman or docker"
+    git_q init -q -b main "$TMP/r"
+    git_q -C "$TMP/r" commit -q --allow-empty -m one
+    git_q clone -q --bare "$TMP/r" "$TMP/r.git"
+    create_vm_from_definition() { :; }
+    cmd_create --trust-unread-definition --no-agent --from "$TMP/r.git" --work https://example.invalid/w --backend podman \
+        --image docker.io/library/debian:13 > "$TMP/out" 2>&1 || fail "create --from failed: $(cat "$TMP/out")"
+    assert_eq "$(grep '^image=' "$TMP/pool/$VM.definition/source")" image=docker.io/library/debian:13
+}
+# The default DEVVM_PACKAGES names @docker, which a container leaves out
+test_the_default_packages_get_no_docker_in_a_container() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(cmd_create --backend podman --image rocky:10 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "left out @docker"
+    local ud
+    ud=$(cat "$TMP/ctr/podman/c/$VM"/seed/user-data)
+    assert_not_contains "$ud" "docker-ce"
+    assert_not_contains "$ud" "yum_repos"
+    assert_contains "$ud" "  - git"
+}
 test_docker_packages_are_left_out_of_a_container() {
     ctr_stub podman
     libvirt_stub
@@ -678,11 +777,82 @@ test_the_seed_is_written_as_the_user() {
     libvirt_stub
     . "$DEVVM" -n $VM
     create_stubs
-    as_user() { echo "$1" >> "$TMP/as-user"; "$@"; }
+    as_user() { echo "$*" >> "$TMP/as-user"; "$@"; }
     out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
-    assert_contains "$(cat "$TMP/as-user")" mktemp
-    assert_contains "$(cat "$TMP/as-user")" tee
+    assert_contains "$(cat "$TMP/as-user")" "mktemp -d"
+    # Review 2, finding 2: the seed's own files, not only known_hosts
+    grep -q '^tee .*/user-data$' "$TMP/as-user" || fail "user-data not written as the user: $(cat "$TMP/as-user")"
+    grep -q '^tee .*/meta-data$' "$TMP/as-user" || fail "meta-data not written as the user: $(cat "$TMP/as-user")"
     assert_contains "$(cat "$TMP/ctr/podman/c/$VM/seed/user-data")" "ed25519_private"
+    # Review 2, finding 3: the private host key is readable by its owner only, also once
+    # copied into the container
+    assert_eq "$(stat -c %a "$TMP/ctr/podman/c/$VM/seed/user-data")" 600 "mode of user-data"
+}
+# Review 2, finding 1: a Docker create names the FORWARD policy's risk when it is not
+# DROP, and how to check when devvm cannot read it; Podman's create says nothing of it
+test_a_docker_create_names_the_forward_policy() {
+    ctr_stub docker podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    iptables() { echo "-P FORWARD ACCEPT"; }
+    out=$(cmd_create --backend docker 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "FORWARD policy is ACCEPT, not DROP"
+    docker rm -f $VM > /dev/null
+    iptables() { echo "iptables: Permission denied (you must be root)." >&2; return 4; }
+    out=$(cmd_create --backend docker 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "sudo iptables -S FORWARD"
+    docker rm -f $VM > /dev/null
+    iptables() { printf '%s\n' "-P FORWARD DROP" "-A FORWARD -j DOCKER-USER"; }
+    out=$(cmd_create --backend docker 2>&1) || fail "create failed: $out"
+    assert_not_contains "$out" "FORWARD"
+    docker rm -f $VM > /dev/null
+    iptables() { echo "-P FORWARD ACCEPT"; }
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_not_contains "$out" "FORWARD"
+}
+# Review 2, finding 4a: a tool that did not answer at start-up is named when create
+# cannot check the name there
+test_create_names_a_tool_that_did_not_answer() {
+    ctr_stub podman docker
+    libvirt_stub
+    touch "$TMP/ctr/docker/unreachable"
+    . "$DEVVM" -n $VM
+    container_tools_probe
+    create_stubs
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "Docker did not answer, so devvm could not check that it has no container named $VM"
+}
+# Review 2, finding 4b: the definition of a machine made from a remote stays when a tool
+# that did not answer at start-up holds the machine now, or still does not answer
+test_from_cleanup_asks_every_tool_again() {
+    ctr_stub podman
+    libvirt_stub
+    touch "$TMP/ctr/podman/unreachable"
+    . "$DEVVM" -n $VM
+    container_tools_probe
+    FROM_DEF_MADE=1 FROM_TMP_REF='' FROM_TMP_DIR=''
+    mkdir -p "$TMP/pool/$VM.definition"
+    from_cleanup
+    [ -d "$TMP/pool/$VM.definition" ] || fail "removed while Podman did not answer"
+    rm "$TMP/ctr/podman/unreachable"
+    container podman $VM
+    from_cleanup
+    [ -d "$TMP/pool/$VM.definition" ] || fail "removed while Podman holds $VM"
+    rm -rf "${TMP:?}/ctr/podman/c/$VM"
+    from_cleanup
+    [ ! -d "$TMP/pool/$VM.definition" ] || fail "kept without a machine"
+}
+# Review 2, finding 6: Docker publishes no port; the message names the address
+test_a_docker_machine_without_an_address_says_so() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    touch "$TMP/ctr/docker/no-ip"
+    . "$DEVVM" -n $VM
+    assert_fails require_ip
+    assert_contains "$(cat "$TMP/out")" "No address of $VM on its network devvm-$VM"
+    assert_not_contains "$(cat "$TMP/out")" "published"
 }
 
 # Review 1, finding 5: -v SRC:DST[:ro] cannot hold a ':' (or a ',' for --mount), and a

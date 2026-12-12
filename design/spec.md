@@ -838,21 +838,45 @@ decision record.
   chain accepts traffic to a published port from every interface that routes to the
   bridge, whatever the bound address (review 1 of Werkstatt's change, finding 2); each
   Docker machine gets a network `devvm-NAME` of its own (`enable_icc=false`, label
-  `devvm.machine=1`), and devvm connects to the container's address there, port 22, which
-  the host reaches and a forwarded host (the LAN, libvirt's VMs) or another container does
-  not (probe with Docker 26.1.5, FORWARD policy DROP; the principal, 2026-12-12, item 90:
-  "yes, go with your lean"). `destroy` and a failed `create` remove the network. `vm_ssh`
-  and `vm_git` add `-p PORT`. Not `exec`, which would bypass sshd and its checks.
+  `devvm.machine=1`), and devvm connects to the container's address there, port 22 (the
+  principal, 2026-12-12, item 90: "yes, go with your lean"). What reaches it (Werkstatt's
+  review 2 of the change, finding 1, and the probe of phase 4, Docker 26.1.5 and 29.10.2,
+  libvirt 11.3 with its iptables backend): the host and so rootless Podman's containers;
+  libvirt's VMs on a NAT network with Docker 26 (libvirt's `LIBVIRT_FWO` accepts them),
+  not with Docker 29; the LAN only where the FORWARD policy is not DROP; not other Docker
+  containers. A Docker machine reaches libvirt VMs' ports. Before a Docker create,
+  `docker_forward_check` reads the FORWARD policy (`iptables -S FORWARD`, which needs
+  root) and warns when it is not DROP, or says how to check when it cannot read it; a
+  warning, not a refusal (the main session's brief of phase 4). Whether Docker machines
+  may run beside agent machines on one host is open for the principal. `destroy` and a
+  failed `create` remove the network. `vm_ssh` and `vm_git` add `-p PORT`. Not `exec`,
+  which would bypass sshd and its checks.
 - **No systemd** (round 137, items 366 and 367): `tini` is PID 1 and runs `devvm-start`,
   which runs `cloud-init init --local` and `init` before sshd and the config and final
   stages beside it, then `exec sshd -D`; later starts run sshd only. `tini` comes from the
   image, not from the tools' `--init`: Podman's needs `catatonit` on the host (probe
   P-B7). No added capability. The generated `setup.sh` mounts nothing and runs no
   `systemctl`; volume folders are given to the user (`own_vol`).
-- **Image** (decision 5): `container/Containerfile` on `docker.io/library/debian:13`,
-  tagged `localhost/devvm-debian-13:<first 12 of the sha256 of Containerfile and
-  devvm-start>`, labelled `devvm.image=1`, built with the backend's tool when missing.
-  Other distributions come with the short-name table of Werkstatt's change `distros`.
+- **Image** (decision 5): `container/Containerfile` on the base the SPEC names: the key
+  `oci` of a short name in `images` (the distribution's own image: `docker.io/library/`
+  `debian` and `ubuntu`, `docker.io/rockylinux/rockylinux`), or an OCI reference given
+  as SPEC; a URL is refused for a container (`container_image_entry`). Tagged
+  `localhost/devvm-<name>:<first 12 of the sha256 of Containerfile, devvm-start and the
+  base>` (`devvm-oci` for a reference), labelled `devvm.image=1`, built with the
+  backend's tool when missing. The family comes from the table, for a reference from the
+  built image's `/etc/os-release` (Debian, Ubuntu or el, else refused). The Containerfile
+  takes apt-get or dnf; the init is tini (Debian, Ubuntu; Rocky 9 from EPEL) or catatonit
+  (Rocky 10, whose repositories and EPEL 10 have no tini; looked up in the images,
+  2026-12-12), linked as `/usr/local/sbin/devvm-init`. The image's cloud-init is told
+  `network: {config: disabled}` and `apt: {preserve_sources_list: true}`, and gets
+  `lsb-release` on apt-get's images: Ubuntu's cloud-init otherwise wrote netplan units
+  under `/run/systemd/system`, after which `cloud-init status --wait` waited for
+  systemctl without end (22.04), rewrote apt's sources with the release `UNAVAILABLE`
+  (22.04), or warned without `lsb_release`, which `wait` counts as an error (24.04,
+  26.04); Rocky 9's `curl-minimal` is replaced by `curl`, which `DEVVM_PACKAGES` names
+  (the trials of phase 4). `devvm-start` writes `/run/cloud-init/.skip-network` between
+  the init stages: Ubuntu 26.04's cloud-init otherwise waits for the network with
+  `systemctl start systemd-networkd-wait-online.service`.
 - **Seed** (decision 6): user-data without `hostname:` and with `preserve_hostname: true`
   (cloud-init cannot set a container's hostname and reports it as an error otherwise),
   meta-data without `local-hostname`, a first `bootcmd` that removes the user Podman
