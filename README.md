@@ -126,7 +126,11 @@ for one VM, or `DEVVM_IMAGE=rocky:9` in the project's `config.env` or in `site.e
 - any cloud image (qcow2) by URL, with its checksum and family after `#`:
   `https://…qcow2#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]`. The family decides the
   package names and the package tool in the VM; `osinfo` is virt-install's id
-  (default `linux2024`).
+  (default `linux2024`). A server that needs a login gets it from `~/.netrc`; a URL
+  with a user or password in it is refused, since it would show in messages and settings.
+
+`devvm images` lists the short names; `devvm images SPEC` checks a SPEC as create would
+and says what it names, without making or downloading anything.
 
 A download whose sha256 differs is not used. Base images are stored in
 `DEVVM_POOL_DIR/base/` by their checksum, so two names of the same file share it. Where

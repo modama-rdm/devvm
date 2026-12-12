@@ -130,6 +130,22 @@ test_urls_without_what_they_need_are_refused() {
     done
 }
 
+# Review 1 of the change "distros", finding 5: a user or password in the URL would show in
+# messages, in the process list and in a stored definition; ~/.netrc is the way
+test_a_url_with_credentials_is_refused() {
+    . "$DEVVM"
+    local spec
+    for spec in "https://u:secret@example.org:8443/x.qcow2#sha256=$HEX&family=debian" \
+        "https://u@example.org/x.qcow2#sha256=$HEX&family=debian"; do
+        assert_fails image_entry "$spec"
+        assert_contains "$(cat "$TMP/out")" 'into ~/.netrc'
+        assert_not_contains "$(cat "$TMP/out")" "secret"
+    done
+    # An @ in the path names no user
+    image_entry "https://example.org/a@b/x.qcow2#sha256=$HEX&family=debian"
+    assert_eq "$IMAGE_URL" https://example.org/a@b/x.qcow2
+}
+
 test_an_oci_reference_needs_another_backend() {
     . "$DEVVM"
     assert_fails image_entry ghcr.io/o/image:1
@@ -194,9 +210,14 @@ test_a_download_is_stored_by_its_checksum() {
     cmd_create --no-wait --image "https://example.org/x.qcow2#sha256=$sum&family=debian" > "$TMP/out" 2>&1 ||
         fail "$(cat "$TMP/out")"
     [ -f "$TMP/pool/base/sha256-$sum.qcow2" ] || fail "not stored by checksum: $(ls "$TMP/pool/base")"
-    assert_eq "$(ls "$TMP/pool/base")" "sha256-$sum.qcow2" "files in base/"
+    # The image, and the lock of its download (finding 8 of review 1)
+    assert_eq "$(find "$TMP/pool/base" -mindepth 1 -printf '%f\n' | sort | paste -sd ' ' -)" \
+        "sha256-$sum.qcow2 sha256-$sum.qcow2.lock" "files in base/"
     assert_contains "$(cat "$TMP/curl")" "https://example.org/x.qcow2"
     assert_not_contains "$(cat "$TMP/curl")" "#"
+    # Credentials come from ~/.netrc (finding 5); https only, also after a redirect
+    assert_contains "$(cat "$TMP/curl")" "--netrc-optional"
+    assert_contains "$(cat "$TMP/curl")" "--proto =https --proto-redir =https"
     : > "$TMP/curl"
     DEVVM_VM_NAME=second DISK=$TMP/pool/second.qcow2
     cmd_create --no-wait --image "https://example.org/other.qcow2#sha256=$sum&family=debian" > "$TMP/out" 2>&1 ||
@@ -223,7 +244,7 @@ test_a_download_with_another_checksum_is_not_used() {
     [ "$rc" -ne 0 ] || fail "create went on: $(cat "$TMP/out")"
     assert_contains "$(cat "$TMP/out")" "$HEX"
     assert_contains "$(cat "$TMP/out")" "$actual"
-    assert_eq "$(ls -A "$TMP/pool/base")" "" "files in base/"
+    assert_eq "$(ls -A "$TMP/pool/base")" "sha256-$HEX.qcow2.lock" "files in base/"
     [ ! -e "$DISK" ] || fail "a disk was made"
 }
 
@@ -278,24 +299,90 @@ test_an_el_guest_that_needs_it_is_restarted_before_the_snapshot() {
     cmd_snapshot() { echo "snapshot $*" >> "$TMP/calls"; }
     cmd_stop() { echo stop >> "$TMP/calls"; }
     cmd_start() { echo start >> "$TMP/calls"; : > "$TMP/restarted"; }
+    # The guest's answer: ANSWER (yes, no, no-tool) to the question, DOCKER the state after
     vm_ssh() {
         echo "ssh $*" >> "$TMP/calls"
-        case $* in needs-restarting*) [ -e "$TMP/restarted" ] || [ -n "${NO_RESTART:-}" ] ;; esac
+        case $* in
+            *needs-restarting*) [ -z "${SSH_FAILS:-}" ] || return 255; echo "${ANSWER:-yes}" ;;
+            *is-active*) [ -z "${DOCKER_FAILS:-}" ] ;;
+        esac
     }
     stand_in rocky:10
     cmd_create --image rocky:10 > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
     assert_eq "$(grep -v '^ssh' "$TMP/calls" | paste -sd ' ' -)" "wait stop start snapshot clean"
     assert_contains "$(cat "$TMP/out")" "Restarting repo-main once"
+    # Review 1 of "distros", finding 7: no restart without the tool, without an answer, or
+    # without the need; each create a VM of its own
+    local n=1 case
+    for case in ANSWER=no ANSWER=no-tool SSH_FAILS=1; do
+        : > "$TMP/calls"
+        n=$((n + 1))
+        DEVVM_VM_NAME=vm$n DISK=$TMP/pool/vm$n.qcow2
+        (export "${case?}"; cmd_create --image rocky:10) > "$TMP/out" 2>&1 || fail "$case: $(cat "$TMP/out")"
+        assert_eq "$(grep -v '^ssh' "$TMP/calls" | paste -sd ' ' -)" "wait snapshot clean" "$case"
+    done
+    assert_contains "$(cat "$TMP/out")" "is not restarted"
+    # Docker that does not start after the restart is said as such, and create stops
     : > "$TMP/calls"
-    DEVVM_VM_NAME=second DISK=$TMP/pool/second.qcow2
-    NO_RESTART=1
-    cmd_create --image rocky:10 > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
-    assert_eq "$(grep -v '^ssh' "$TMP/calls" | paste -sd ' ' -)" "wait snapshot clean"
+    DEVVM_VM_NAME=vm9 DISK=$TMP/pool/vm9.qcow2
+    (export DOCKER_FAILS=1; cmd_create --image rocky:10) > "$TMP/out" 2>&1 && fail "create went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Docker did not start in vm9"
+    assert_not_contains "$(cat "$TMP/calls")" snapshot
     : > "$TMP/calls"
     DEVVM_VM_NAME=third DISK=$TMP/pool/third.qcow2
     stand_in debian:13
     cmd_create > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
     assert_eq "$(paste -sd ' ' - < "$TMP/calls")" "wait snapshot clean"
+}
+
+# Review 1 of "distros", finding 8: two creates that need the same image download it once;
+# the second waits for the first, and a failed download of one does not remove the other's
+test_a_download_in_progress_is_waited_for() {
+    . "$DEVVM"
+    stub_create
+    image_entry "https://example.org/x.qcow2#sha256=$HEX&family=debian"
+    mkdir -p "$BASE_DIR"
+    local fd
+    exec {fd}> "$BASE_IMAGE.lock"
+    flock "$fd"
+    # Without the test's descriptor, which would hold the lock in the child too
+    (exec {fd}>&-; image_download) > "$TMP/out" 2>&1 &
+    local pid=$!
+    sleep 1
+    [ ! -e "$TMP/curl" ] || fail "downloaded while another create held the lock: $(cat "$TMP/curl")"
+    : > "$BASE_IMAGE"   # the other create's download, done
+    exec {fd}>&-
+    wait "$pid" || fail "$(cat "$TMP/out")"
+    [ ! -e "$TMP/curl" ] || fail "downloaded again: $(cat "$TMP/curl")"
+}
+
+# Review 1 of "distros", finding 3: devvm images lists the short names and checks a SPEC,
+# making nothing, so that werkstatt create can check its --image before anything else
+test_images_lists_the_names_and_checks_a_spec() {
+    . "$DEVVM"
+    stub_create
+    local out
+    out=$(cmd_images)
+    assert_contains "$out" "debian:13"
+    assert_contains "$out" "rocky:9"
+    out=$(cmd_images ubuntu:24.04)
+    assert_contains "$out" "ubuntu:24.04: family ubuntu, https://cloud-images.ubuntu.com/noble/"
+    assert_contains "$(cmd_images "https://example.org/x.qcow2#sha256=$HEX&family=el")" "family el, https://example.org/x.qcow2"
+    assert_fails cmd_images ubuntu:24.4
+    assert_contains "$(cat "$TMP/out")" "Unknown image ubuntu:24.4"
+    assert_fails cmd_images a b
+    [ ! -e "$BASE_DIR" ] || fail "made $BASE_DIR"
+    [ ! -e "$TMP/curl" ] || fail "downloaded: $(cat "$TMP/curl")"
+}
+
+# The command, as werkstatt runs it: outside a repository, without a VM name
+test_images_as_a_command_outside_a_repository() {
+    id -nG | tr ' ' '\n' | grep -qx libvirt || skip "not in the libvirt group"
+    cd /
+    "$DEVVM" images rocky:9 > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "rocky:9: family el"
+    assert_fails "$DEVVM" images rocky:8
+    assert_contains "$(cat "$TMP/out")" "Unknown image rocky:8"
 }
 
 # prune keeps the image of the current setting and those backing a disk, and deletes others
@@ -306,6 +393,7 @@ test_prune_keeps_the_current_image_and_backing_files() {
     : > "$BASE_DIR/sha256-$HEX.qcow2"
     : > "$BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2"
     : > "$BASE_DIR/unused.qcow2"
+    : > "$BASE_DIR/unused.qcow2.lock"
     : > "$TMP/pool/vm.qcow2"
     qemu-img() { echo "{\"full-backing-filename\": \"$BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2\"}"; }
     date() { echo $(( $(command date +%s) + 8 * 86400 )); }   # the images are 8 days old
@@ -315,6 +403,7 @@ test_prune_keeps_the_current_image_and_backing_files() {
     assert_contains "$out" "delete $BASE_DIR/sha256-$HEX.qcow2"
     assert_contains "$out" "delete $BASE_DIR/unused.qcow2"
     [ -e "$current" ] || fail "the current image was deleted"
+    [ ! -e "$BASE_DIR/unused.qcow2.lock" ] || fail "the lock of a deleted image is left"
 }
 
 # A pool shared by devvm checkouts of other versions: another checkout's create may just have
@@ -368,6 +457,7 @@ image_entry_tool() {
     cat > "$TMP/bin/curl" <<EOF
 #!/bin/bash
 o='' u=''
+echo "\$*" >> "$TMP/curl-args"
 while [ \$# -gt 0 ]; do case \$1 in -o) o=\$2; shift 2 ;; -*) shift ;; *) u=\$1; shift ;; esac; done
 cp "$TMP/served/\${u#https://}" "\$o"
 EOF
@@ -394,6 +484,12 @@ test_image_entry_prints_the_line_per_family() {
     serve https://example.org/r/R-9.qcow2.CHECKSUM "$(printf '# R-9.qcow2: 1 bytes\nSHA256 (R-9.qcow2) = %s' "$HEX")"
     out=$(image_entry_tool rocky:9 https://example.org/r/R-9.qcow2 el rocky9 2027-05-31)
     assert_eq "$out" "rocky:9 url=https://example.org/r/R-9.qcow2 sha256=$HEX osinfo=rocky9 family=el eol=2027-05-31"
+    # Every family's downloads: https only, also after a redirect (review 1 of "distros", finding 6)
+    local args
+    assert_eq "$(wc -l < "$TMP/curl-args")" 6 "downloads"
+    while read -r args; do
+        assert_contains "$args" "--proto =https --proto-redir =https"
+    done < "$TMP/curl-args"
     # The line is one that devvm reads
     . "$DEVVM"
     IMAGES_FILE=$TMP/images

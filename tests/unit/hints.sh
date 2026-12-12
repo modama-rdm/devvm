@@ -127,18 +127,20 @@ test_the_install_line_follows_the_hosts_family() {
     getent() { return 2; }
     OS_RELEASE=$TMP/os-release
     local text line
+    # The whole line: Ubuntu 22.04's is a prefix of Debian's (review 1 of "distros", finding 4)
     while IFS='|' read -r text line; do
         printf '%b' "$text" > "$OS_RELEASE"
-        assert_contains "$(prerequisites_hint 2>&1)" "$line"
+        assert_eq "$(prerequisites_hint 2>&1 | grep -x '    sudo [a-z]* install .*')" "$line" "$text"
     done <<'EOF'
 ID=debian\nVERSION_ID="13"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
 ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
 ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst
+ID=ubuntu\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst
 ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.3"\n|    sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd
-ID=arch\n|Install them first (on Debian):
+ID=arch\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
 EOF
-    printf 'ID=ubuntu\nVERSION_ID="22.04"\n' > "$OS_RELEASE"
-    assert_not_contains "$(prerequisites_hint 2>&1)" "virtiofsd"
+    printf 'ID=arch\n' > "$OS_RELEASE"
+    assert_contains "$(prerequisites_hint 2>&1)" "Install them first (on Debian):"
     rm "$OS_RELEASE"
     assert_contains "$(prerequisites_hint 2>&1)" "Install them first (on Debian):"
 }

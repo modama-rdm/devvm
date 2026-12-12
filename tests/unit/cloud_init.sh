@@ -79,11 +79,25 @@ test_packages_and_admin_group_per_family() {
     assert_eq "$(yaml_get 'sorted(d["users"][0]["groups"])')" "['adm', 'docker', 'wheel']"
     # shellcheck disable=SC2016  # dnf's variables
     assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["baseurl"]')" 'https://download.docker.com/linux/rhel/$releasever/$basearch/stable'
-    assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["gpgkey"]')" https://download.docker.com/linux/rhel/gpg
     assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["gpgcheck"]')" True
+    # Docker's key comes with devvm (review 1 of "distros", finding 1): no key from the network
+    # is trusted at install time. write_files runs before yum_repos and the packages.
+    assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["gpgkey"]')" file:///etc/pki/rpm-gpg/devvm-docker-ce.asc
+    yaml_get '[f["content"] for f in d["write_files"] if f["path"] == "/etc/pki/rpm-gpg/devvm-docker-ce.asc"][0]' |
+        base64 -d > "$TMP/key"
+    cmp -s "$TMP/key" "$ROOT/cloud-init/docker-ce-rhel.asc" || fail "the key written is not cloud-init/docker-ce-rhel.asc"
+    # The file as downloaded from https://download.docker.com/linux/rhel/gpg on 2026-12-12; its
+    # key's fingerprint 060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35 is the one
+    # https://docs.docker.com/engine/install/rhel/ names (gpg --show-keys, read the same day)
+    assert_eq "$(sha256sum < "$ROOT/cloud-init/docker-ce-rhel.asc" | cut -d' ' -f1)" \
+        e6c650e0700b1bf4868b693b30761b926844befc8a0acb7ac0dd9b1faf1b7423 "sha256 of the key file"
     # Rocky 10 (probe P1): Docker CE pulls a newer kernel's modules, and Docker starts only in it; a
-    # Docker that fails while a restart is pending is no error of cloud-init, create restarts the VM
-    assert_contains "$(yaml_get 'd["runcmd"]')" "systemctl enable --now docker || ! needs-restarting -r"
+    # Docker that fails while needs-restarting asks for a restart is no error of cloud-init, create
+    # restarts the VM. Without the tool, a Docker that fails is an error (review 1, finding 7).
+    assert_contains "$(yaml_get 'd["runcmd"]')" "systemctl enable --now docker || { command -v needs-restarting > /dev/null && ! needs-restarting -r; }"
+    image_entry debian:13
+    make_user_data
+    assert_eq "$(yaml_get '[f["path"] for f in d["write_files"] if "rpm-gpg" in f["path"]]')" "[]"
 }
 
 # A project's list without @docker gets no Docker and no Docker repository

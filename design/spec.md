@@ -145,11 +145,18 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    short name of the table `images` (url of a dated build, sha256, osinfo, family, eol;
    unknown keys ignored, for other backends' columns), or an `https://` URL with
    `#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]`. An OCI reference (contains `/`,
-   no `://`) is refused on libvirt. Every refusal comes before anything is made. The
+   no `://`) is refused on libvirt, and so is a URL with a user or password before its
+   host, with `~/.netrc` named, which the download reads (`curl --netrc-optional`, https
+   only also after a redirect) [review 1 of the change `distros`, finding 5]. `devvm images
+   [SPEC]` lists the short names or checks SPEC as create does, making nothing, so that
+   `werkstatt create --image` checks it before its first step [finding 3]. Every refusal
+   comes before anything is made. The
    variables `DEVVM_IMAGE_BASE_URL`, `DEVVM_IMAGE_RELEASE`, `DEVVM_IMAGE_VARIANT` and
    `DEVVM_OS_VARIANT` stop create while set. Downloaded once into
    `<pool>/base/sha256-HEX.qcow2`; a download whose sha256 differs is removed and named
-   with both checksums. `prune` deletes images that no disk and no setting uses and that
+   with both checksums. The download holds a lock of its own (`sha256-HEX.qcow2.lock`,
+   `flock`): a second create of the same image waits and uses the first one's file
+   [finding 8]. `prune` deletes images that no disk and no setting uses and that
    nothing changed in the last 7 days (the later of mtime and ctime): a pool shared by
    checkouts of other versions [2026-12-12, a prune deleted another checkout's fresh
    download; Werkstatt's change `distros`, decision 6]. An
@@ -343,14 +350,21 @@ decision its source; the principal's answers 74 and 76 there]
   `@docker` stands for the family's Docker: `docker.io docker-compose docker-buildx`
   (debian), `docker.io docker-compose-v2 docker-buildx` (ubuntu; 26.04 has no
   `docker-compose`), Docker CE from Docker's RHEL repository, added as `yum_repos` with
-  its key (el). [Werkstatt's change `distros`, decision 8; lean 73 of round 136]
+  its key (el). [Werkstatt's change `distros`, decision 8; lean 73 of round 136] The key
+  comes with devvm (`cloud-init/docker-ce-rhel.asc`, fingerprint `060A 61C5 1B55 8A7F
+  742B 77AA C52F EB6B 621E 9F35` as Docker's install page names it, checked 2026-12-12)
+  and is written by `write_files`, never fetched when a guest is made. [review 1 of the
+  change `distros`, finding 1]
 - `ssh_keys`: the pre-generated host key. No other secrets. [README]
 - `runcmd`: a generated `setup.sh` (as root), Docker enabled, then the project's
   `provision.sh` as the VM user. A failing `provision.sh` fails cloud-init. [8d96122]
   On el, a Docker that does not start while `needs-restarting -r` asks for a restart is
   no error, and create restarts the VM once after `wait`, before the snapshot: Rocky
   10's Docker CE pulls the modules of a newer kernel than the image runs (`xt_addrtype`).
-  [probe P1 of the change `distros`, 2026-12-12]
+  [probe P1 of the change `distros`, 2026-12-12] Without `needs-restarting` a Docker
+  that does not start is an error; the VM is restarted only on the guest's own answer,
+  and a Docker that does not run after the restart stops create, said as such. [review
+  1 of the change `distros`, finding 7]
 
 ### setup.sh (generated, runs as root in the VM)
 

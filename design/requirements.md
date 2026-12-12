@@ -186,7 +186,8 @@ free to do all of that, while its mistakes must not hit the host [README].
   `shellcheck` and `python3-yaml` are optional. The private-data check of the
   repository's own tests and hook needs `python3`, standard library only (owner,
   2026-12-09). [README; d5] In Rocky guests, Docker CE from Docker's own rpm
-  repository (`download.docker.com/linux/rhel`), since Rocky has no Docker package;
+  repository (`download.docker.com/linux/rhel`), since Rocky has no Docker package,
+  signed with Docker's key as devvm ships it (`cloud-init/docker-ce-rhel.asc`);
   in `setup-dev` on Rocky, EPEL and CRB for xdotool and ImageMagick. Both accepted by
   the owner [round 137 of Werkstatt's record, item 373; Werkstatt's change `distros`,
   decisions 8 and 10].

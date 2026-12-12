@@ -23,25 +23,27 @@ case $url in *latest*|*/current/*|*/release/*)
     echo "Name a dated build, not an alias that changes: $url" >&2; exit 2 ;;
 esac
 
+# https only, also after a redirect (review 1 of the change "distros", finding 6)
+get() { curl -fsSL --proto =https --proto-redir =https "$@"; }
 tmp=$(mktemp -d)
 trap 'rm -rf -- "${tmp:?}"' EXIT
 file=${url##*/}
 dir=${url%/*}
 case $family in
     debian)
-        curl -fsSL -o "$tmp/sums" "$dir/SHA512SUMS"
+        get -o "$tmp/sums" "$dir/SHA512SUMS"
         expected=$(awk -v f="$file" '$2 == f {print $1}' "$tmp/sums")
         [ -n "$expected" ] || { echo "$file is not in $dir/SHA512SUMS" >&2; exit 1; }
         echo "Downloading $url to compute its sha256" >&2
-        curl -fsSL -o "$tmp/image" "$url"
+        get -o "$tmp/image" "$url"
         [ "$(sha512sum < "$tmp/image" | cut -d' ' -f1)" = "$expected" ] ||
             { echo "The download does not match $dir/SHA512SUMS" >&2; exit 1; }
         sha256=$(sha256sum < "$tmp/image" | cut -d' ' -f1) ;;
     ubuntu)
-        curl -fsSL -o "$tmp/sums" "$dir/SHA256SUMS"
+        get -o "$tmp/sums" "$dir/SHA256SUMS"
         sha256=$(awk -v f="*$file" -v g="$file" '$2 == f || $2 == g {print $1}' "$tmp/sums") ;;
     el)
-        curl -fsSL -o "$tmp/sums" "$url.CHECKSUM"
+        get -o "$tmp/sums" "$url.CHECKSUM"
         sha256=$(sed -n "s/^SHA256 ($file) = \([0-9a-f]*\)\$/\1/p" "$tmp/sums") ;;
 esac
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "No sha256 of $file in the checksum file" >&2; exit 1; }

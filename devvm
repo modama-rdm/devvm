@@ -783,7 +783,7 @@ else
     DEVVM_VM_NAME=$(branch_vm)
     if [ -z "$DEVVM_VM_NAME" ]; then
         case "${1:-}" in
-            ""|ls|use) ;;
+            ""|ls|use|images) ;;
             *)
                 if [ -n "$FROM_CREATE" ]; then
                     echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
@@ -891,6 +891,13 @@ BASE_DIR=$DEVVM_POOL_DIR/base
 IMAGES_FILE=$HERE/images
 IMAGE_FORM='https://…qcow2#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]'
 IMAGE_URL='' IMAGE_SHA256='' IMAGE_FAMILY='' IMAGE_OSINFO='' IMAGE_EOL='' BASE_IMAGE=''
+# Docker's key of its RHEL repository, shipped with devvm rather than fetched when a guest is
+# made (review 1 of the change "distros", finding 1): downloaded from
+# https://download.docker.com/linux/rhel/gpg on 2026-12-12, its fingerprint
+# 060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35 as https://docs.docker.com/engine/install/rhel/
+# names it. Should Docker change its key, dnf refuses the packages until this file is replaced.
+DOCKER_EL_KEY=$HERE/cloud-init/docker-ce-rhel.asc
+DOCKER_EL_KEY_PATH=/etc/pki/rpm-gpg/devvm-docker-ce.asc
 image_spec() {   # SPEC: url, oci or name
     case $1 in
         *://*) echo url ;;
@@ -915,6 +922,12 @@ image_entry() {   # SPEC
         url)
             if ! [[ $spec =~ ^https://[^#[:space:][:cntrl:]\"\'\\]+#[^[:space:][:cntrl:]]+$ ]]; then
                 echo "A guest's image by URL is https:// with its checksum and family after #: $IMAGE_FORM" >&2
+                return 1
+            fi
+            # A user or password would show in messages, the process list and a stored definition
+            if [[ $spec =~ ^https://[^/#]*@ ]]; then
+                echo "The image's URL names a user or password before its host; devvm takes none there. Name the URL" >&2
+                echo "without them, and put them into ~/.netrc (machine HOST login USER password PASSWORD), which the download reads." >&2
                 return 1
             fi
             IMAGE_URL=${spec%%#*}
@@ -963,13 +976,26 @@ image_entry() {   # SPEC
     BASE_IMAGE=$BASE_DIR/sha256-$IMAGE_SHA256.qcow2
 }
 # The image's file in BASE_DIR, downloaded and checked once; a download whose sha256
-# differs is not kept. Each step with its own check, also where errexit is off.
+# differs is not kept. Each step with its own check, also where errexit is off. Under a
+# lock of the image's own: a second create of the same image waits for the first one's
+# download instead of sharing its partial file (review 1 of the change "distros", finding 8).
 image_download() {
     [ ! -f "$BASE_IMAGE" ] || return 0
-    local part=$BASE_IMAGE.part actual
+    local part=$BASE_IMAGE.part actual lock_fd
     as_user mkdir -p "$BASE_DIR" || exit 1
+    as_user touch "$BASE_IMAGE.lock" || exit 1
+    exec {lock_fd}< "$BASE_IMAGE.lock"
+    if ! flock -n "$lock_fd"; then
+        echo "Waiting for another create's download of $IMAGE_URL"
+        flock "$lock_fd" || exit 1
+    fi
+    if [ -f "$BASE_IMAGE" ]; then
+        exec {lock_fd}<&-
+        return 0
+    fi
     echo "Downloading $IMAGE_URL"
-    if ! as_user curl -fL -o "$part" "$IMAGE_URL"; then
+    # ~/.netrc for a server that needs a login (image_entry refuses one in the URL)
+    if ! as_user curl -fL --proto =https --proto-redir =https --netrc-optional -o "$part" "$IMAGE_URL"; then
         as_user rm -f -- "${part:?}"
         exit 1
     fi
@@ -980,6 +1006,7 @@ image_download() {
         exit 1
     fi
     as_user mv -- "$part" "$BASE_IMAGE" || exit 1
+    exec {lock_fd}<&-
 }
 # What @docker of DEVVM_PACKAGES stands for, as cloud-init's list items (research of
 # Werkstatt's change "distros": Ubuntu 26.04 has no docker-compose, Rocky no Docker)
@@ -998,12 +1025,37 @@ image_admin_group() {
 }
 # An el guest whose cloud-init installed what needs a restart (a newer kernel, whose modules
 # Docker needs on Rocky 10) is restarted once, before the snapshot "clean"
+# Only on the guest's own "yes": without needs-restarting, or without an answer, it is not
+# restarted (review 1 of the change "distros", finding 7). A Docker that does not run after
+# the restart stops create, said as such.
 image_restart_if_needed() {
     [ "$IMAGE_FAMILY" = el ] || return 0
-    ! vm_ssh 'needs-restarting -r > /dev/null' || return 0
+    local answer
+    answer=$(vm_ssh 'if ! command -v needs-restarting > /dev/null; then echo no-tool; elif needs-restarting -r > /dev/null; then echo no; else echo yes; fi') || answer=''
+    case $answer in
+        yes) ;;
+        no|no-tool) return 0 ;;
+        *) echo "$DEVVM_VM_NAME did not answer whether it needs a restart (needs-restarting -r); it is not restarted." >&2
+           return 0 ;;
+    esac
     echo "Restarting $DEVVM_VM_NAME once: cloud-init installed updates that need it (needs-restarting -r)"
     cmd_stop
     cmd_start
+    if ! vm_ssh '! command -v docker > /dev/null || systemctl is-active --quiet docker'; then
+        echo "Docker did not start in $DEVVM_VM_NAME after the restart; see: $(prog_for_vm) ssh sudo journalctl -u docker" >&2
+        exit 1
+    fi
+}
+# devvm images [SPEC]: the short names of the table, or what SPEC names, checked as create
+# checks it; makes and downloads nothing (review 1 of the change "distros", finding 3:
+# werkstatt create asks this before anything else)
+cmd_images() {
+    case $# in
+        0) image_names ;;
+        1) image_entry "$1" || exit 1
+           echo "$1: family $IMAGE_FAMILY, $IMAGE_URL, sha256 $IMAGE_SHA256" ;;
+        *) echo "images takes at most one SPEC, got: $*" >&2; exit 1 ;;
+    esac
 }
 # The osinfo id for virt-install: the image's, or linux2024 where the host's osinfo-db
 # does not know it (virt-install stops at an unknown id)
@@ -1114,6 +1166,8 @@ named after the branch, unless set with: $PROG use VM
                     the checkout; exits with the tests' status
   destroy [-y]      remove the VM, its disk and snapshots (keeps base image and host key;
                     an agent machine's host key goes too)
+  images [SPEC]     list the short names of $HERE/images, or check SPEC
+                    as create would and say what it names; makes and downloads nothing
   prune             delete base images that no VM disk and no current setting uses, and
                     that were not downloaded or used in the last 7 days
   setup-dev         copy the host's git identity and install Claude Code in the VM, with
@@ -1707,8 +1761,11 @@ user_data_extra() {
             echo "  - $pkg"
         fi
     done
-    # Docker CE comes from Docker's repository on el (no Docker in Rocky's own)
-    if [ -n "$docker" ] && [ "$IMAGE_FAMILY" = el ]; then
+    # Docker CE comes from Docker's repository on el (no Docker in Rocky's own), signed with
+    # Docker's key that comes with devvm (DOCKER_EL_KEY)
+    local docker_el=''
+    [ -z "$docker" ] || [ "$IMAGE_FAMILY" != el ] || docker_el=1
+    if [ -n "$docker_el" ]; then
         echo "yum_repos:"
         echo "  docker-ce-stable:"
         echo "    name: Docker CE Stable"
@@ -1716,14 +1773,15 @@ user_data_extra() {
         echo '    baseurl: https://download.docker.com/linux/rhel/$releasever/$basearch/stable'
         echo "    enabled: true"
         echo "    gpgcheck: true"
-        echo "    gpgkey: https://download.docker.com/linux/rhel/gpg"
+        echo "    gpgkey: file://$DOCKER_EL_KEY_PATH"
     fi
     echo "runcmd:"
     echo "  - [/usr/local/lib/devvm/setup.sh]"
     if [ "$IMAGE_FAMILY" = el ]; then
         # Rocky 10 (probe P1 of Werkstatt's change "distros"): Docker CE pulls the modules of a newer
-        # kernel than the image runs, and starts only in it; create restarts such a VM once
-        echo "  - if command -v docker > /dev/null; then systemctl enable --now docker || ! needs-restarting -r; fi"
+        # kernel than the image runs, and starts only in it; create restarts such a VM once.
+        # Without needs-restarting, a Docker that does not start is an error of cloud-init.
+        echo "  - if command -v docker > /dev/null; then systemctl enable --now docker || { command -v needs-restarting > /dev/null && ! needs-restarting -r; }; fi"
     else
         echo "  - if command -v docker > /dev/null; then systemctl enable --now docker; fi"
     fi
@@ -1742,6 +1800,13 @@ user_data_extra() {
         echo "    permissions: '0755'"
         echo "    encoding: b64"
         echo "    content: $(base64 -w0 "$PROJECT_DIR/provision.sh")"
+    fi
+    if [ -n "$docker_el" ]; then
+        # cloud-init writes files (init stage) before it adds repositories and installs packages
+        echo "  - path: $DOCKER_EL_KEY_PATH"
+        echo "    permissions: '0644'"
+        echo "    encoding: b64"
+        echo "    content: $(base64 -w0 "$DOCKER_EL_KEY")"
     fi
     echo "ssh_genkeytypes: [ed25519]"
     echo "ssh_keys:"
@@ -3216,7 +3281,7 @@ cmd_prune() {
             echo "keep   $img (changed in the last $PRUNE_KEEP_DAYS days)"
         else
             echo "delete $img"
-            as_user rm -f "$img"
+            as_user rm -f -- "$img" "$img.lock"
         fi
     done
 }
@@ -4002,6 +4067,7 @@ case "${1:-}" in
     reset) shift; cmd_reset "$@" ;;
     destroy) shift; cmd_destroy "$@" ;;
     prune) no_args prune "${@:2}"; cmd_prune ;;
+    images) shift; cmd_images "$@" ;;
     push) shift; [ $# -le 1 ] || { echo "push takes at most one ref, got: $*" >&2; exit 1; }
           require_vm; cmd_push "$@" ;;
     fetch) no_args fetch "${@:2}"; require_vm; cmd_fetch ;;
