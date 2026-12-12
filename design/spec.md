@@ -964,14 +964,22 @@ decision record.
   names `qemu-utils`, which holds `qemu-img` and is only a Recommends of
   `qemu-system-x86`. [review of the field-test fixes, 2026-12-07]
 - `setup` checks the packages before its first question and stops without them (the
-  default pool's parent comes with libvirt). Where virsh cannot reach libvirt's socket
+  default pool's parent comes with libvirt), except on a host with Podman or Docker, where
+  it says they are needed only for VMs and goes on: every command needs `site.env`, a
+  machine in a container no libvirt [Werkstatt's change `containers`, rebase onto
+  `distros`, 2026-12-12]. Where virsh cannot reach libvirt's socket
   ("Failed to connect socket" with "No such file or directory" or "Connection
   refused"), `setup`, `ls` and every command on a VM say that libvirt is installed but
   not running and print the command that starts it: `sudo systemctl start
   virtqemud.socket virtnetworkd.socket virtstoraged.socket` on Rocky (its install enables
   them for the next boot only), `sudo systemctl start libvirtd` on Debian and Ubuntu.
   `ls` asks libvirt before it prints its header and fails when libvirt does not answer.
-  [hallway test of Werkstatt's change `distros`, 2026-12-12, bugs 4 and 5]
+  [hallway test of Werkstatt's change `distros`, 2026-12-12, bugs 4 and 5] Where libvirt
+  did not answer the probe at start-up (`libvirt_probe`, see the container backends), the
+  same test of its words (`libvirt_not_running`) sets `LIBVIRT_DOWN`, and every message
+  that says so (`ls`, "No VM", `create`) ends with the same command (`libvirt_down_hint`);
+  `ls` lists the machines of the backends that answered and then fails too: one probe,
+  one hint. [Werkstatt's change `containers`, rebase onto `distros`, 2026-12-12]
 - devvm's metadata of a VM (the shared checkout) is read as empty where libvirt says
   "metadata not found" (libvirt 10.0 of Ubuntu 24.04; 11.3 prints an empty line); any
   other failure to read it stops the command with libvirt's words. [the same test, bug 2:

@@ -249,15 +249,22 @@ container_tools_probe() {
 # answer (its daemon down, no virsh) is left out for the whole run, as a container tool
 # is, so that its VMs are not seen and no later call finds one whose mark start-up did not
 # read (the hallway test of 2026-12-12, bug 2; review 1 of the change, finding 1). Its
-# words are kept for the messages. Where it answers, a later failure stops devvm as before.
-LIBVIRT_SILENT=''
+# words are kept for the messages; LIBVIRT_DOWN where they say libvirt is installed but not
+# running (libvirt_not_running), so that every message names how to start it
+# (libvirt_down_hint), as a failure after start-up does. Where it answers, a later failure
+# stops devvm as before.
+LIBVIRT_SILENT='' LIBVIRT_DOWN=''
 libvirt_probe() {   # URI
     local out
     if ! out=$(LC_ALL=C virsh -c "$1" list --all --name 2>&1 > /dev/null); then
         LIBVIRT_OFF=1
         LIBVIRT_SILENT=$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | head -n 1 | LC_ALL=C tr -c '\012\040-\176' '?')
         LIBVIRT_SILENT=${LIBVIRT_SILENT:-no answer}
+        if libvirt_not_running "$out"; then LIBVIRT_DOWN=1; fi
     fi
+}
+libvirt_down_hint() {
+    [ -z "$LIBVIRT_DOWN" ] || libvirt_start_hint "$MARK_URI"
 }
 # What this run does not see, one line per backend left out or not answering, for the
 # messages of ls ("listed") and of a machine not found ("seen")
@@ -417,10 +424,15 @@ cmd_setup() {
     fi
     # The packages first, as every command checks them: without libvirt the default pool's
     # folder does not exist, and setup failed there after every question (hallway test of
-    # 2026-12-12, bug 5)
+    # 2026-12-12, bug 5). On a host with Podman or Docker it goes on: machines in containers
+    # need site.env but no libvirt (Werkstatt's change containers).
     if [ -n "$(missing_packages)" ]; then
-        prerequisites_hint 2>&1 | grep -v "$PROG setup" >&2 || true
-        setup_stop "libvirt, virt-install or qemu-img is missing" "Install them as above, then run: $PROG setup"
+        if container_tool_installed; then
+            echo "libvirt, virt-install or qemu-img is missing ($(missing_packages)); they are needed only for VMs, not for machines in containers."
+        else
+            prerequisites_hint 2>&1 | grep -v "$PROG setup" >&2 || true
+            setup_stop "libvirt, virt-install or qemu-img is missing" "Install them as above, then run: $PROG setup"
+        fi
     fi
     old_pool=$(setup_old DEVVM_POOL_DIR) old_key=$(setup_old DEVVM_SSH_PUBKEY_FILE)
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
@@ -781,6 +793,7 @@ libvirt_required() {
 libvirt_off_words() {
     if [ -n "$LIBVIRT_SILENT" ]; then
         echo "libvirt ($MARK_URI) did not answer when devvm started, and devvm needs it for VMs. It said: $LIBVIRT_SILENT"
+        libvirt_down_hint 2>&1
     else
         prerequisites_hint 2>&1
     fi
@@ -898,7 +911,7 @@ VM_MARK='' VM_MARK_OF='' MARK_READ_EARLY='' EARLY_MARK='' EARLY_BACKEND=''
 MACHINE_BACKEND=''
 MARK_URI=${ENV_LIBVIRT_URI:-$DEVVM_LIBVIRT_URI}
 [ -n "$NO_COMMAND" ] || [ -n "$LIBVIRT_OFF" ] || libvirt_probe "$MARK_URI"
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly LIBVIRT_OFF LIBVIRT_SILENT; fi
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly LIBVIRT_OFF LIBVIRT_SILENT LIBVIRT_DOWN; fi
 if [ -z "$NO_COMMAND" ] && [[ $early_vm_name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
     found=$(machine_find "$early_vm_name" "$MARK_URI") || exit 1
     EARLY_MARK=${found% *} EARLY_BACKEND=${found#* }
@@ -1155,7 +1168,7 @@ image_entry() {   # SPEC
     IMAGE_URL='' IMAGE_SHA256='' IMAGE_FAMILY='' IMAGE_OSINFO='' IMAGE_EOL='' BASE_IMAGE=''
     case $(image_spec "$spec") in
         oci)
-            echo "$(vm_text "$(fit "$spec")") is an OCI image reference (it contains /), which a VM cannot use; a VM's image is a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2
+            echo "$(vm_text "$(fit "$spec")") is an OCI image reference (it contains /), which needs --backend podman or docker; a VM's image is a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2
             return 1 ;;
         url)
             if ! [[ $spec =~ ^https://[^#[:space:][:cntrl:]\"\'\\]+#[^[:space:][:cntrl:]]+$ ]]; then
@@ -1520,6 +1533,7 @@ require_vm() {
         echo "libvirt was not asked: its prerequisites are missing (see: $PROG ls -a)" >&2
     fi
     backends_unseen seen | grep -v '^libvirt: not asked' >&2 || true
+    libvirt_down_hint
     exit 1
 }
 
@@ -2931,6 +2945,7 @@ create_name_free() {
         local t rest
         if [ -n "$LIBVIRT_SILENT" ]; then
             echo "libvirt ($MARK_URI) did not answer, so devvm cannot check that it has no machine named $DEVVM_VM_NAME; nothing was made. It said: $LIBVIRT_SILENT" >&2
+            libvirt_down_hint
             exit 1
         fi
         [ ${#CONTAINER_TOOLS_SILENT[@]} -gt 0 ] || return 0
@@ -4371,6 +4386,12 @@ cmd_ls() {
     # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07]
     if [ -n "${DEVVM_VM_NAME:-}" ] && ! vm_exists "$DEVVM_VM_NAME" 2> /dev/null; then
         echo "No VM $DEVVM_VM_NAME for this checkout yet: $PROG create" >&2
+    fi
+    # A libvirt that did not answer at start-up fails ls, as one that fails above does
+    # (distros' hallway test of 2026-12-12, bug 5), after what the others answered
+    if [ -n "$LIBVIRT_SILENT" ]; then
+        libvirt_down_hint
+        exit 1
     fi
 }
 

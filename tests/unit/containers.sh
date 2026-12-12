@@ -1015,6 +1015,8 @@ unreachable_libvirt() {   # [once]: fails at the first list only
             if [ ! -e "$TMP/list-fails-once" ] || [ ! -e "$TMP/list-failed" ]; then
                 touch "$TMP/list-failed"
                 echo "error: failed to connect to the hypervisor" >&2
+                [ ! -e "$TMP/libvirt-down" ] ||
+                    echo "error: Failed to connect socket to '/var/run/libvirt/libvirt-sock': No such file or directory" >&2
                 return 1
             fi
         done
@@ -1029,9 +1031,12 @@ test_an_unreachable_libvirt_hides_only_its_vms() {
     container podman a-pod
     echo $VM > "$TMP/vms"
     run_devvm ls -a
-    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    # ls lists what answered and fails, as distros' ls does for a libvirt that does not
+    # answer (its hallway test of 2026-12-12, bug 5)
+    [ "$RC" != 0 ] || fail "ls exited 0: $(cat "$TMP/out")"
     assert_contains "$(cat "$TMP/out")" a-pod
     assert_contains "$(cat "$TMP/out")" "libvirt (qemu:///system) did not answer, so its VMs are not listed: error: failed to connect"
+    assert_not_contains "$(cat "$TMP/out")" "systemctl"
     run_devvm -n a-pod ip
     assert_eq "$RC" 0 "ip: $(cat "$TMP/out")"
     assert_eq "$(cat "$TMP/out")" "127.0.0.1:4022"
@@ -1042,6 +1047,31 @@ test_an_unreachable_libvirt_hides_only_its_vms() {
     [ "$RC" != 0 ] || fail "create went on: $(cat "$TMP/out")"
     assert_contains "$(cat "$TMP/out")" "libvirt (qemu:///system) did not answer, so devvm cannot check that it has no machine named new-one"
     [ ! -e "$TMP/ctr/podman/c/new-one" ] || fail "a container was made"
+}
+# libvirt installed but not running, found by the probe at start-up: every message that
+# says libvirt did not answer names the command that starts it, as distros' messages do
+# for a libvirt asked later (its hallway test of 2026-12-12, bug 4): one probe, one hint
+test_a_libvirt_that_is_not_running_at_start_up_names_how_to_start_it() {
+    ctr_stub podman
+    libvirt_stub
+    unreachable_libvirt
+    touch "$TMP/libvirt-down"
+    container podman a-pod
+    echo $VM > "$TMP/vms"
+    run_devvm ls -a
+    [ "$RC" != 0 ] || fail "ls exited 0: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" a-pod
+    assert_contains "$(cat "$TMP/out")" "libvirt is installed but not running"
+    assert_contains "$(cat "$TMP/out")" "    sudo systemctl start"
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "status went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "    sudo systemctl start"
+    run_devvm -n new-one create --backend podman
+    [ "$RC" != 0 ] || fail "create went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "    sudo systemctl start"
+    run_devvm -n new-vm create --backend libvirt
+    [ "$RC" != 0 ] || fail "create went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "    sudo systemctl start"
 }
 # Review 1, finding 1 kept closed for libvirt: a libvirt that does not answer at start-up
 # and answers later is not asked later, so its VM is never taken for an ordinary one

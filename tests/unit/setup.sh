@@ -94,6 +94,21 @@ test_setup_without_the_packages_stops_before_the_questions() {
     [ ! -e "$SITE_ENV" ] || fail "site.env was written"
 }
 
+# On a host with Podman or Docker, setup goes on without libvirt: every command needs
+# site.env, and machines in containers need no libvirt (Werkstatt's change containers,
+# found at the rebase onto distros, 2026-12-12)
+test_setup_without_libvirt_goes_on_where_a_container_tool_is_installed() {
+    . "$DEVVM"
+    chmod o+x "$TMP"
+    rm "$SITE_ENV"
+    missing_packages() { echo virsh; }
+    container_tool_installed() { :; }
+    out=$(printf '%s\n%s\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_contains "$out" "only for VMs"
+    assert_not_contains "$out" "did not complete"
+    [ -f "$SITE_ENV" ] || fail "site.env was not written: $out"
+}
+
 # libvirt installed but not running (Rocky after dnf install, bug 4): setup writes its file
 # and names the command that starts libvirt
 test_setup_names_how_to_start_libvirt_that_is_not_running() {
