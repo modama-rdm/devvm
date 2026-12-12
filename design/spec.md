@@ -241,7 +241,9 @@ d3-create-from-remote, whose design gives each decision its source]:
    branch, repository name, date; read, never sourced) and move the folder to
    `<pool>/<vm>.definition/`, also for a commit without `.devvm/`.
 6. Run `devvm -n VM create` again: start-up then reads the stored definition as every
-   later command does, and `create` goes on as in "create", with the workspace not
+   later command does (in the pool of `DEVVM_POOL_DIR` from the environment where it is
+   set there, else site.env's; the hallway test of 2026-12-12, bug 3: start-up had looked
+   in site.env's pool only and refused the inner create), and `create` goes on as in "create", with the workspace not
    shared, and after `wait` clones the work remote in the VM (`git clone [-b BRANCH] --
    WORK ~/<name>`, as the VM user, ssh without agent forwarding, no prompts, output as
    printable ASCII) before the snapshot `clean`. A failed clone ends `create` with a
@@ -833,6 +835,23 @@ decision record.
   once had let `ssh -A` reach an agent container). Where libvirt's
   prerequisites are missing but Podman or Docker is installed, devvm goes on without
   libvirt (`LIBVIRT_OFF`), and `create --backend libvirt` prints libvirt's hint.
+  libvirt is asked once at start-up too (`libvirt_probe`, `virsh -c URI list` with the
+  URI of the mark's read): one that does not answer is left out for the run as a tool is
+  (`LIBVIRT_OFF` with `LIBVIRT_SILENT`, its words), so its VMs are not seen and no later
+  call finds one whose mark start-up did not read; a libvirt that answers and then fails
+  to give a mark still stops devvm (decision 8d) (the hallway test of 2026-12-12, bug 2:
+  an unreachable libvirt had stopped every command, those on containers included).
+  `ls` and the "No VM" of `require_vm` name each backend left out and its words
+  (`backends_unseen`; bug 7). `create` refuses while a backend that is not left out on
+  purpose did not answer at start-up, as the name may be taken there; it names the tool's
+  words, the remedy (for Docker by the user's groups: join `docker`, log in again, or
+  the daemon itself; bug 6) and `DEVVM_CONTAINER_TOOLS` (bug 1; the lean of Werkstatt's
+  item 98, after review 2's finding 4a had been answered with a note). That setting
+  (default `podman docker`, from `site.env` or the environment, read before a project's
+  file) names the container tools devvm asks; one left out is neither asked nor listed
+  (`ls` says so), and `create --backend` of it refuses. libvirt cannot be left out by it:
+  a host without libvirt's prerequisites already goes on without it.
+- **ls:** a name held by two backends (made by hand) is marked on each of its rows.
 - **Address** (decision 3): Podman publishes sshd's port 22 on `127.0.0.1` with a port it
   picks, read with `podman port` at every connection. Docker publishes nothing: its DOCKER
   chain accepts traffic to a published port from every interface that routes to the
@@ -890,7 +909,16 @@ decision record.
   as `-v`; volumes as named volumes `NAME-VOLUME`. A path with `:` or `,` is refused for a
   container: `-v` splits at `:`, and a target ending in `:U` would be Podman's option that
   chowns the source (review 1, finding 5; refusing was chosen over `--mount`, as no case
-  has such a path).
+  has such a path). The refusal comes before the size is shown and names the way on:
+  `DEVVM_SHARE_WORKSPACE=0` for the checkout, the entry of `DEVVM_MOUNTS` otherwise
+  (hallway test of 2026-12-12).
+- **Interrupted create** (hallway test of 2026-12-12): until the container's first start,
+  Ctrl-C (INT, TERM, HUP) runs create's clean-up, which removes the container and the
+  Docker network; after it, the machine provisions on by itself, and create says so with
+  `wait` and `destroy` as the ways on.
+- **status:** the heading is `Machine:` for a container (`VM:` stays for a VM, as
+  scripts may read it); `-v` adds a summary of the tool's `inspect` (id, times, labels,
+  mounts, networks) and the command for the whole, instead of its JSON.
 - **Start** (review 1, finding 3): `devvm-start` runs the init stages until the host key
   is installed and the config and final stages until they have ended, at each start; a
   stop half-way is said in cloud-init's output log, and cloud-init does not repeat the

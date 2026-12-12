@@ -155,7 +155,10 @@ free to do all of that, while its mistakes must not hit the host [README].
   makes the machine a container; libvirt stays the default, and the backend is fixed for
   the machine's life. Afterwards the same commands work ("A switch specified in `create`
   for werkstatt and devvm, and after that it works the same"); `ls -a` lists all machines
-  with their backend; a name is unique across the three. What containers do not offer
+  with their backend; a name is unique across the three, and `create` refuses while an
+  installed backend does not answer, naming a setting (`DEVVM_CONTAINER_TOOLS`) that
+  leaves a container tool out on purpose [the hallway test of 2026-12-12, bug 1; the
+  lean of Werkstatt's item 98, not yet the principal's word]. What containers do not offer
   (snapshots, `reset`, `save`, `test` with a reset, Docker inside) is refused with what
   to do instead. An agent machine may be a container, and the documentation says that a
   container shares the host's kernel and that Docker's daemon runs as root. No systemd in

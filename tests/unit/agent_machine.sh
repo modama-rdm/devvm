@@ -503,8 +503,10 @@ test_libvirts_message_for_no_element_is_an_ordinary_vm() {
     assert_contains "$(cat "$TMP/connected")" "-A"
 }
 
-# A list that fails is not "no VMs": the marked VM is not taken for one that does not
-# exist. The list fails once, at the read of the mark; libvirt answers again after it.
+# A list that fails is not "no VMs": the marked VM is never taken for an ordinary one.
+# The list fails once, at start-up; libvirt answers again after it. Since the hallway
+# test of 2026-12-12 (bug 2), devvm then leaves libvirt out for the run, as it does a
+# container tool: its VMs are not seen, and the command stops on "no VM".
 test_libvirt_that_cannot_list_stops_the_command() {
     set_site DEVVM_SSH_FORWARD_AGENT=1
     libvirt_stub
@@ -513,7 +515,7 @@ test_libvirt_that_cannot_list_stops_the_command() {
     : > "$TMP/libvirt/fail-list-once"
     run_devvm -n $VM ssh -A true
     [ "$RC" -ne 0 ] || fail "ssh went on"
-    assert_contains "$(cat "$TMP/out")" "Cannot ask libvirt"
+    assert_contains "$(cat "$TMP/out")" "did not answer, so its VMs are not seen"
     assert_contains "$(cat "$TMP/out")" "failed to connect to the hypervisor"
     [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
 }

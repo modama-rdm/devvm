@@ -547,6 +547,95 @@ test_status_of_a_container() {
         "Size:       2 cores, 2048 MB memory" "GPU:        all" "Snapshots:  not offered for containers"; do
         assert_contains "$(cat "$TMP/out")" "$a"
     done
+    # A container is no VM (hallway test of 2026-12-12)
+    assert_contains "$(head -n 1 "$TMP/out")" "Machine:    $VM"
+    # -v: a summary and the command for the rest, not the tool's whole inspect
+    run_devvm -n $VM status -v
+    assert_eq "$RC" 0 "status -v: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "All details: podman inspect $VM"
+    assert_contains "$(cat "$TMP/ctr/podman/calls")" "inspect --format Container:"
+    grep -qx "inspect $VM" "$TMP/ctr/podman/calls" && fail "the whole inspect was printed: $(cat "$TMP/out")"
+    # Outside a checkout (bash stopped on the unset name of the work repository)
+    cd "$TMP"
+    run_devvm -n $VM status
+    assert_eq "$RC" 0 "status outside a checkout: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Workspace:  none shared"
+}
+
+# Bug 4: setup-dev's next steps name no snapshot or reset for a container
+test_setup_dev_names_no_snapshot_for_a_container() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM
+    . "$DEVVM" -n $VM
+    out=$(setup_dev_next)
+    assert_contains "$out" "$PROG -n $VM ssh"
+    assert_not_contains "$out" snapshot
+    assert_not_contains "$out" reset
+}
+
+# Bug 5: hints repeat -n NAME (N5), and the advice to make a VM names another name
+test_hints_on_a_container_repeat_the_name() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM
+    run_devvm -n $VM save
+    [ "$RC" != 0 ] || fail "save went on"
+    assert_contains "$(cat "$TMP/out")" "devvm -n $VM stop"
+    assert_contains "$(cat "$TMP/out")" "make a VM of another name: devvm -n NAME create --backend libvirt"
+    . "$DEVVM" -n $VM
+    require_ip() { echo 127.0.0.1:4022; }
+    probe_ssh() { echo ok; }
+    vm_ssh() { :; }
+    out=$(cmd_wait 2>&1)
+    assert_contains "$out" "To watch: $PROG -n $VM ssh sudo tail"
+}
+
+# The ssh -A refusal recommends push and fetch only where they work
+test_the_ssh_a_refusal_fits_a_shared_checkout() {
+    ctr_stub podman
+    libvirt_stub
+    container podman $VM "devvm.workspace.host=$TMP/repo" devvm.workspace.guest=/workspaces/repo
+    ssh_stub
+    run_devvm -n $VM ssh -A true
+    [ "$RC" != 0 ] || fail "ssh -A went on"
+    assert_not_contains "$(cat "$TMP/out")" "push and"
+    assert_contains "$(cat "$TMP/out")" "shares the checkout $TMP/repo"
+}
+
+# The surprise of the hallway test: a duplicate made by hand is marked in ls -a
+test_ls_marks_a_name_held_twice() {
+    ctr_stub podman docker
+    libvirt_stub
+    container podman twice
+    container docker twice
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    assert_eq "$(grep -c "twice.*also a" "$TMP/out")" 2 "marked rows: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "also a Docker container"
+    assert_contains "$(cat "$TMP/out")" "also a Podman container"
+}
+
+# Ctrl-C during create: before the first start the container goes; after it, the machine
+# provisions on, and create says how to go on
+test_an_interrupted_create_says_how_to_go_on() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    cmd_wait() { kill -INT "$BASHPID"; sleep 2; }
+    out=$( (cmd_create --backend podman) 2>&1) && fail "create went on: $out"
+    assert_contains "$out" "create of $VM was interrupted while it provisions"
+    assert_contains "$out" "$PROG -n $VM wait"
+    assert_contains "$out" "$PROG -n $VM destroy"
+    [ -e "$TMP/ctr/podman/c/$VM" ] || fail "the started container went"
+    rm -rf "${TMP:?}/ctr/podman/c/$VM"
+    create_stubs
+    ctr_cp_interrupts() { kill -INT "$BASHPID"; sleep 2; }
+    ctool() { if [ "$2" = cp ]; then ctr_cp_interrupts; fi; as_user "$@"; }
+    out=$( (cmd_create --backend podman) 2>&1) && fail "create went on: $out"
+    assert_contains "$out" "Removed the container $VM that this run made"
+    [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "the container is left"
 }
 
 test_start_and_stop_a_container() {
@@ -637,7 +726,7 @@ test_snapshots_reset_and_save_are_refused() {
         run_devvm -n $VM $cmd
         [ "$RC" != 0 ] || fail "$cmd went on"
         assert_contains "$(cat "$TMP/out")" "$VM is a Podman container:"
-        assert_contains "$(cat "$TMP/out")" "devvm create --backend libvirt"
+        assert_contains "$(cat "$TMP/out")" "devvm -n NAME create --backend libvirt"
     done
 }
 
@@ -811,17 +900,144 @@ test_a_docker_create_names_the_forward_policy() {
     out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
     assert_not_contains "$out" "FORWARD"
 }
-# Review 2, finding 4a: a tool that did not answer at start-up is named when create
-# cannot check the name there
-test_create_names_a_tool_that_did_not_answer() {
+# Review 2, finding 4a, and bug 1 of the hallway test of 2026-12-12: while an installed
+# tool does not answer, create refuses, as it cannot check the name there; the way on
+# names the setting that leaves the tool out on purpose (the lean of item 98)
+test_create_refuses_while_a_tool_does_not_answer() {
     ctr_stub podman docker
     libvirt_stub
+    container docker $VM
     touch "$TMP/ctr/docker/unreachable"
+    for b in podman libvirt; do
+        run_devvm -n $VM create --backend $b
+        [ "$RC" != 0 ] || fail "create --backend $b went on: $(cat "$TMP/out")"
+        assert_contains "$(cat "$TMP/out")" "Docker did not answer, so devvm cannot check that it has no machine named $VM; nothing was made"
+        assert_contains "$(cat "$TMP/out")" "permission denied"
+        assert_contains "$(cat "$TMP/out")" "DEVVM_CONTAINER_TOOLS=podman"
+        assert_not_contains "$(cat "$TMP/ctr/podman/calls")" create
+    done
+    # The way on: Docker left out on purpose
+    echo DEVVM_CONTAINER_TOOLS=podman >> "$HOME/.config/devvm/site.env"
+    : > "$TMP/ctr/docker/calls"
     . "$DEVVM" -n $VM
     container_tools_probe
     create_stubs
     out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
-    assert_contains "$out" "Docker did not answer, so devvm could not check that it has no container named $VM"
+    [ -e "$TMP/ctr/podman/c/$VM" ] || fail "no container made"
+    [ ! -s "$TMP/ctr/docker/calls" ] || fail "Docker was asked: $(cat "$TMP/ctr/docker/calls")"
+}
+
+# A tool left out by DEVVM_CONTAINER_TOOLS (site.env or the environment) is not asked:
+# ls says so, and create --backend of it refuses
+test_a_tool_left_out_is_not_asked() {
+    ctr_stub podman docker
+    libvirt_stub
+    container docker d-one
+    container podman p-one
+    echo DEVVM_CONTAINER_TOOLS=podman >> "$HOME/.config/devvm/site.env"
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" p-one
+    assert_not_contains "$(cat "$TMP/out")" d-one
+    assert_contains "$(cat "$TMP/out")" "Docker: left out by DEVVM_CONTAINER_TOOLS"
+    [ ! -s "$TMP/ctr/docker/calls" ] || fail "Docker was asked: $(cat "$TMP/ctr/docker/calls")"
+    run_devvm -n $VM create --backend docker
+    [ "$RC" != 0 ] || fail "create went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Docker is left out by DEVVM_CONTAINER_TOOLS"
+    [ ! -e "$TMP/ctr/docker/c/$VM" ] || fail "a container was made"
+    # The environment beats site.env, as for other settings
+    DEVVM_CONTAINER_TOOLS="podman docker" run_devvm ls -a
+    assert_contains "$(cat "$TMP/out")" d-one
+    DEVVM_CONTAINER_TOOLS="podman lxc" run_devvm ls -a
+    [ "$RC" != 0 ] || fail "ls went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_CONTAINER_TOOLS (set in the environment) takes podman and docker, not: lxc"
+}
+
+# Bug 6: the remedy for a Docker that does not answer fits the user's groups
+test_the_remedy_for_docker_fits_the_groups() {
+    ctr_stub docker
+    libvirt_stub
+    touch "$TMP/ctr/docker/unreachable"
+    . "$DEVVM" -n $VM
+    create_stubs
+    id() { if [ "${1:-}" = -nG ]; then echo "users libvirt"; else command id "$@"; fi; }
+    assert_fails cmd_create --backend docker
+    assert_contains "$(cat "$TMP/out")" "sudo usermod -aG docker"
+    # In the group, but not this session
+    id() { if [ "${1:-}" = -nG ] && [ -n "${2:-}" ]; then echo "users docker"; elif [ "${1:-}" = -nG ]; then echo users; else command id "$@"; fi; }
+    assert_fails cmd_create --backend docker
+    assert_not_contains "$(cat "$TMP/out")" "usermod"
+    assert_contains "$(cat "$TMP/out")" "log in again"
+    # In the group: the daemon itself does not answer
+    id() { if [ "${1:-}" = -nG ]; then echo "users docker"; else command id "$@"; fi; }
+    assert_fails cmd_create --backend docker
+    assert_not_contains "$(cat "$TMP/out")" "usermod"
+    assert_contains "$(cat "$TMP/out")" "Docker's daemon does not answer"
+}
+
+# Bug 7: a machine of a tool that does not answer is not reported as missing alone
+test_a_machine_of_a_tool_that_does_not_answer_is_said_so() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    touch "$TMP/ctr/docker/unreachable"
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "status went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "Docker did not answer, so its machines are not seen: permission denied"
+}
+
+# Bug 2: a libvirt that does not answer hides only its own VMs, as a container tool does
+unreachable_libvirt() {   # [once]: fails at the first list only
+    [ -z "${1:-}" ] || touch "$TMP/list-fails-once"
+    eval "virsh_real() $(declare -f virsh | tail -n +2)"
+    virsh() {
+        local a
+        for a; do
+            [ "$a" = list ] || continue
+            if [ ! -e "$TMP/list-fails-once" ] || [ ! -e "$TMP/list-failed" ]; then
+                touch "$TMP/list-failed"
+                echo "error: failed to connect to the hypervisor" >&2
+                return 1
+            fi
+        done
+        virsh_real "$@"
+    }
+    export -f virsh virsh_real
+}
+test_an_unreachable_libvirt_hides_only_its_vms() {
+    ctr_stub podman
+    libvirt_stub
+    unreachable_libvirt
+    container podman a-pod
+    echo $VM > "$TMP/vms"
+    run_devvm ls -a
+    assert_eq "$RC" 0 "ls: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" a-pod
+    assert_contains "$(cat "$TMP/out")" "libvirt (qemu:///system) did not answer, so its VMs are not listed: error: failed to connect"
+    run_devvm -n a-pod ip
+    assert_eq "$RC" 0 "ip: $(cat "$TMP/out")"
+    assert_eq "$(cat "$TMP/out")" "127.0.0.1:4022"
+    run_devvm -n $VM status
+    [ "$RC" != 0 ] || fail "status went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "libvirt (qemu:///system) did not answer, so its VMs are not seen"
+    run_devvm -n new-one create --backend podman
+    [ "$RC" != 0 ] || fail "create went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "libvirt (qemu:///system) did not answer, so devvm cannot check that it has no machine named new-one"
+    [ ! -e "$TMP/ctr/podman/c/new-one" ] || fail "a container was made"
+}
+# Review 1, finding 1 kept closed for libvirt: a libvirt that does not answer at start-up
+# and answers later is not asked later, so its VM is never taken for an ordinary one
+test_a_libvirt_that_answers_later_is_not_asked() {
+    ctr_stub podman
+    libvirt_stub
+    unreachable_libvirt once
+    echo $VM > "$TMP/vms"
+    ssh_stub
+    echo DEVVM_SSH_FORWARD_AGENT=1 >> "$HOME/.config/devvm/site.env"
+    run_devvm -n $VM ssh -A true
+    [ "$RC" != 0 ] || fail "ssh went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "did not answer"
+    [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
 }
 # Review 2, finding 4b: the definition of a machine made from a remote stays when a tool
 # that did not answer at start-up holds the machine now, or still does not answer
@@ -867,8 +1083,22 @@ test_a_path_with_a_colon_is_refused_for_a_container() {
         DEVVM_MOUNTS=$m
         assert_fails cmd_create --backend podman
         assert_contains "$(cat "$TMP/out")" "cannot be shared into a container"
+        # Before the size is shown, with the way on (hallway test of 2026-12-12)
+        assert_not_contains "$(cat "$TMP/out")" "Size of"
+        assert_contains "$(cat "$TMP/out")" "DEVVM_MOUNTS"
         [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "a container was made for $m"
     done
+    # The checkout itself
+    DEVVM_MOUNTS=''
+    git_q clone -q "$TMP/repo" "$TMP/w:s"
+    cd "$TMP/w:s"
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_SHARE_WORKSPACE=1
+    assert_fails cmd_create --backend podman
+    assert_contains "$(cat "$TMP/out")" "cannot be shared into a container"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_SHARE_WORKSPACE=0"
+    assert_not_contains "$(cat "$TMP/out")" "Size of"
 }
 
 # --- GPU (decision 12; E97 by stub, E98)
@@ -886,9 +1116,16 @@ test_gpu_with_docker_needs_the_nvidia_runtime() {
     libvirt_stub
     . "$DEVVM" -n $VM
     create_stubs
+    nvidia-ctk() { return 127; }
     assert_fails cmd_create --backend docker --gpu
     assert_contains "$(cat "$TMP/out")" "nvidia-ctk runtime configure --runtime=docker"
+    assert_contains "$(cat "$TMP/out")" "Install the NVIDIA Container Toolkit"
     [ ! -e "$TMP/ctr/docker/c/$VM" ] || fail "a container was made"
+    # Bug 6: with the toolkit installed, only the step that is missing
+    nvidia-ctk() { echo "NVIDIA Container Toolkit CLI version 1.20.2"; }
+    assert_fails cmd_create --backend docker --gpu
+    assert_contains "$(cat "$TMP/out")" "nvidia-ctk runtime configure --runtime=docker"
+    assert_not_contains "$(cat "$TMP/out")" "Install the NVIDIA Container Toolkit"
     echo '{"nvidia":{"path":"nvidia-container-runtime"},"runc":{}}' > "$TMP/ctr/docker/runtimes"
     out=$(cmd_create --backend docker --gpu 2>&1) || fail "create failed: $out"
     assert_contains "$(cat "$TMP/ctr/docker/c/$VM/args")" "--gpus all"
@@ -903,6 +1140,11 @@ test_gpu_with_podman_needs_a_cdi_specification() {
     nvidia-ctk() { return 127; }
     assert_fails cmd_create --backend podman --gpu
     assert_contains "$(cat "$TMP/out")" "nvidia-ctk cdi generate"
+    assert_contains "$(cat "$TMP/out")" "Install the NVIDIA Container Toolkit"
+    nvidia-ctk() { [ "$1" = cdi ] || { echo "version 1.20.2"; return; }; echo "INFO Found 0 CDI devices" >&2; }
+    assert_fails cmd_create --backend podman --gpu
+    assert_contains "$(cat "$TMP/out")" "nvidia-ctk cdi generate"
+    assert_not_contains "$(cat "$TMP/out")" "Install the NVIDIA Container Toolkit"
     nvidia-ctk() { echo "INFO Found 2 CDI devices"; echo nvidia.com/gpu=0; echo nvidia.com/gpu=all; }
     out=$(cmd_create --backend podman --gpu 2>&1) || fail "create failed: $out"
     assert_contains "$(cat "$TMP/ctr/podman/c/$VM/args")" "--device nvidia.com/gpu=all"

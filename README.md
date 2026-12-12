@@ -573,8 +573,17 @@ column `BACKEND`:
 ```
 
 A name is unique across libvirt, Podman and Docker: `create` refuses a name that one of
-them holds, and devvm stops where two of them hold one. devvm acts only on containers it
-made (the label `devvm.machine=1`).
+them holds, and devvm stops where two of them hold one (`ls -a` marks such a name).
+devvm acts only on containers it made (the label `devvm.machine=1`).
+
+When libvirt, Podman or Docker is installed but does not answer (Docker's daemon stopped,
+or you are not in the group `docker`), devvm leaves it out for that command: its machines
+are not listed or found, and `ls` and "No VM" say why. `create` then refuses, as it
+cannot check that the name is free there, and says how to make the tool answer. On a host
+where you do not use one of the tools, leave it out on purpose in `site.env`, e.g.
+`DEVVM_CONTAINER_TOOLS=podman` (the default is `podman docker`; also from the
+environment, not from a project's `config.env`): devvm then neither asks it nor lists its
+machines.
 
 How it is built:
 
@@ -590,11 +599,15 @@ How it is built:
   `localhost/devvm-rocky-9:<hash>`, or `localhost/devvm-oci:<hash>` for a reference), with
   the backend's own tool. On Rocky 9, tini comes from EPEL, which the image then has
   enabled; Rocky 10 has no tini, and catatonit from its AppStream takes its place. `prune`
-  removes devvm's images that no container uses. The base is taken by its tag, not a
-  checksum, and the image stays as built: like a VM's base image, it does not get the
-  distribution's later updates by itself. To take them, remove devvm's image and the base
-  (`podman rmi localhost/devvm-debian-13:<hash> docker.io/library/debian:13`, or the same
-  with `docker`) once no machine uses it; the next `create` pulls and builds anew.
+  removes devvm's images that no container uses, but for the image of the current
+  `DEVVM_IMAGE`, which it keeps as it keeps the current base image of VMs. The base is
+  taken by its tag, not a checksum, and the image stays as built: like a VM's base image,
+  it does not get the distribution's later updates by itself. To take them, remove
+  devvm's image and the base once no machine uses it; the next `create` pulls and builds
+  anew. With Podman: `podman rmi localhost/devvm-debian-13:<hash>
+  docker.io/library/debian:13`. With Docker, the build keeps no base image (only its
+  build cache) and looks the tag up in the registry at every build, so
+  `docker rmi localhost/devvm-debian-13:<hash>` is enough.
 - **No systemd.** `tini` (catatonit on Rocky 10) is the first process and runs `container/devvm-start`: on the
   first start it runs cloud-init's stages, then `sshd` in the foreground; on later
   starts only `sshd`. The machine needs no added capability or privilege, with Podman and
@@ -661,9 +674,15 @@ example). `status` shows `GPU: all`. `--gpu` is not offered for VMs yet.
 root, and membership in the group `docker` is as good as root on the host. Whoever can
 route to Docker's bridges reaches a container's ports there: devvm publishes none and puts
 each Docker machine on a network of its own (above), but a port you publish yourself with
-Docker is open that way whatever address you bind it to. With rootless Podman, the
-container sees the host's LAN address (in its `/etc/hosts`, from Podman's network
-helper pasta) but not the host's own `127.0.0.1`. See
+Docker is open that way whatever address you bind it to.
+
+What a rootless Podman machine reaches: its connections leave as the host's (Podman's
+network helper pasta), so it reaches what the host reaches, and the host itself at
+`169.254.1.2` (`host.containers.internal` in its `/etc/hosts`): every service of the host
+that listens on all interfaces or on the address of one of its networks (libvirt's
+bridge, for example), but not one that listens on `127.0.0.1` only. It also reaches
+the ports of Docker machines (above) and of libvirt's VMs, as the host does. Inside, the host's LAN
+address is the machine's own. (Tried with Podman 5.4.2 on Debian 13, 2026-12-12.) See
 [Agent machines](#agent-machines) for what this means for an agent's machine.
 
 ## Agent machines
@@ -693,7 +712,8 @@ its disk and its host key, and says that no VM was left behind; this also happen
 still runs without the mark (`create` was killed, or could not remove it) is not used as
 an ordinary VM: `status` says so, `destroy` removes it, and every other command stops. If
 libvirt cannot say whether a VM is marked, the command stops instead of treating it as an
-ordinary VM.
+ordinary VM; if libvirt does not answer at all when the command starts, its VMs are not
+seen for the whole command, which then stops with "No VM".
 
 An agent machine can be a container (`create --agent --backend podman --from ...`, or
 `docker`; see [Machines in containers](#machines-in-containers)). Its mark is the label
