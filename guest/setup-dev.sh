@@ -41,16 +41,43 @@ if ! grep -qF "$line" ~/.bashrc; then
     printf '%s\n%s\n' "$line" "$rc" > ~/.bashrc
 fi
 
-# Debian packages; stdin from /dev/null, as stdin may carry the token above
-tools=(xvfb xterm xdotool imagemagick)
+# The tools by the package tool of the guest's family, from /etc/os-release (Werkstatt's
+# change "distros", decisions 10 and 11); stdin from /dev/null, as stdin may carry the
+# token above
+os_id=$(. /etc/os-release && echo " ${ID:-} ${ID_LIKE:-} ")
 missing=()
-for p in "${tools[@]}"; do
-    dpkg -s "$p" > /dev/null 2>&1 || missing+=("$p")
-done
-if [ ${#missing[@]} -gt 0 ]; then
-    sudo apt-get update -qq < /dev/null
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}" < /dev/null
-fi
+case $os_id in
+    *" debian "*|*" ubuntu "*)
+        for p in xvfb xterm xdotool imagemagick; do
+            dpkg -s "$p" > /dev/null 2>&1 || missing+=("$p")
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+            sudo apt-get update -qq < /dev/null
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}" < /dev/null
+        fi ;;
+    *" rhel "*|*" fedora "*)
+        for p in xorg-x11-server-Xvfb xterm xdotool ImageMagick; do
+            rpm -q "$p" > /dev/null 2>&1 || missing+=("$p")
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+            # xdotool and ImageMagick come from EPEL, some of their dependencies from CRB
+            if ! rpm -q epel-release > /dev/null 2>&1; then
+                sudo dnf install -y -q epel-release < /dev/null
+            fi
+            sudo crb enable < /dev/null > /dev/null
+            available=() none=()
+            for p in "${missing[@]}"; do
+                if dnf -q list --available "$p" > /dev/null 2>&1; then available+=("$p"); else none+=("$p"); fi
+            done
+            [ ${#available[@]} -eq 0 ] || sudo dnf install -y -q "${available[@]}" < /dev/null
+            # Rocky 10 has no Xvfb and no xdotool, not even in EPEL
+            [ ${#none[@]} -eq 0 ] ||
+                echo "No package of ${none[*]} for this guest: the kaizen hallway test by eye cannot run in this VM."
+        fi ;;
+    *)
+        echo "setup-dev installs packages with apt or dnf, and this guest ($os_id) has neither family;" \
+            "install Xvfb, xterm, xdotool and ImageMagick yourself for the kaizen hallway test by eye." ;;
+esac
 
 if [ ! -x "$HOME/.local/bin/claude" ]; then
     curl -fsSL https://claude.ai/install.sh | bash

@@ -332,13 +332,22 @@ decision its source; the principal's answers 74 and 76 there]
 ### cloud-init
 
 - The user `DEVVM_VM_USER` gets the host user's uid and gid (raised to 1000 if lower,
-  since system ids exist in the image), groups `sudo`, `docker`, `adm`, passwordless
-  `sudo`, and the public key. `adm` lets it read the cloud-init log. [c3df199, df5847c]
+  since system ids exist in the image), groups `sudo` (on el `wheel`), `docker`, `adm`, passwordless
+  `sudo`, and the public key. `adm` lets it read the cloud-init log. [c3df199, df5847c;
+  `wheel`: Werkstatt's change `distros`, decision 9]
 - The primary group is created in `bootcmd` with the host gid, or any gid if taken.
-- `packages` from `DEVVM_PACKAGES` (default: git, curl, Docker, Compose, buildx).
+- `packages` from `DEVVM_PACKAGES` (default: git, curl, ca-certificates, `@docker`).
+  `@docker` stands for the family's Docker: `docker.io docker-compose docker-buildx`
+  (debian), `docker.io docker-compose-v2 docker-buildx` (ubuntu; 26.04 has no
+  `docker-compose`), Docker CE from Docker's RHEL repository, added as `yum_repos` with
+  its key (el). [Werkstatt's change `distros`, decision 8; lean 73 of round 136]
 - `ssh_keys`: the pre-generated host key. No other secrets. [README]
 - `runcmd`: a generated `setup.sh` (as root), Docker enabled, then the project's
   `provision.sh` as the VM user. A failing `provision.sh` fails cloud-init. [8d96122]
+  On el, a Docker that does not start while `needs-restarting -r` asks for a restart is
+  no error, and create restarts the VM once after `wait`, before the snapshot: Rocky
+  10's Docker CE pulls the modules of a newer kernel than the image runs (`xt_addrtype`).
+  [probe P1 of the change `distros`, 2026-12-12]
 
 ### setup.sh (generated, runs as root in the VM)
 
@@ -363,7 +372,10 @@ decision its source; the principal's answers 74 and 76 there]
   Arguments that begin with `-` go to ssh, after a check of what ssh makes of them (see
   "SSH and remote execution"), since only ssh knows where the
   command starts among its options; a VM without the script stays in the home
-  directory. [owner, 2026-11-07, hallway test 2026-11-07]
+  directory. [owner, 2026-11-07, hallway test 2026-11-07] The script moves only an
+  interactive shell or one of `devvm ssh CMD` (`DEVVM_WS_CD=1`): Rocky's `/etc/bashrc`
+  sources `/etc/profile.d` for every shell, and devvm's own commands over ssh (`cp` with a
+  relative path) then started in the workspace. [probe P3 of the change `distros`]
 
 ## Shared folders and mounts
 
@@ -634,7 +646,10 @@ Read from the current checkout, or for a VM made with `create --from` from
 - Copies the host's git name and email, installs `xvfb xterm xdotool imagemagick` if
   missing, Claude Code with the official installer into `~/.local/bin`, and the
   `kaizen` plugin from the `uellue/skills` marketplace at user scope; each step is
-  skipped when done. [fab53b7]
+  skipped when done. [fab53b7] The package tool comes from the guest's `/etc/os-release`:
+  apt, or on el dnf with EPEL and CRB (`xorg-x11-server-Xvfb xterm xdotool ImageMagick`);
+  a package the guest's repositories lack (Xvfb and xdotool on Rocky 10) is named in one
+  line, the rest installed. [Werkstatt's change `distros`, decisions 10 and 11]
 - Then the two companions kaizen's README recommends [owner, 2026-11-06]: the
   `mattpocock-skills` plugin from the `mattpocock/skills` marketplace at user scope, and
   OpenSpec (`npm install -g @fission-ai/openspec`, latest) into `~/.local`. OpenSpec needs
@@ -759,6 +774,13 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   `usermod: group 'libvirt' does not exist` after devvm named the group first] The line
   names `qemu-utils`, which holds `qemu-img` and is only a Recommends of
   `qemu-system-x86`. [review of the field-test fixes, 2026-12-07]
+- The host's family comes from `/etc/os-release` (`ID`, `ID_LIKE`): the install line is
+  apt on Debian and Ubuntu (without `virtiofsd` on Ubuntu 22.04, which has no such
+  package), `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd` on
+  Rocky, and Debian's marked "on Debian" on another family. `setup` names the user QEMU
+  runs as (`libvirt-qemu`, on Rocky `qemu`), and with SELinux enforcing and a pool
+  outside `/var/lib/libvirt/images` the `semanage fcontext … virt_image_t` and
+  `restorecon` lines. [Werkstatt's change `distros`, decision 12; round 136, item 361]
 - Under `sudo`, only libvirt runs as root; files, downloads, git and SSH run as
   `SUDO_USER` (`as_user`).
 - `PATH` is reset to the system directories: `virt-install` needs the system Python

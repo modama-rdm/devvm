@@ -6,7 +6,7 @@
 
 # user-data as create writes it, to $TMP/user-data
 make_user_data() {
-    ssh-keygen -q -t ed25519 -N '' -C "host key" -f "$HOSTKEY"
+    [ -f "$HOSTKEY" ] || ssh-keygen -q -t ed25519 -N '' -C "host key" -f "$HOSTKEY"
     plan_mounts
     { render "$ROOT/cloud-init/user-data.tmpl"; user_data_extra; } > "$TMP/user-data"
 }
@@ -51,9 +51,55 @@ test_user_data() {
 test_user_data_schema() {
     command -v cloud-init > /dev/null || skip "no cloud-init"
     . "$DEVVM"
+    local image
+    for image in debian:13 ubuntu:24.04 rocky:9; do
+        image_entry "$image"
+        make_user_data
+        cloud-init schema -c "$TMP/user-data" > "$TMP/schema" 2>&1 ||
+            fail "cloud-init schema of $image: $(cat "$TMP/schema")"
+    done
+}
+
+# @docker stands for the family's Docker; the user is in the family's admin group
+test_packages_and_admin_group_per_family() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    . "$DEVVM"
+    image_entry debian:13
     make_user_data
-    cloud-init schema -c "$TMP/user-data" > "$TMP/schema" 2>&1 ||
-        fail "cloud-init schema: $(cat "$TMP/schema")"
+    assert_eq "$(yaml_get 'd["packages"]')" "['git', 'curl', 'ca-certificates', 'docker.io', 'docker-compose', 'docker-buildx']"
+    assert_eq "$(yaml_get 'sorted(d["users"][0]["groups"])')" "['adm', 'docker', 'sudo']"
+    assert_eq "$(yaml_get '"yum_repos" in d')" False
+    image_entry ubuntu:26.04
+    make_user_data
+    assert_eq "$(yaml_get 'd["packages"]')" "['git', 'curl', 'ca-certificates', 'docker.io', 'docker-compose-v2', 'docker-buildx']"
+    assert_eq "$(yaml_get 'sorted(d["users"][0]["groups"])')" "['adm', 'docker', 'sudo']"
+    image_entry rocky:9
+    make_user_data
+    assert_eq "$(yaml_get 'd["packages"]')" "['git', 'curl', 'ca-certificates', 'docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin', 'docker-compose-plugin']"
+    assert_eq "$(yaml_get 'sorted(d["users"][0]["groups"])')" "['adm', 'docker', 'wheel']"
+    # shellcheck disable=SC2016  # dnf's variables
+    assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["baseurl"]')" 'https://download.docker.com/linux/rhel/$releasever/$basearch/stable'
+    assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["gpgkey"]')" https://download.docker.com/linux/rhel/gpg
+    assert_eq "$(yaml_get 'd["yum_repos"]["docker-ce-stable"]["gpgcheck"]')" True
+    # Rocky 10 (probe P1): Docker CE pulls a newer kernel's modules, and Docker starts only in it; a
+    # Docker that fails while a restart is pending is no error of cloud-init, create restarts the VM
+    assert_contains "$(yaml_get 'd["runcmd"]')" "systemctl enable --now docker || ! needs-restarting -r"
+}
+
+# A project's list without @docker gets no Docker and no Docker repository
+test_packages_without_docker() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    . "$DEVVM"
+    image_entry rocky:10
+    DEVVM_PACKAGES="git make"
+    make_user_data
+    assert_eq "$(yaml_get 'd["packages"]')" "['git', 'make']"
+    assert_eq "$(yaml_get '"yum_repos" in d')" False
+    # A project that extends the default keeps it
+    DEVVM_PACKAGES="git curl ca-certificates @docker build-essential"
+    image_entry ubuntu:24.04
+    make_user_data
+    assert_eq "$(yaml_get 'd["packages"]')" "['git', 'curl', 'ca-certificates', 'docker.io', 'docker-compose-v2', 'docker-buildx', 'build-essential']"
 }
 
 test_invalid_packages() {

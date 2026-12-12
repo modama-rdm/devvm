@@ -14,7 +14,17 @@ stub_ssh() {
     vm_ssh() { printf '%s\n' "$*" > "$TMP/ssh-args"; (cd "$HOME" && bash -c "$*"); }
     mkdir -p "$TMP/ws"
     WS_PROFILE=$TMP/profile.sh
-    echo "if [ \"\$PWD\" = \"\$HOME\" ] && [ -d $TMP/ws ]; then cd $TMP/ws; fi" > "$WS_PROFILE"
+    ws_profile_line "$TMP/ws" > "$WS_PROFILE"
+}
+
+# Rocky's /etc/bashrc sources /etc/profile.d for every shell, also a command over ssh: such
+# a command stays in the home folder (devvm cp's relative paths); a login moves
+test_a_command_that_sources_the_profile_stays_home() {
+    . "$DEVVM"
+    stub_ssh
+    assert_eq "$(cd "$HOME" && bash -c ". $WS_PROFILE; pwd")" "$HOME"
+    assert_eq "$(cd "$HOME" && bash -ic ". $WS_PROFILE; pwd" 2> /dev/null)" "$TMP/ws"
+    assert_eq "$(cmd_ssh pwd)" "$TMP/ws"
 }
 
 test_ssh_command_runs_in_the_workspace() {
@@ -84,6 +94,9 @@ stub_system() {   # TOOLS that are installed
     mkdir -p "$TMP/sys"
     for t in "$@"; do printf '#!/bin/sh\n' > "$TMP/sys/$t"; chmod +x "$TMP/sys/$t"; done
     SYSTEM_PATH=$TMP/sys
+    # A Debian host, whatever runs the tests (CI runs them on several families)
+    OS_RELEASE=$TMP/os-release
+    echo ID=debian > "$OS_RELEASE"
     in_libvirt_group() { return 1; }
     id() { echo "$USER_NAME users"; }
 }
@@ -105,6 +118,29 @@ test_missing_packages_are_named_before_the_group() {
     install=$(grep -n "apt install" <<< "$out" | cut -d: -f1)
     group=$(grep -n "usermod" <<< "$out" | cut -d: -f1)
     [ "$install" -lt "$group" ] || fail "the group before the install: $out"
+}
+
+# E80 (Werkstatt's change "distros", decision 12): the install line of the host's family
+test_the_install_line_follows_the_hosts_family() {
+    . "$DEVVM"
+    stub_system
+    getent() { return 2; }
+    OS_RELEASE=$TMP/os-release
+    local text line
+    while IFS='|' read -r text line; do
+        printf '%b' "$text" > "$OS_RELEASE"
+        assert_contains "$(prerequisites_hint 2>&1)" "$line"
+    done <<'EOF'
+ID=debian\nVERSION_ID="13"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
+ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
+ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst
+ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.3"\n|    sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd
+ID=arch\n|Install them first (on Debian):
+EOF
+    printf 'ID=ubuntu\nVERSION_ID="22.04"\n' > "$OS_RELEASE"
+    assert_not_contains "$(prerequisites_hint 2>&1)" "virtiofsd"
+    rm "$OS_RELEASE"
+    assert_contains "$(prerequisites_hint 2>&1)" "Install them first (on Debian):"
 }
 
 test_with_the_packages_only_the_group_is_named() {
@@ -130,9 +166,10 @@ EOF
     # Sourced without arguments: with one, devvm checks its prerequisites, which stops it
     # where they are missing and leaves the answer empty
     if [ -n "$(DEVVM=$DEVVM bash -c '. "$DEVVM"; missing_packages')" ]; then
-        assert_contains "$(head -n 3 "$TMP/out")" "sudo apt install"
+        # The host's own install command (apt or dnf)
+        assert_contains "$(head -n 3 "$TMP/out")" " install qemu"
     else
-        assert_not_contains "$(cat "$TMP/out")" "apt install"
+        assert_not_contains "$(cat "$TMP/out")" " install qemu"
     fi
     assert_contains "$(cat "$TMP/out")" "sudo usermod -aG libvirt dev"
 }

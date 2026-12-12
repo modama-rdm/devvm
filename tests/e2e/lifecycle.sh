@@ -7,7 +7,8 @@
 # Needs KVM, libvirt (member of the libvirt group), virt-install and virtiofsd. The
 # project is a small throw-away repository; the VM uses a fresh key, served by its own
 # ssh-agent, so no passphrase is asked for. Disks go to DEVVM_E2E_POOL_DIR, default the
-# DEVVM_POOL_DIR of your site settings, where the base image is downloaded once.
+# DEVVM_POOL_DIR of your site settings, where the base image is downloaded once. The guest:
+# DEVVM_E2E_IMAGE (a SPEC of create --image), default debian:13.
 # shellcheck disable=SC1090,SC2031  # SC2031: the runner sets HOME, TMP in a subshell
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
@@ -42,6 +43,7 @@ test_lifecycle() {
     mkdir .devvm
     cat > .devvm/config.env <<EOF
 DEVVM_VM_PREFIX=${name%main}
+DEVVM_IMAGE=${E2E_IMAGE:-debian:13}
 DEVVM_PACKAGES=git
 DEVVM_VCPUS=2
 DEVVM_RAM_MB=2048
@@ -173,7 +175,8 @@ EOF
 
     step "setup-dev: screenshot tools, kaizen and its companions"
     "$DEVVM" setup-dev
-    "$DEVVM" ssh dpkg -s xvfb xterm xdotool imagemagick > /dev/null || fail "tools not installed"
+    # By program, the same on every family (Rocky 10 has no Xvfb and no xdotool: not in the CI sample)
+    "$DEVVM" ssh command -v Xvfb xterm xdotool convert > /dev/null || fail "tools not installed"
     # shellcheck disable=SC2088  # the VM's shell expands the tilde
     plugins=$("$DEVVM" ssh '~/.local/bin/claude plugin list')
     assert_contains "$plugins" "kaizen@uellue"

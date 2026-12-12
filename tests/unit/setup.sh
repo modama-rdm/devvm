@@ -18,6 +18,35 @@ test_setup_names_the_folder_above_the_pool_that_others_cannot_search() {
     assert_not_contains "$out" "$TMP/private/pool is not"
 }
 
+# E80 (Werkstatt's change "distros", decision 12): on Rocky QEMU runs as qemu, and SELinux
+# enforcing wants a pool outside /var/lib/libvirt/images labelled virt_image_t
+test_setup_names_the_qemu_user_and_selinux_lines_of_the_family() {
+    . "$DEVVM"
+    chmod o+x "$TMP"
+    mkdir -m 700 "$TMP/private"
+    rm "$HOME/.config/devvm/site.env"
+    OS_RELEASE=$TMP/os-release
+    printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
+    getenforce() { echo Enforcing; }
+    out=$(printf '%s\n%s\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_contains "$out" "traversable (x) by the qemu user"
+    assert_contains "$out" "qemu cannot reach $TMP/private/pool"
+    assert_contains "$out" "sudo semanage fcontext -a -t virt_image_t '$TMP/private/pool(/.*)?'"
+    assert_contains "$out" "sudo restorecon -R $TMP/private/pool"
+    # Debian: libvirt-qemu, and no SELinux lines without SELinux enforcing
+    printf 'ID=debian\n' > "$OS_RELEASE"
+    getenforce() { return 127; }
+    rm -f "$HOME/.config/devvm/site.env"
+    out=$(printf '%s\n%s\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_contains "$out" "libvirt-qemu cannot reach"
+    assert_not_contains "$out" "semanage"
+    # The default pool carries the label already
+    printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
+    getenforce() { echo Enforcing; }
+    rm -f "$HOME/.config/devvm/site.env"
+    assert_eq "$(selinux_pool_hint /var/lib/libvirt/images/devvm 2>&1)" ""
+}
+
 test_setup_says_nothing_when_the_path_to_the_pool_is_searchable() {
     . "$DEVVM"
     chmod o+x "$TMP"

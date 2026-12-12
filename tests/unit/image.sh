@@ -254,6 +254,50 @@ test_an_unknown_osinfo_falls_back() {
     assert_contains "$(cat "$TMP/virt-install")" "--osinfo ubuntu26.04"
 }
 
+# The id near the top of a long list: found, also while virt-install writes on (pipefail;
+# seen with debian13 among 936 ids on a Debian 13 host)
+test_an_osinfo_id_early_in_a_long_list_is_found() {
+    . "$DEVVM"
+    stub_create
+    stand_in debian:13
+    virt-install() {
+        if [ "$*" = "--osinfo list" ]; then echo "debian13, debiantrixie"; seq 200000; return; fi
+        echo "$*" > "$TMP/virt-install"
+    }
+    cmd_create --no-wait > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/virt-install")" "--osinfo debian13"
+    assert_not_contains "$(cat "$TMP/out")" "does not know"
+}
+
+# Rocky 10 (probe P1): an el guest that needs a restart after cloud-init is restarted once,
+# before the snapshot; other families and an el guest without one are not
+test_an_el_guest_that_needs_it_is_restarted_before_the_snapshot() {
+    . "$DEVVM"
+    stub_create
+    cmd_wait() { echo wait >> "$TMP/calls"; }
+    cmd_snapshot() { echo "snapshot $*" >> "$TMP/calls"; }
+    cmd_stop() { echo stop >> "$TMP/calls"; }
+    cmd_start() { echo start >> "$TMP/calls"; : > "$TMP/restarted"; }
+    vm_ssh() {
+        echo "ssh $*" >> "$TMP/calls"
+        case $* in needs-restarting*) [ -e "$TMP/restarted" ] || [ -n "${NO_RESTART:-}" ] ;; esac
+    }
+    stand_in rocky:10
+    cmd_create --image rocky:10 > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+    assert_eq "$(grep -v '^ssh' "$TMP/calls" | paste -sd ' ' -)" "wait stop start snapshot clean"
+    assert_contains "$(cat "$TMP/out")" "Restarting repo-main once"
+    : > "$TMP/calls"
+    DEVVM_VM_NAME=second DISK=$TMP/pool/second.qcow2
+    NO_RESTART=1
+    cmd_create --image rocky:10 > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+    assert_eq "$(grep -v '^ssh' "$TMP/calls" | paste -sd ' ' -)" "wait snapshot clean"
+    : > "$TMP/calls"
+    DEVVM_VM_NAME=third DISK=$TMP/pool/third.qcow2
+    stand_in debian:13
+    cmd_create > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
+    assert_eq "$(paste -sd ' ' - < "$TMP/calls")" "wait snapshot clean"
+}
+
 # prune keeps the image of the current setting and those backing a disk, and deletes others
 test_prune_keeps_the_current_image_and_backing_files() {
     . "$DEVVM"

@@ -10,6 +10,8 @@ REAL_HOME=$HOME
 # Likewise for the e2e settings, which setup_env would unset with the other DEVVM_*
 E2E_POOL_DIR=${DEVVM_E2E_POOL_DIR:-}
 E2E_REQUIRED=${DEVVM_E2E_REQUIRED:-}
+# The guest of the e2e test (default: devvm's), e.g. DEVVM_E2E_IMAGE=rocky:9 in a CI job
+E2E_IMAGE=${DEVVM_E2E_IMAGE:-}
 TESTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(dirname "$TESTS_DIR")
 DEVVM=$ROOT/devvm

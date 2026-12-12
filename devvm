@@ -45,6 +45,47 @@ libvirt_group_hint() {
 # Python; see the export of PATH below); the packages are looked for there
 SYSTEM_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly SYSTEM_PATH; fi
+# The host's family from its os-release (Werkstatt's change "distros", decision 12): debian,
+# ubuntu, el (Rocky and its kin), or nothing for another one
+OS_RELEASE=/etc/os-release
+host_os() {   # FIELD: its value in OS_RELEASE, unquoted
+    sed -n "s/^$1=//p" "$OS_RELEASE" 2> /dev/null | head -n 1 | tr -d "\"'"
+}
+host_family() {
+    local ids
+    ids=" $(host_os ID) $(host_os ID_LIKE) "
+    case $ids in
+        *" ubuntu "*) echo ubuntu ;;
+        *" debian "*) echo debian ;;
+        *" rhel "*|*" fedora "*) echo el ;;
+    esac
+}
+# The command that installs devvm's prerequisites on this host; Ubuntu 22.04 has no
+# virtiofsd package (its QEMU brings the old one), Rocky names them its own way
+host_install_line() {
+    case $(host_family) in
+        el) echo "sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd" ;;
+        ubuntu) if [ "$(host_os VERSION_ID)" = 22.04 ]; then
+                    echo "sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst"
+                else
+                    echo "sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd"
+                fi ;;
+        *) echo "sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd" ;;
+    esac
+}
+# The user QEMU runs as under qemu:///system, which must reach the pool
+qemu_user() {
+    if [ "$(host_family)" = el ]; then echo qemu; else echo libvirt-qemu; fi
+}
+# With SELinux enforcing, a pool outside /var/lib/libvirt/images needs the label
+# virt_image_t (libvirt's documentation, drvqemu.html; research of the change "distros")
+selinux_pool_hint() {   # POOL
+    case $1 in /var/lib/libvirt/images|/var/lib/libvirt/images/*) return 0 ;; esac
+    [ "$(getenforce 2> /dev/null)" = Enforcing ] || return 0
+    echo "SELinux is enforcing: label the pool for QEMU, once:" >&2
+    echo "    sudo semanage fcontext -a -t virt_image_t '$1(/.*)?'" >&2
+    echo "    sudo restorecon -R $1" >&2
+}
 # What of the README's prerequisites is not installed: the programs, and the group libvirt
 # that libvirt-daemon-system makes; comma-separated, empty when nothing is missing
 missing_packages() {
@@ -69,8 +110,8 @@ prerequisites_hint() {
     missing=$(missing_packages)
     if [ -n "$missing" ]; then
         echo "$PROG needs libvirt, virt-install and qemu-img, which are not all installed (missing: $missing)." >&2
-        echo "Install them first (Debian):" >&2
-        echo "    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd" >&2
+        if [ -n "$(host_family)" ]; then echo "Install them first:" >&2; else echo "Install them first (on Debian):" >&2; fi
+        echo "    $(host_install_line)" >&2
         if [ "$(id -u)" != 0 ]; then
             echo "then add $USER_NAME to the libvirt group: sudo usermod -aG libvirt $USER_NAME," >&2
             echo "and log in again (or start a shell with: newgrp libvirt)." >&2
@@ -215,7 +256,7 @@ cmd_setup() {
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
     [ "$old_agent" = 1 ] || old_agent=0
     echo "Directory for base images, VM disks and SSH host keys of all projects. Needs"
-    echo "~100 GB per VM and must be traversable (x) by the libvirt-qemu user."
+    echo "~100 GB per VM and must be traversable (x) by the $(qemu_user) user."
     pool=$(setup_ask "DEVVM_POOL_DIR [${old_pool:-/var/lib/libvirt/images/devvm}]: ")
     pool=${pool:-${old_pool:-/var/lib/libvirt/images/devvm}}
     default_key=$old_key
@@ -277,7 +318,7 @@ cmd_setup() {
             "Create it, writable for that user, then run: $PROG setup" \
             "    sudo install -d -o $USER_NAME $pool"
     fi
-    chmod o+x "$pool" 2>/dev/null || true   # libvirt-qemu must be able to traverse it
+    chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
     # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
     # the first one others cannot search
     local dir='' parts
@@ -287,12 +328,13 @@ cmd_setup() {
         dir=$dir/$f
         [ "$dir" = "$pool" ] && break
         if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
-            echo "Warning: libvirt-qemu cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
+            echo "Warning: $(qemu_user) cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
             echo "Either run: chmod o+x $dir" >&2
             echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
             break
         fi
     done
+    selinux_pool_hint "$pool"
     as_user mkdir -p "$(dirname "$SITE_ENV")"
     if [ -f "$SITE_ENV" ]; then
         setup_update "$pool" "$pubkey" "$agent" "$account" "$old_pool" "$old_key" "$old_agent" "$old_account"
@@ -320,7 +362,7 @@ setup_line() {   # NAME VALUE
 setup_comment() {   # NAME
     case $1 in
         DEVVM_POOL_DIR) printf '%s\n' "# Directory for base images, VM disks and SSH host keys (~100 GB per VM, must be" \
-            "# traversable by the libvirt-qemu user)" ;;
+            "# traversable by the $(qemu_user) user)" ;;
         DEVVM_SSH_PUBKEY_FILE) echo "# Public key that is authorized to log in to the VMs" ;;
         DEVVM_AGENT_DEFAULT) printf '%s\n' "# 1: \`devvm -n VM create --from REMOTE\` makes an agent machine, which shares nothing" \
             "# with this workstation (README, \"Agent machines\"); \`create --no-agent\` makes an ordinary" \
@@ -848,6 +890,7 @@ BASE_DIR=$DEVVM_POOL_DIR/base
 # short name of the table IMAGES_FILE.
 IMAGES_FILE=$HERE/images
 IMAGE_FORM='https://…qcow2#sha256=HEX&family=debian|ubuntu|el[&osinfo=ID]'
+IMAGE_URL='' IMAGE_SHA256='' IMAGE_FAMILY='' IMAGE_OSINFO='' IMAGE_EOL='' BASE_IMAGE=''
 image_spec() {   # SPEC: url, oci or name
     case $1 in
         *://*) echo url ;;
@@ -938,11 +981,36 @@ image_download() {
     fi
     as_user mv -- "$part" "$BASE_IMAGE" || exit 1
 }
+# What @docker of DEVVM_PACKAGES stands for, as cloud-init's list items (research of
+# Werkstatt's change "distros": Ubuntu 26.04 has no docker-compose, Rocky no Docker)
+image_docker_packages() {
+    local pkg list
+    case $IMAGE_FAMILY in
+        ubuntu) list="docker.io docker-compose-v2 docker-buildx" ;;
+        el) list="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin" ;;
+        *) list="docker.io docker-compose docker-buildx" ;;
+    esac
+    for pkg in $list; do echo "  - $pkg"; done
+}
+# The guest's group of administrators: Rocky has wheel, no sudo
+image_admin_group() {
+    if [ "$IMAGE_FAMILY" = el ]; then echo wheel; else echo sudo; fi
+}
+# An el guest whose cloud-init installed what needs a restart (a newer kernel, whose modules
+# Docker needs on Rocky 10) is restarted once, before the snapshot "clean"
+image_restart_if_needed() {
+    [ "$IMAGE_FAMILY" = el ] || return 0
+    ! vm_ssh 'needs-restarting -r > /dev/null' || return 0
+    echo "Restarting $DEVVM_VM_NAME once: cloud-init installed updates that need it (needs-restarting -r)"
+    cmd_stop
+    cmd_start
+}
 # The osinfo id for virt-install: the image's, or linux2024 where the host's osinfo-db
 # does not know it (virt-install stops at an unknown id)
 image_osinfo() {
-    # One line per OS, its aliases after commas: "debian13, debiantrixie"
-    if virt-install --osinfo list 2> /dev/null | sed 's/, */\n/g' | grep -qxF -- "$IMAGE_OSINFO"; then
+    # One line per OS, its aliases after commas: "debian13, debiantrixie". Read whole
+    # to the end: grep -q would stop the writer early, and pipefail fail on it.
+    if virt-install --osinfo list 2> /dev/null | sed 's/, */\n/g' | grep -xF -- "$IMAGE_OSINFO" > /dev/null; then
         echo "$IMAGE_OSINFO"
     else
         echo "virt-install on this host does not know $IMAGE_OSINFO; it is told linux2024 instead" >&2
@@ -1246,8 +1314,16 @@ cmd_ssh() {
     if [ $# -eq 0 ] || [[ $1 == -* ]]; then
         vm_ssh "$@"
     else
-        vm_ssh "[ -r $WS_PROFILE ] && . $WS_PROFILE;" "$@"
+        vm_ssh "[ -r $WS_PROFILE ] && DEVVM_WS_CD=1 . $WS_PROFILE;" "$@"
     fi
+}
+
+# The line of the profile script: an interactive shell (a login) and devvm ssh CMD start in
+# the workspace; other commands over ssh stay in the home folder, also where the guest's
+# /etc/bashrc sources /etc/profile.d for every shell (Rocky; probe P3 of Werkstatt's change
+# "distros": devvm cp wrote a relative path into the workspace)
+ws_profile_line() {   # WORKSPACE
+    printf '%s' "if [ \"\$PWD\" = \"\$HOME\" ] && [ -d $1 ] && { [ -n \"\${DEVVM_WS_CD:-}\" ] || case \$- in *i*) true ;; *) false ;; esac; }; then cd $1; fi"
 }
 
 # Is the VM an agent machine? From the mark read at start-up (see vm_mark), or read now for
@@ -1359,7 +1435,7 @@ render() {
     local pubkey
     pubkey=$(head -1 "$DEVVM_SSH_PUBKEY_FILE" | sed "s/'/''/g; s/[|&\\\\]/\\\\&/g")
     sed -e "s|@VM_NAME@|$DEVVM_VM_NAME|g" -e "s|@VM_USER@|$DEVVM_VM_USER|g" \
-        -e "s|@VM_UID@|$VM_UID|g" -e "s|@VM_GID@|$VM_GID|g" \
+        -e "s|@VM_UID@|$VM_UID|g" -e "s|@VM_GID@|$VM_GID|g" -e "s|@ADMIN_GROUP@|$(image_admin_group)|g" \
         -e "s|@SSH_PUBKEY@|$pubkey|g" "$1"
 }
 
@@ -1576,7 +1652,7 @@ EOS
     guest_git_links
     echo "systemctl daemon-reload"
     # Login shells start in the workspace, like a devcontainer terminal
-    echo "echo $(printf %q "if [ \"\$PWD\" = \"\$HOME\" ] && [ -d $GUEST_WS ]; then cd $GUEST_WS; fi") > $WS_PROFILE"
+    echo "echo $(printf %q "$(ws_profile_line "$GUEST_WS")") > $WS_PROFILE"
     # The host's git identity, as devcontainers copy .gitconfig; none for an agent machine
     # (d7: none of the person's identity in a machine an agent is root in)
     local key val cmd=''
@@ -1619,13 +1695,37 @@ link_cmd() {   # TARGET LINK
 # The parts of user-data that come from settings: packages, mounts, the project's
 # provisioning script and the host key. Appended to the template as top-level keys.
 user_data_extra() {
-    local pkg
-    [[ $DEVVM_PACKAGES =~ ^[A-Za-z0-9.+:\ -]*$ ]] || { echo "Invalid DEVVM_PACKAGES: $DEVVM_PACKAGES" >&2; exit 1; }
+    local pkg docker=''
+    [[ " $DEVVM_PACKAGES " =~ ^([A-Za-z0-9.+:-]+\ |@docker\ |\ )*$ ]] || { echo "Invalid DEVVM_PACKAGES: $DEVVM_PACKAGES" >&2; exit 1; }
     echo "packages:"
-    for pkg in $DEVVM_PACKAGES; do echo "  - $pkg"; done
+    for pkg in $DEVVM_PACKAGES; do
+        if [ "$pkg" = @docker ]; then
+            docker=1
+            image_docker_packages
+        else
+            echo "  - $pkg"
+        fi
+    done
+    # Docker CE comes from Docker's repository on el (no Docker in Rocky's own)
+    if [ -n "$docker" ] && [ "$IMAGE_FAMILY" = el ]; then
+        echo "yum_repos:"
+        echo "  docker-ce-stable:"
+        echo "    name: Docker CE Stable"
+        # shellcheck disable=SC2016  # dnf's variables, not the shell's
+        echo '    baseurl: https://download.docker.com/linux/rhel/$releasever/$basearch/stable'
+        echo "    enabled: true"
+        echo "    gpgcheck: true"
+        echo "    gpgkey: https://download.docker.com/linux/rhel/gpg"
+    fi
     echo "runcmd:"
     echo "  - [/usr/local/lib/devvm/setup.sh]"
-    echo "  - if command -v docker > /dev/null; then systemctl enable --now docker; fi"
+    if [ "$IMAGE_FAMILY" = el ]; then
+        # Rocky 10 (probe P1 of Werkstatt's change "distros"): Docker CE pulls the modules of a newer
+        # kernel than the image runs, and starts only in it; create restarts such a VM once
+        echo "  - if command -v docker > /dev/null; then systemctl enable --now docker || ! needs-restarting -r; fi"
+    else
+        echo "  - if command -v docker > /dev/null; then systemctl enable --now docker; fi"
+    fi
     if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/provision.sh" ]; then
         # Runs once, as the VM user, after the packages are installed; a failure makes
         # cloud-init, and with it `wait`, report an error
@@ -2400,7 +2500,7 @@ cmd_create() {
     if [ ${#FS_TAG[@]} -gt 0 ]; then
         # libvirt starts virtiofsd per share; it looks in these places
         if [ ! -x /usr/libexec/virtiofsd ] && [ ! -x /usr/lib/qemu/virtiofsd ]; then
-            echo "Shared folders need virtiofsd on the host (Debian: apt install virtiofsd)," >&2
+            echo "Shared folders need virtiofsd on the host ($(host_install_line))," >&2
             echo "or set DEVVM_SHARE_WORKSPACE=0 and no bind DEVVM_MOUNTS" >&2
             exit 1
         fi
@@ -2482,6 +2582,7 @@ cmd_create() {
         return
     fi
     cmd_wait
+    image_restart_if_needed
     # A VM made from a remote clones its work repository itself, as the VM user, without
     # credentials: no forwarded agent (vm_ssh's options), no prompt; what git says is
     # shown as plain text
