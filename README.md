@@ -115,8 +115,9 @@ for one VM, or `DEVVM_IMAGE=rocky:9` in the project's `config.env` or in `site.e
 A download whose sha256 differs is not used. Base images are stored in
 `DEVVM_POOL_DIR/base/` by their checksum, so two names of the same file share it. Where
 the host's virt-install does not know the image's osinfo id, create uses `linux2024` and
-says so. `devvm prune` deletes downloaded images that no VM uses any more and that the
-current setting does not name. The variables `DEVVM_IMAGE_RELEASE`,
+says so. `devvm prune` deletes downloaded images that no VM uses any more, that the
+current setting does not name and that were not downloaded or used in the last 7 days
+(another checkout's devvm, of another version, may share the pool). The variables `DEVVM_IMAGE_RELEASE`,
 `DEVVM_IMAGE_BASE_URL`, `DEVVM_IMAGE_VARIANT` and `DEVVM_OS_VARIANT` of earlier versions
 are no longer read; create stops while one is set. A new entry of the table, or a newer
 build: `tools/image-entry` prints its line.

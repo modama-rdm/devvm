@@ -1114,7 +1114,8 @@ named after the branch, unless set with: $PROG use VM
                     the checkout; exits with the tests' status
   destroy [-y]      remove the VM, its disk and snapshots (keeps base image and host key;
                     an agent machine's host key goes too)
-  prune             delete base images that no VM disk and no current setting uses
+  prune             delete base images that no VM disk and no current setting uses, and
+                    that were not downloaded or used in the last 7 days
   setup-dev         copy the host's git identity and install Claude Code in the VM, with
                     the kaizen plugin (uellue/skills), its companions Matt Pocock's skills
                     and OpenSpec (with Node.js), and the tools for terminal screenshots
@@ -3183,8 +3184,15 @@ cmd_ls() {
     fi
 }
 
+# prune keeps an image changed in the last PRUNE_KEEP_DAYS days: a pool may be shared by devvm
+# checkouts of other versions, whose create may just have downloaded an image that no disk uses
+# yet and that this checkout's table does not name (2026-12-12; Werkstatt's change distros,
+# decision 6). Changed: the later of mtime and ctime, so a download, a rename or libvirt's
+# relabelling when a VM starts on it.
+PRUNE_KEEP_DAYS=7
+
 cmd_prune() {
-    local keep=() disk img backing
+    local keep=() disk img backing now changed
     # The image of the current setting, if it names one
     if image_entry "$DEVVM_IMAGE" 2> /dev/null; then keep+=("$(realpath -m "$BASE_IMAGE")"); fi
     # Every VM disk in the pool is an overlay; keep what it is backed by. Paths are
@@ -3198,10 +3206,14 @@ cmd_prune() {
         [ -n "$backing" ] || { echo "$disk has no backing file, not pruning" >&2; exit 1; }
         keep+=("$(realpath -m "$backing")")
     done
+    now=$(date +%s)
     for img in "$BASE_DIR"/*.qcow2; do
         [ -e "$img" ] || continue
+        changed=$(stat -c '%Y %Z' "$img" | tr ' ' '\n' | sort -n | tail -n 1)
         if printf '%s\n' "${keep[@]}" | grep -qxF "$(realpath -m "$img")"; then
             echo "keep   $img"
+        elif (( now - changed < PRUNE_KEEP_DAYS * 86400 )); then
+            echo "keep   $img (changed in the last $PRUNE_KEEP_DAYS days)"
         else
             echo "delete $img"
             as_user rm -f "$img"

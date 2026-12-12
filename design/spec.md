@@ -149,7 +149,10 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    variables `DEVVM_IMAGE_BASE_URL`, `DEVVM_IMAGE_RELEASE`, `DEVVM_IMAGE_VARIANT` and
    `DEVVM_OS_VARIANT` stop create while set. Downloaded once into
    `<pool>/base/sha256-HEX.qcow2`; a download whose sha256 differs is removed and named
-   with both checksums. `prune` deletes images that no disk and no setting uses. An
+   with both checksums. `prune` deletes images that no disk and no setting uses and that
+   nothing changed in the last 7 days (the later of mtime and ctime): a pool shared by
+   checkouts of other versions [2026-12-12, a prune deleted another checkout's fresh
+   download; Werkstatt's change `distros`, decision 6]. An
    osinfo id that `virt-install --osinfo list` lacks becomes `linux2024`, said in one
    line. `create --from --image SPEC` checks SPEC before the fetch and keeps it as
    `image=` in the definition's `source`, where it wins over the definition's

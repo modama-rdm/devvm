@@ -308,12 +308,32 @@ test_prune_keeps_the_current_image_and_backing_files() {
     : > "$BASE_DIR/unused.qcow2"
     : > "$TMP/pool/vm.qcow2"
     qemu-img() { echo "{\"full-backing-filename\": \"$BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2\"}"; }
+    date() { echo $(( $(command date +%s) + 8 * 86400 )); }   # the images are 8 days old
     out=$(cmd_prune)
     assert_contains "$out" "keep   $current"
     assert_contains "$out" "keep   $BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2"
     assert_contains "$out" "delete $BASE_DIR/sha256-$HEX.qcow2"
     assert_contains "$out" "delete $BASE_DIR/unused.qcow2"
     [ -e "$current" ] || fail "the current image was deleted"
+}
+
+# A pool shared by devvm checkouts of other versions: another checkout's create may just have
+# downloaded an image that no disk uses yet and that this table does not name (2026-12-12, a
+# prune deleted such an image). prune keeps images changed in the last 7 days.
+test_prune_keeps_recent_images() {
+    . "$DEVVM"
+    stand_in debian:13
+    : > "$BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2"
+    : > "$BASE_DIR/sha256-$HEX.qcow2"
+    qemu-img() { :; }
+    out=$(cmd_prune)
+    assert_contains "$out" "keep   $BASE_DIR/debian-13-genericcloud-amd64-20261026-2643.qcow2 (changed in the last 7 days)"
+    assert_contains "$out" "keep   $BASE_DIR/sha256-$HEX.qcow2 (changed in the last 7 days)"
+    [ -e "$BASE_DIR/sha256-$HEX.qcow2" ] || fail "a recent image was deleted"
+    date() { echo $(( $(command date +%s) + 6 * 86400 )); }
+    assert_contains "$(cmd_prune)" "keep   $BASE_DIR/sha256-$HEX.qcow2 (changed in the last 7 days)"
+    date() { echo $(( $(command date +%s) + 8 * 86400 )); }
+    assert_contains "$(cmd_prune)" "delete $BASE_DIR/sha256-$HEX.qcow2"
 }
 
 # create --from --image: the SPEC is checked first and kept with the stored definition,
