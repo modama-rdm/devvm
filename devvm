@@ -426,9 +426,13 @@ cmd_setup() {
     # folder does not exist, and setup failed there after every question (hallway test of
     # 2026-12-12, bug 5). On a host with Podman or Docker it goes on: machines in containers
     # need site.env but no libvirt (Werkstatt's change containers).
+    # Without libvirt, nothing of it is offered or asked: no pool in its folders, no QEMU
+    # user, no virsh, no group libvirt (review 4 of the change, finding 2)
+    local no_libvirt='' default_pool=/var/lib/libvirt/images/devvm
     if [ -n "$(missing_packages)" ]; then
         if container_tool_installed; then
             echo "libvirt, virt-install or qemu-img is missing ($(missing_packages)); they are needed only for VMs, not for machines in containers."
+            no_libvirt=1 default_pool=$USER_HOME/.local/state/devvm
         else
             prerequisites_hint 2>&1 | grep -v "$PROG setup" >&2 || true
             setup_stop "libvirt, virt-install or qemu-img is missing" "Install them as above, then run: $PROG setup"
@@ -437,10 +441,14 @@ cmd_setup() {
     old_pool=$(setup_old DEVVM_POOL_DIR) old_key=$(setup_old DEVVM_SSH_PUBKEY_FILE)
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
     [ "$old_agent" = 1 ] || old_agent=0
-    echo "Directory for base images, VM disks and SSH host keys of all projects. Needs"
-    echo "~100 GB per VM and must be traversable (x) by the $(qemu_user) user."
-    pool=$(setup_ask "DEVVM_POOL_DIR [${old_pool:-/var/lib/libvirt/images/devvm}]: ")
-    pool=${pool:-${old_pool:-/var/lib/libvirt/images/devvm}}
+    if [ -n "$no_libvirt" ]; then
+        echo "Directory for the SSH host keys and stored definitions of all projects' machines."
+    else
+        echo "Directory for base images, VM disks and SSH host keys of all projects. Needs"
+        echo "~100 GB per VM and must be traversable (x) by the $(qemu_user) user."
+    fi
+    pool=$(setup_ask "DEVVM_POOL_DIR [${old_pool:-$default_pool}]: ")
+    pool=${pool:-${old_pool:-$default_pool}}
     default_key=$old_key
     for f in "$USER_HOME"/.ssh/id_*.pub; do
         [ -z "$default_key" ] && [ -e "$f" ] && { default_key=$f; break; }
@@ -500,23 +508,25 @@ cmd_setup() {
             "Create it, writable for that user, then run: $PROG setup" \
             "    sudo install -d -o $USER_NAME $pool"
     fi
-    chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
-    # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
-    # the first one others cannot search
-    local dir='' parts
-    IFS=/ read -ra parts <<< "$pool"
-    for f in "${parts[@]}"; do
-        [ -n "$f" ] || continue
-        dir=$dir/$f
-        [ "$dir" = "$pool" ] && break
-        if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
-            echo "Warning: $(qemu_user) cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
-            echo "Either run: chmod o+x $dir" >&2
-            echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
-            break
-        fi
-    done
-    selinux_pool_hint "$pool"
+    if [ -z "$no_libvirt" ]; then
+        chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
+        # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
+        # the first one others cannot search
+        local dir='' parts
+        IFS=/ read -ra parts <<< "$pool"
+        for f in "${parts[@]}"; do
+            [ -n "$f" ] || continue
+            dir=$dir/$f
+            [ "$dir" = "$pool" ] && break
+            if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
+                echo "Warning: $(qemu_user) cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
+                echo "Either run: chmod o+x $dir" >&2
+                echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
+                break
+            fi
+        done
+        selinux_pool_hint "$pool"
+    fi
     as_user mkdir -p "$(dirname "$SITE_ENV")"
     if [ -f "$SITE_ENV" ]; then
         setup_update "$pool" "$pubkey" "$agent" "$account" "$old_pool" "$old_key" "$old_agent" "$old_account"
@@ -524,6 +534,7 @@ cmd_setup() {
         setup_write "$pool" "$pubkey" "$agent" "$account"
         echo "Wrote $SITE_ENV"
     fi
+    [ -z "$no_libvirt" ] || return 0
     local said
     if ! said=$(LC_ALL=C virsh -c qemu:///system uri 2>&1) && libvirt_not_running "$said"; then
         libvirt_start_hint qemu:///system
@@ -932,6 +943,11 @@ elif [ -n "$DEF_DIR" ]; then
 elif [ "$VM_MARK" = agent ]; then
     # Its definition is gone: then no project at all
     REPO_ROOT='' PROJECT_DIR=''
+elif [ -n "$LIBVIRT_SILENT" ] && [ "$VM_MARK" = none ]; then
+    # libvirt did not answer, so a machine named without a project file and not seen may
+    # be an agent machine whose definition is gone: the current folder's .devvm/ is not
+    # read (review 4 of the change, finding 4)
+    PROJECT_DIR=''
 fi
 # Whether a file of the current folder's .devvm/ was sourced; create --from refuses then
 CWD_PROJECT_READ=
@@ -1371,7 +1387,24 @@ fi
 # Project commands: .devvm/commands.sh defines project_cmd_<name> functions (with -
 # in <name> written as _) and may append lines to PROJECT_USAGE
 PROJECT_USAGE=
-if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/commands.sh" ]; then
+# Where libvirt did not answer at start-up and the machine is not seen, it may be an agent
+# machine whose mark could not be read: no commands.sh is read and no project command runs
+# (review 4 of the change, finding 4). The file not read, for the message.
+PROJECT_CMDS_WITHHELD=''
+if [ -n "$LIBVIRT_SILENT" ] && [ "$VM_MARK" = none ]; then
+    for withheld_dir in "$PROJECT_DIR" "${REPO_ROOT:+$REPO_ROOT/.devvm}"; do
+        [ -z "$withheld_dir" ] || [ ! -f "$withheld_dir/commands.sh" ] || PROJECT_CMDS_WITHHELD=$withheld_dir/commands.sh
+    done
+    unset withheld_dir
+fi
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly PROJECT_CMDS_WITHHELD; fi
+# Stops devvm in place of a project command (PROJECT_CMDS_WITHHELD)
+project_commands_withheld() {   # COMMAND
+    echo "libvirt ($MARK_URI) did not answer when devvm started, so devvm cannot tell whether $DEVVM_VM_NAME is an agent machine, and runs no project command ($1 of $PROJECT_CMDS_WITHHELD); nothing was done. It said: $LIBVIRT_SILENT" >&2
+    libvirt_down_hint
+    exit 1
+}
+if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/commands.sh" ] && [ -z "$PROJECT_CMDS_WITHHELD" ]; then
     [ -n "$DEF_DIR" ] || CWD_PROJECT_READ=1
     # shellcheck source=/dev/null
     source "$PROJECT_DIR/commands.sh"
@@ -4383,8 +4416,9 @@ cmd_ls() {
         echo
     done | sort -t$'\t' -k1,1 | cut -f2-
     [ ${#notes[@]} -eq 0 ] || printf '%s\n' "${notes[@]}"
-    # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07]
-    if [ -n "${DEVVM_VM_NAME:-}" ] && ! vm_exists "$DEVVM_VM_NAME" 2> /dev/null; then
+    # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07];
+    # not while libvirt is silent, which may hold it (review 4 of the change, finding 3)
+    if [ -n "${DEVVM_VM_NAME:-}" ] && [ -z "$LIBVIRT_SILENT" ] && ! vm_exists "$DEVVM_VM_NAME" 2> /dev/null; then
         echo "No VM $DEVVM_VM_NAME for this checkout yet: $PROG create" >&2
     fi
     # A libvirt that did not answer at start-up fails ls, as one that fails above does
@@ -4900,6 +4934,7 @@ cmd_cp() {
 cmd_test() {
     # asked_by and reset_yes: for cmd_reset, which sees them as a callee
     local snap=clean reset=1 reset_yes='' ws dir cmd asked_by=test
+    [ -z "$PROJECT_CMDS_WITHHELD" ] || project_commands_withheld test
     # A project command "test" predates this one and keeps working
     if declare -F project_cmd_test > /dev/null; then
         project_cmd_test "$@"
@@ -5273,7 +5308,9 @@ case "${1:-}" in
     "") usage; exit 1 ;;
     *)
         fn=project_cmd_${1//-/_}
-        if [[ $1 =~ ^[a-z][a-z0-9-]*$ ]] && declare -F "$fn" > /dev/null; then
+        if [[ $1 =~ ^[a-z][a-z0-9-]*$ ]] && [ -n "$PROJECT_CMDS_WITHHELD" ]; then
+            project_commands_withheld "$1"
+        elif [[ $1 =~ ^[a-z][a-z0-9-]*$ ]] && declare -F "$fn" > /dev/null; then
             shift
             "$fn" "$@"
         else

@@ -841,8 +841,15 @@ decision record.
   call finds one whose mark start-up did not read; a libvirt that answers and then fails
   to give a mark still stops devvm (decision 8d) (the hallway test of 2026-12-12, bug 2:
   an unreachable libvirt had stopped every command, those on containers included).
+  A machine that libvirt's silence hides may be an agent machine whose mark could not be
+  read: where libvirt did not answer and the machine is not seen, a machine named without
+  a project file (`-n`, the environment, `devvm use`) reads no current folder's `.devvm/`,
+  no `commands.sh` is read, and a project command (also a project's `test`) stops with
+  libvirt's words (`PROJECT_CMDS_WITHHELD`) (Werkstatt's review 4 of the change, finding 4:
+  before the probe, such a libvirt stopped devvm at the mark).
   `ls` and the "No VM" of `require_vm` name each backend left out and its words
-  (`backends_unseen`; bug 7). `create` refuses while a backend that is not left out on
+  (`backends_unseen`; bug 7); `ls` then prints no "No VM ... for this checkout yet", as
+  libvirt may hold it (review 4, finding 3). `create` refuses while a backend that is not left out on
   purpose did not answer at start-up, as the name may be taken there; it names the tool's
   words, the remedy (for Docker by the user's groups: join `docker`, log in again, or
   the daemon itself; bug 6) and `DEVVM_CONTAINER_TOOLS` (bug 1; the lean of Werkstatt's
@@ -967,7 +974,10 @@ decision record.
   default pool's parent comes with libvirt), except on a host with Podman or Docker, where
   it says they are needed only for VMs and goes on: every command needs `site.env`, a
   machine in a container no libvirt [Werkstatt's change `containers`, rebase onto
-  `distros`, 2026-12-12]. Where virsh cannot reach libvirt's socket
+  `distros`, 2026-12-12]. There it offers the pool `~/.local/state/devvm` (outside
+  libvirt's folders, which do not exist there; the XDG folder for state, an agent's
+  proposal) and says nothing of QEMU's user, SELinux's label, libvirt's daemon or the
+  group `libvirt` [Werkstatt's review 4 of the change, finding 2]. Where virsh cannot reach libvirt's socket
   ("Failed to connect socket" with "No such file or directory" or "Connection
   refused"), `setup`, `ls` and every command on a VM say that libvirt is installed but
   not running and print the command that starts it: `sudo systemctl start

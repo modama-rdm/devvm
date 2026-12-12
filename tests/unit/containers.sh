@@ -1048,6 +1048,17 @@ test_an_unreachable_libvirt_hides_only_its_vms() {
     assert_contains "$(cat "$TMP/out")" "libvirt (qemu:///system) did not answer, so devvm cannot check that it has no machine named new-one"
     [ ! -e "$TMP/ctr/podman/c/new-one" ] || fail "a container was made"
 }
+# The checkout's VM may be one of libvirt's that ls cannot see: no "create it" line then
+# (review 4 of the change, finding 3)
+test_ls_with_a_silent_libvirt_does_not_offer_create() {
+    ctr_stub podman
+    libvirt_stub
+    unreachable_libvirt
+    run_devvm ls
+    [ "$RC" != 0 ] || fail "ls exited 0: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "did not answer, so its VMs are not listed"
+    assert_not_contains "$(cat "$TMP/out")" "for this checkout yet"
+}
 # libvirt installed but not running, found by the probe at start-up: every message that
 # says libvirt did not answer names the command that starts it, as distros' messages do
 # for a libvirt asked later (its hallway test of 2026-12-12, bug 4): one probe, one hint

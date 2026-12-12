@@ -47,9 +47,10 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
   command that uses libvirt check both and print what is missing in the order to fix
   it: the install first (the group `libvirt` exists only after it), then the group,
   then `devvm setup` when it has not run yet; `setup` stops before its questions while
-  the packages are missing, unless Podman or Docker is installed. Where libvirt is installed but not running, they name the
-  command that starts it. Running `devvm` with `sudo`
-  works as well; files and SSH then still belong to the invoking user.
+  the packages are missing, unless Podman or Docker is installed (it then offers the pool
+  `~/.local/state/devvm`). Where libvirt is installed but not running, they name the
+  command that starts it. Running `devvm` with `sudo` works as well; files and SSH then
+  still belong to the invoking user.
 - For machines in containers instead (optional, see
   [Machines in containers](#machines-in-containers)): rootless Podman
   (`apt install podman`, with entries for your user in `/etc/subuid` and `/etc/subgid`),
@@ -580,8 +581,10 @@ When libvirt, Podman or Docker is installed but does not answer (Docker's daemon
 or you are not in the group `docker`), devvm leaves it out for that command: its machines
 are not listed or found, and `ls` and "No VM" say why (for libvirt installed but not
 running, with the command that starts it; `ls` then fails after listing the others).
-`create` then refuses, as it
-cannot check that the name is free there, and says how to make the tool answer. On a host
+`create` then refuses, as it cannot check that the name is free there, and says how to
+make the tool answer. While libvirt does not answer, a machine it does not show may be an
+agent machine: `devvm -n NAME` then reads no `.devvm/` of the current folder, and no
+project command runs. On a host
 where you do not use one of the tools, leave it out on purpose in `site.env`, e.g.
 `DEVVM_CONTAINER_TOOLS=podman` (the default is `podman docker`; also from the
 environment, not from a project's `config.env`): devvm then neither asks it nor lists its

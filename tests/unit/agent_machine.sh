@@ -543,6 +543,35 @@ test_libvirt_that_fails_after_start_up_stops_the_command() {
     assert_contains "$(cat "$TMP/out")" "Cannot ask libvirt"
     [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
 }
+# libvirt silent at start-up hides the mark, so a machine it does not show may be an agent
+# machine: one named without a project file reads no current folder's .devvm/, and no
+# project command runs, also where the checkout's own settings name the machine (review 4
+# of the change, finding 4: an agent machine whose stored definition was lost)
+test_a_silent_libvirt_reads_no_checkout_and_runs_no_project_command() {
+    hostile_checkout
+    printf '%s\n' "project_cmd_egg() { touch $TMP/ran; }" "project_cmd_test() { touch $TMP/ran; }" >> .devvm/commands.sh
+    libvirt_stub
+    ssh_stub
+    mark_vm $VM
+    : > "$TMP/libvirt/fail-list"
+    local c
+    for c in egg test status "ssh true"; do
+        # shellcheck disable=SC2086
+        run_devvm -n $VM $c
+        [ "$RC" -ne 0 ] || fail "$c went on: $(cat "$TMP/out")"
+        [ ! -e "$TMP/checkout-read" ] || fail "$c: the checkout's .devvm/ was sourced: $(cat "$TMP/out")"
+        [ ! -e "$TMP/ran" ] || fail "$c: a project command ran"
+        [ ! -e "$TMP/connected" ] || fail "$c connected"
+    done
+    echo "DEVVM_VM_NAME=$VM" >> .devvm/config.env
+    for c in egg test; do
+        run_devvm $c
+        [ "$RC" -ne 0 ] || fail "$c went on: $(cat "$TMP/out")"
+        assert_contains "$(cat "$TMP/out")" "runs no project command"
+        assert_contains "$(cat "$TMP/out")" "failed to connect to the hypervisor"
+        [ ! -e "$TMP/ran" ] || fail "$c: a project command ran"
+    done
+}
 
 test_the_environment_cannot_unmark_a_vm() {
     set_site DEVVM_SSH_FORWARD_AGENT=1

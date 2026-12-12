@@ -109,6 +109,27 @@ test_setup_without_libvirt_goes_on_where_a_container_tool_is_installed() {
     [ -f "$SITE_ENV" ] || fail "site.env was not written: $out"
 }
 
+# There setup says nothing of libvirt's pool, QEMU's user or the group libvirt, does not
+# ask virsh, and offers a pool it can make without libvirt's folders (review 4 of the
+# change, finding 2)
+test_setup_without_libvirt_offers_a_pool_outside_libvirts_folders() {
+    . "$DEVVM"
+    chmod o+x "$TMP"
+    rm "$SITE_ENV"
+    missing_packages() { echo virsh; }
+    container_tool_installed() { :; }
+    virsh() { touch "$TMP/virsh-asked"; return 1; }
+    id() { if [ "${1:-}" = -nG ]; then echo users; else command id "$@"; fi; }
+    out=$(printf '%s\n%s\n' "" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_not_contains "$out" "/var/lib/libvirt"
+    assert_not_contains "$out" "$(qemu_user)"
+    assert_not_contains "$out" "libvirt group"
+    assert_not_contains "$out" "did not complete"
+    [ ! -e "$TMP/virsh-asked" ] || fail "virsh was asked"
+    grep -qxF "DEVVM_POOL_DIR='$USER_HOME/.local/state/devvm'" "$SITE_ENV" || fail "pool: $(cat "$SITE_ENV")"
+    [ -d "$USER_HOME/.local/state/devvm" ] || fail "the pool was not made"
+}
+
 # libvirt installed but not running (Rocky after dnf install, bug 4): setup writes its file
 # and names the command that starts libvirt
 test_setup_names_how_to_start_libvirt_that_is_not_running() {
