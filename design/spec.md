@@ -521,12 +521,14 @@ libvirt 11.3.
   not shares. Names starting with `-` are refused.
 - Where libvirt refuses the live snapshot of a running VM with a vhost-user error (QEMU
   and virtiofsd of Ubuntu 24.04 with a shared folder: "vhost-user backend lacks
-  VHOST_USER_PROTOCOL_F_LOG_SHMFD"), `snapshot` (and so `create` for "clean") says so in
-  one line, stops the VM, takes the snapshot while it is off and starts it again; any
-  other refusal is libvirt's message and a failure. `reset` to a snapshot whose state is
-  `shutoff` boots the VM, waits for SSH as `start` does and sets no clock. [hallway test
-  of Werkstatt's change `distros`, 2026-12-12, bugs 1 and 3; the lean of its record:
-  Ubuntu 24.04 stays a supported host with the share]
+  VHOST_USER_PROTOCOL_F_LOG_SHMFD"), `snapshot` refuses with status 3 and names the
+  commands to take it while the VM is off (`stop`, `snapshot NAME`, `start`); devvm does
+  not stop the VM itself. `create` then ends with the VM ready without "clean", says so,
+  and exits 0. Any other refusal is libvirt's message and a failure. `reset` to a snapshot
+  whose state is `shutoff` boots the VM, waits for SSH as `start` does and sets no clock.
+  [hallway test of Werkstatt's change `distros`, 2026-12-12, bugs 1 and 3; the owner,
+  2026-12-13: "I don't like the workaround, that is unexpected. I'd refuse a snapshot and
+  tell the user to shut it down themselves, citing the command for that."]
 - `snapshot NAME` refuses an existing name; `-u` replaces one (delete, then create;
   libvirt cannot overwrite), `-l` lists, `-d NAME...` deletes, all-or-nothing on missing
   names. [cee2fca]

@@ -27,8 +27,8 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
     (`qemu-img` is in `qemu-utils`, which `qemu-system-x86` only recommends; Ubuntu
     22.04 has no `virtiofsd` package, its QEMU brings the old one: leave it out there).
     On Ubuntu 24.04 (22.04 not tried), QEMU cannot take a live snapshot of a VM with a
-    shared folder: devvm takes those snapshots, also "clean" when it creates the VM, while the
-    VM is off, which restarts it, and `reset` to them boots it.
+    shared folder: `snapshot` refuses and names the commands to take it while the VM is off,
+    and `create` leaves the VM without "clean" and says so.
   - Rocky: `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd`, then
     `sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket`
     (the install enables them for the next boot only). With SELinux enforcing, keep
@@ -180,8 +180,8 @@ refused), `snapshot -u NAME` brings an existing one up to the VM's current state
 `snapshot -l` lists them with their creation time, `snapshot -d NAME...` deletes
 them. `devvm ls` shows the snapshot names per VM. Where QEMU cannot take a live
 snapshot of a VM with a shared folder (Ubuntu 24.04, see "Prerequisites"), `snapshot`
-(and `create` for "clean") says so in one line, shuts the VM down, takes the snapshot
-while it is off and starts it again.
+refuses, with the commands to take it while the VM is off (`stop`, `snapshot NAME`,
+`start`); `create` then leaves the VM without "clean" and says so.
 
 `start` boots a stopped VM and waits until SSH answers; `stop` shuts it down and waits
 until it is off. `save` writes the VM's state (memory and devices) to disk and stops it,
@@ -262,7 +262,7 @@ volume. The guest memory is shared with virtiofsd, which libvirt sets up
 (`memoryBacking` memfd); live snapshots and `reset` work as without shares, given a
 recent virtiofsd and QEMU: with older ones (Ubuntu 24.04's) QEMU refuses a live snapshot
 of a VM with a share ("vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"), and
-devvm takes the snapshot while the VM is off (see "Usage"). Debian 13, Ubuntu 26.04 and
+devvm refuses it, with the commands to take it while the VM is off (see "Usage"). Debian 13, Ubuntu 26.04 and
 Rocky 9 take them live.
 
 With shared folders, the VM protects the host system, not the shared files: a

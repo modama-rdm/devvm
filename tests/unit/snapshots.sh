@@ -66,14 +66,45 @@ stub_live_refused() {
     }
 }
 
-test_a_refused_live_snapshot_is_taken_while_the_vm_is_off() {
+LOG_SHMFD_ERROR="error: Operation not supported: vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD feature."
+
+# The principal, 2026-12-13 (item 100): "I don't like the workaround, that is unexpected. I'd
+# refuse a snapshot and tell the user to shut it down themselves, citing the command for that."
+test_a_refused_live_snapshot_is_refused_with_the_commands() {
     . "$DEVVM"
-    stub_live_refused "error: Operation not supported: vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD feature."
-    out=$(cmd_snapshot clean 2>&1)
-    assert_eq "$(paste -sd ' ' "$TMP/calls")" "snapshot-create-as running stop snapshot-create-as shut off start"
-    assert_eq "$(grep -c "while $DEVVM_VM_NAME is off" <<< "$out")" 1 "lines that say why"
-    assert_contains "$out" "Snapshot clean of $DEVVM_VM_NAME created"
+    stub_live_refused "$LOG_SHMFD_ERROR"
+    prog_for_vm() { echo "devvm -n $DEVVM_VM_NAME"; }
+    local out rc=0
+    out=$( (cmd_snapshot clean) 2>&1) || rc=$?
+    assert_eq "$rc" 3 "the status that create tells apart"
+    assert_eq "$(paste -sd ' ' "$TMP/calls")" "snapshot-create-as running" "nothing stopped or started"
+    assert_contains "$out" "cannot take a snapshot of $DEVVM_VM_NAME while it runs with a shared folder"
+    assert_contains "$out" "    devvm -n $DEVVM_VM_NAME stop"
+    assert_contains "$out" "    devvm -n $DEVVM_VM_NAME snapshot clean"
+    assert_contains "$out" "    devvm -n $DEVVM_VM_NAME start"
+    assert_not_contains "$out" "Snapshot clean of"
     assert_not_contains "$out" "LOG_SHMFD"
+}
+
+# create makes the VM and says how to take "clean", rather than stopping the VM itself
+test_create_without_a_live_snapshot_says_how_to_take_clean() {
+    . "$DEVVM"
+    stub_live_refused "$LOG_SHMFD_ERROR"
+    prog_for_vm() { echo "devvm -n $DEVVM_VM_NAME"; }
+    local out
+    out=$(create_snapshot_clean 2>&1) || fail "create_snapshot_clean failed"
+    assert_contains "$out" "$DEVVM_VM_NAME is ready, but without the snapshot \"clean\""
+    assert_contains "$out" "    devvm -n $DEVVM_VM_NAME snapshot clean"
+    assert_eq "$(paste -sd ' ' "$TMP/calls")" "snapshot-create-as running" "nothing stopped or started"
+    create_snapshot_clean > /dev/null 2>&1
+    assert_eq "$(clean_said)" "without the snapshot \"clean\" (see above)" "create's last lines"
+}
+
+test_create_stops_on_another_refusal_of_clean() {
+    . "$DEVVM"
+    stub_live_refused "error: internal error: something else"
+    assert_fails create_snapshot_clean
+    assert_contains "$(cat "$TMP/out")" "something else"
 }
 
 test_another_refusal_of_a_snapshot_is_said_and_stops() {
