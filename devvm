@@ -1902,7 +1902,7 @@ next_steps() {
         echo "    $p ssh                log in"
         return
     fi
-    echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\" to return to. Next, depending on the use:"
+    echo "$DEVVM_VM_NAME is ready, $(clean_said). Next, depending on the use:"
     echo "  Interactive development:"
     # Outside a repository there is no branch to push, and no DEVVM_VM_REPO
     if [ "$DEVVM_SHARE_WORKSPACE" != 1 ] && [ -z "$DEF_DIR" ] && [ -n "$REPO_ROOT" ]; then
@@ -2745,11 +2745,11 @@ cmd_create() {
         # status says whether the checkout is there
         echo "cloned=$([ "$clone_rc" = 0 ] && echo yes || echo no)" | as_user tee -a "$DEF_DIR/source" > /dev/null
     fi
-    cmd_snapshot clean
+    create_snapshot_clean
     if [ "$clone_rc" != 0 ]; then
         local branch
         branch=$(definition_field branch)
-        echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\", but without a checkout: git clone in the VM failed." >&2
+        echo "$DEVVM_VM_NAME is ready, $(clean_said), but without a checkout: git clone in the VM failed." >&2
         if [ -n "$branch" ] && grep -q "Remote branch .* not found" <<< "$said"; then
             echo "The branch $branch does not exist in $(definition_field work)." >&2
         fi
@@ -2917,25 +2917,28 @@ cmd_snapshot() {
         # libvirt cannot overwrite a snapshot: replace it. A failure of the second step
         # leaves no snapshot of that name, so say so.
         virsh snapshot-delete "$DEVVM_VM_NAME" --snapshotname "$snap" > /dev/null
-        snapshot_take "$snap" ||
-            { echo "Old snapshot \"$snap\" was deleted, but creating the new one failed" >&2; exit 1; }
+        local rc=0
+        snapshot_take "$snap" || rc=$?
+        if [ "$rc" != 0 ]; then
+            echo "Old snapshot \"$snap\" was deleted, but creating the new one failed" >&2
+            exit "$rc"
+        fi
         echo "Snapshot $snap of $DEVVM_VM_NAME updated"
     else
-        snapshot_take "$snap" || exit 1
+        snapshot_take "$snap" || exit $?
         echo "Snapshot $snap of $DEVVM_VM_NAME created"
     fi
-    [ -z "$SNAPSHOT_STOPPED" ] || cmd_start
 }
 
 # Takes snapshot NAME. A running VM with a shared folder cannot be snapshotted live where
 # QEMU and virtiofsd lack vhost-user's migration support (Ubuntu 24.04's: "vhost-user
-# backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"); such a VM is snapshotted while it is
-# off, and SNAPSHOT_STOPPED tells the caller to start it again (hallway test of 2026-12-12,
-# bug 1; the lean of the record: Ubuntu 24.04 stays a supported host with the share).
-SNAPSHOT_STOPPED=''
+# backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"; hallway test of 2026-12-12, bug 1). Such
+# a snapshot is refused with status 3 and the commands to take it while the VM is off; devvm
+# does not stop the VM itself (the principal, 2026-12-13: "I don't like the workaround, that
+# is unexpected. I'd refuse a snapshot and tell the user to shut it down themselves, citing
+# the command for that.").
 snapshot_take() {   # NAME
-    local err
-    SNAPSHOT_STOPPED=''
+    local err prog
     if err=$(virsh snapshot-create-as "$DEVVM_VM_NAME" --name "$1" --atomic 2>&1 > /dev/null); then
         return 0
     fi
@@ -2943,10 +2946,38 @@ snapshot_take() {   # NAME
         printf '%s\n' "$err" >&2
         return 1
     fi
-    echo "QEMU on this host cannot take a live snapshot of a VM with a shared folder; taking \"$1\" while $DEVVM_VM_NAME is off"
-    cmd_stop
-    SNAPSHOT_STOPPED=1
-    virsh snapshot-create-as "$DEVVM_VM_NAME" --name "$1" --atomic > /dev/null
+    prog=$(prog_for_vm)
+    {
+        echo "QEMU on this host cannot take a snapshot of $DEVVM_VM_NAME while it runs with a shared folder."
+        echo "Shut it down, take the snapshot, and start it again:"
+        echo "    $prog stop"
+        echo "    $prog snapshot $1"
+        echo "    $prog start"
+    } >&2
+    return 3
+}
+
+# create's snapshot "clean": where QEMU refuses it for the running VM (snapshot_take), the
+# VM is ready without it, and create says so; any other failure stops create.
+CLEAN_TAKEN=1
+create_snapshot_clean() {
+    local rc=0
+    ( cmd_snapshot clean ) || rc=$?
+    if [ "$rc" = 3 ]; then
+        CLEAN_TAKEN=''
+        echo "$DEVVM_VM_NAME is ready, but without the snapshot \"clean\", which reset goes back to." >&2
+    elif [ "$rc" != 0 ]; then
+        exit "$rc"
+    fi
+}
+
+# The words of create's last lines about "clean"
+clean_said() {
+    if [ -n "$CLEAN_TAKEN" ]; then
+        echo "with snapshot \"clean\" to return to"
+    else
+        echo "without the snapshot \"clean\" (see above)"
+    fi
 }
 
 # What a revert would delete from the VM: repositories directly in the VM user's home
