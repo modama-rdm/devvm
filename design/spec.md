@@ -169,7 +169,11 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 5. Disk: a qcow2 overlay on the base image. If `create` fails before `virt-install` has
    defined the VM, the disk is removed again (in the one `EXIT` trap, which also removes
    the cloud-init folder), so that a second `create` does not meet "run destroy first".
-   [uellue-bot/devvm#10, trial of 2026-12-01]
+   [uellue-bot/devvm#10, trial of 2026-12-01] A `DEVVM_DISK_GB` below the image's virtual
+   size (`qemu-img info`, rounded up to whole GB) stops create after the download, before
+   the overlay, naming the size to set: a smaller overlay cuts off the image's partitions,
+   and the guest waits for its root disk, which showed only as "No IP address" [CI of
+   modama-rdm/devvm#28, 2026-12-14: Rocky 9's image is 10 GiB, the e2e test's disk was 8 GB].
 6. `virt-install --import` with `--cpu host-passthrough`, virtio disk and network on
    libvirt's NAT network, `--cloud-init` with the rendered user-data, `--graphics none`
    `--osinfo` of step 3,

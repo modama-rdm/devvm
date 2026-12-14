@@ -22,7 +22,7 @@ stub_create() {
                 NET_STATE=yes ;;
         esac
     }
-    qemu-img() { : > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; : > "$DISK"; }
     virt-install() { :; }
     require_ip() { echo 192.0.2.1; }
 }
@@ -227,7 +227,7 @@ test_setup_dev_hint_names_the_vm_given_with_n() {
 # The stubs that make the disk and the VM write to the output, so that the order shows.
 stub_create_in_order() {
     stub_create
-    qemu-img() { echo "STUB: disk made"; : > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; echo "STUB: disk made"; : > "$DISK"; }
     virt-install() { echo "STUB: VM made"; }
 }
 
@@ -303,7 +303,7 @@ create_in_terminal() {   # ANSWER...
 set -e
 TMP=$(printf %q "$TMP")
 . $(printf %q "$DEVVM")
-$(declare -f stub_create)
+$(declare -f stub_create qemu_img_info)
 stub_create
 virt-install() { echo "virt-install \$*" >> "\$TMP/calls"; }
 cmd_create --no-wait

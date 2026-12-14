@@ -708,7 +708,7 @@ stub_vm_create() {
     mkdir -p "$BASE_DIR"
     : > "$BASE_IMAGE"
     virsh() { case "$1" in dominfo) return 1 ;; net-info) echo "Active: yes" ;; esac; }
-    qemu-img() { : > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; : > "$DISK"; }
     virt-install() { :; }
     require_ip() { echo 192.0.2.1; }
     cmd_wait() { echo wait >> "$TMP/calls"; }
