@@ -47,7 +47,7 @@ DEVVM_IMAGE=${E2E_IMAGE:-debian:13}
 DEVVM_PACKAGES=git
 DEVVM_VCPUS=2
 DEVVM_RAM_MB=2048
-DEVVM_DISK_GB=8
+DEVVM_DISK_GB=10
 DEVVM_TEST_COMMAND=./run.sh
 DEVVM_MOUNTS='source=../data,target=/data'
 EOF
@@ -104,7 +104,7 @@ EOF
     read -ra words <<< "$out"
     "$DEVVM" "${words[@]:1}" || fail "the hint failed: $out"
 
-    assert_contains "$(cat "$TMP/create.log")" "Creating $name: 2 vCPUs, 2048 MB RAM, 8 GB disk"
+    assert_contains "$(cat "$TMP/create.log")" "Creating $name: 2 vCPUs, 2048 MB RAM, 10 GB disk"
     assert_not_contains "$(cat "$TMP/create.log")" "reconnect to the console"
     out=$("$DEVVM" status)
     assert_contains "$out" "State:      running"
@@ -112,7 +112,11 @@ EOF
 
     step "VM user and provisioning"
     out=$("$DEVVM" ssh id -nG)
-    for g in sudo docker adm; do
+    # The family's admin group: wheel on Rocky, sudo elsewhere (Werkstatt's change "distros",
+    # decision 9; first run with a Rocky guest in CI, modama-rdm/devvm#28)
+    local admin=sudo
+    case ${E2E_IMAGE:-debian:13} in rocky:*) admin=wheel ;; esac
+    for g in "$admin" docker adm; do
         tr ' ' '\n' <<< "$out" | grep -qx "$g" || fail "VM user not in $g: $out"
     done
     "$DEVVM" ssh tail -n 1 /var/log/cloud-init-output.log > /dev/null
@@ -148,6 +152,10 @@ EOF
     echo one > "$TMP/cp/site/with space"
     printf '#!/bin/sh\n' > "$TMP/cp/site/sub/run"; chmod 755 "$TMP/cp/site/sub/run"
     ln -s 'with space' "$TMP/cp/site/link"
+    # Modes without group or other write: cp keeps modes under the umask where it unpacks
+    # (design/spec.md, "cp"), and a Rocky guest's is 022 where the host's may be 002
+    chmod 755 "$TMP/cp/site" "$TMP/cp/site/sub" "$TMP/cp/site/empty"
+    chmod 644 "$TMP/cp/site/with space"
     "$DEVVM" cp "$TMP/cp/report.md" :back.md
     assert_eq "$("$DEVVM" ssh "stat -c '%a %s' ~/back.md")" "640 7" "back.md in the VM"
     "$DEVVM" cp :back.md "$TMP/cp/again.md"
