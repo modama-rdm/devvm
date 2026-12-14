@@ -15,7 +15,7 @@ stub_create() {
     DEVVM_SHARE_WORKSPACE=0
     OSINFO_LIST=${OSINFO_LIST:-$'debian13, debiantrixie\nubuntu22.04, ubuntujammy\nubuntu24.04, ubuntunoble\nrocky9\nlinux2024'}
     virsh() { case "$1" in dominfo) return 1 ;; net-info) echo "Active: yes" ;; esac; }
-    qemu-img() { echo "$*" > "$TMP/qemu-img"; : > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; echo "$*" > "$TMP/qemu-img"; : > "$DISK"; }
     virt-install() {
         if [ "$*" = "--osinfo list" ]; then printf '%s\n' "$OSINFO_LIST"; return; fi
         echo "$*" > "$TMP/virt-install"
@@ -535,6 +535,25 @@ test_image_entry_prints_the_line_per_family() {
     # An alias that changes is refused
     out=$(image_entry_tool rocky:9 https://example.org/r/latest.qcow2 el rocky9 2027-05-31 2>&1) && fail "printed: $out"
     assert_contains "$out" "dated build"
+}
+
+# The VM's disk is an overlay of the image: one smaller than the image cuts off its
+# partitions and the guest finds no root, which devvm saw only as "No IP address" (Rocky 9's
+# 10 GiB image under the e2e test's 8 GB, modama-rdm/devvm#28)
+test_a_disk_smaller_than_the_image_is_refused() {
+    . "$DEVVM"
+    BASE_IMAGE=$TMP/base.qcow2
+    qemu-img() { echo "image: $BASE_IMAGE"; echo "file format: qcow2"; echo "virtual size: 10 GiB (10737418240 bytes)"; }
+    DEVVM_DISK_GB=8
+    assert_fails image_disk_check
+    assert_contains "$(cat "$TMP/out")" "The guest's image is 10 GB, larger than the disk of 8 GB"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_DISK_GB=10"
+    DEVVM_DISK_GB=10
+    image_disk_check || fail "a disk of the image's size was refused"
+    # A size of part of a GB is rounded up
+    qemu-img() { echo "virtual size: 10.5 GiB (11274289152 bytes)"; }
+    assert_fails image_disk_check
+    assert_contains "$(cat "$TMP/out")" "DEVVM_DISK_GB=11"
 }
 
 run_tests

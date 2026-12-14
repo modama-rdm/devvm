@@ -200,7 +200,7 @@ stub_plain_create() {
     image_entry "$DEVVM_IMAGE"
     mkdir -p "$BASE_DIR"
     : > "$BASE_IMAGE"
-    qemu-img() { : > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; : > "$DISK"; }
     virt-install() {
         [ "$*" != "--osinfo list" ] || { echo debian13; return; }
         echo "$DEVVM_VM_NAME" >> "$TMP/libvirt/vms"; echo "virt-install" >> "$TMP/libvirt/calls"
@@ -328,7 +328,7 @@ test_create_interrupted_in_virt_install_removes_no_vm() {
 test_create_removes_no_vm_that_its_virt_install_did_not_make() {
     agent_child
     virt-install() { echo virt-install >> "$TMP/libvirt/calls"; echo "ERROR Guest name '$DEVVM_VM_NAME' is already in use." >&2; return 1; }
-    qemu-img() { plain_vm "$DEVVM_VM_NAME"; echo other > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; plain_vm "$DEVVM_VM_NAME"; echo other > "$DISK"; }
     create_fails
     assert_not_contains "$(cat "$TMP/libvirt/calls")" "virsh destroy"
     assert_not_contains "$(cat "$TMP/libvirt/calls")" "virsh undefine"
@@ -341,7 +341,7 @@ test_create_removes_no_vm_that_its_virt_install_did_not_make() {
 test_a_failed_virt_install_stops_create_also_without_errexit() {
     agent_child
     virt-install() { echo virt-install >> "$TMP/libvirt/calls"; echo "ERROR Guest name '$DEVVM_VM_NAME' is already in use." >&2; return 1; }
-    qemu-img() { plain_vm "$DEVVM_VM_NAME"; echo other > "$DISK"; }
+    qemu-img() { qemu_img_info "$@" && return; plain_vm "$DEVVM_VM_NAME"; echo other > "$DISK"; }
     local rc=0
     out=$(set +e; cmd_create 2>&1; echo "status $?") || rc=$?
     assert_contains "$out" "virt-install failed"

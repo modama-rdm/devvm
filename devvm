@@ -1049,6 +1049,21 @@ image_download() {
     as_user mv -- "$part" "$BASE_IMAGE" || exit 1
     exec {lock_fd}<&-
 }
+# The VM's disk is an overlay of the image; one smaller than the image's virtual size cuts
+# off its partitions, and the guest waits for a root that is not there, seen only as "No IP
+# address" (Rocky 9's image of 10 GiB under the e2e test's 8 GB, modama-rdm/devvm#28).
+# -U: the image may be open in running VMs. GB here as in qemu-img's "G", rounded up.
+image_disk_check() {
+    local bytes gb
+    bytes=$(qemu-img info -U "$BASE_IMAGE" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)$/\1/p')
+    [ -n "$bytes" ] || { echo "qemu-img info could not tell the size of $BASE_IMAGE" >&2; exit 1; }
+    gb=$(( (bytes + 1073741823) / 1073741824 ))
+    if [ "$DEVVM_DISK_GB" -lt "$gb" ]; then
+        echo "The guest's image is $gb GB, larger than the disk of $DEVVM_DISK_GB GB; the guest would not boot." >&2
+        echo "Make the disk larger: DEVVM_DISK_GB=$gb or more (in the environment or .devvm/config.env)." >&2
+        exit 1
+    fi
+}
 # What @docker of DEVVM_PACKAGES stands for, as cloud-init's list items (research of
 # Werkstatt's change "distros": Ubuntu 26.04 has no docker-compose, Rocky no Docker)
 image_docker_packages() {
@@ -2658,6 +2673,7 @@ cmd_create() {
         done
     fi
     image_download
+    image_disk_check
 
     # Copy-on-write overlay, the base image stays untouched
     if [ -e "$DISK" ]; then

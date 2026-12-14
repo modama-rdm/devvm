@@ -28,6 +28,9 @@ assert_contains() {   # HAYSTACK NEEDLE
 assert_not_contains() {
     case "$1" in *"$2"*) fail "unexpected [$2] in: $1" ;; esac
 }
+# For a stub of qemu-img that makes a disk: create asks qemu-img info for the image's size
+# first (image_disk_check); this answers it with a small image and returns 0 for info only
+qemu_img_info() { [ "$1" = info ] && echo "virtual size: 3 GiB (3221225472 bytes)"; }
 # Runs CMD... in a subshell, which must fail; its output goes to $TMP/out
 assert_fails() {
     if ( "$@" ) > "$TMP/out" 2>&1; then
