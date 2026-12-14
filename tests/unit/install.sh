@@ -23,7 +23,11 @@ test_install_from_a_detached_clone() {
 # A first install pulls nothing: git's "Already up to date." read as if devvm had been
 # installed before (hallway test of 2026-12-12); a second run updates
 test_a_first_install_does_not_pull() {
-    git clone -q "$ROOT" "$TMP/clone"
+    # A clone on a branch, as a user's is, even where the tests run from a detached commit
+    # (CI checks out a pull request's merge commit, on no branch)
+    git clone -q "$ROOT" "$TMP/src"
+    git -C "$TMP/src" switch -q -C devvm-test
+    git clone -q "$TMP/src" "$TMP/clone"
     cp "$ROOT/install.sh" "$TMP/clone/install.sh"
     DEVVM_BIN_DIR=$TMP/bin sh "$TMP/clone/install.sh" > "$TMP/out" 2>&1 ||
         fail "install.sh failed: $(cat "$TMP/out")"
