@@ -675,6 +675,12 @@ that is missing. The machine gets no CUDA: the toolkit brings the host driver's
 libraries and `nvidia-smi`; a project takes CUDA from its own packages (pip wheels, for
 example). `status` shows `GPU: all`. `--gpu` is not offered for VMs yet.
 
+An agent machine gets the GPU the same way: `devvm -n NAME create --from REMOTE --backend
+podman --gpu` (or `docker`). The machine keeps it in its stored definition. An agent with
+the GPU reaches the NVIDIA driver's device files and the host driver's libraries, so a
+flaw in the driver is within its reach, and the GPU and its memory are shared with
+everything else on the host that uses them.
+
 **What a container widens:** it shares the host's kernel; with Docker, the daemon runs as
 root, and membership in the group `docker` is as good as root on the host. Whoever can
 route to Docker's bridges reaches a container's ports there: devvm publishes none and puts

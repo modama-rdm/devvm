@@ -1209,4 +1209,46 @@ test_gpu_with_podman_needs_a_cdi_specification() {
     assert_contains "$(cat "$TMP/ctr/podman/c/$VM/args")" "--device nvidia.com/gpu=all"
 }
 
+# Agent machines with the GPU (the principal, 2026-12-14, items 111, 115, 116): create
+# --from takes --gpu for Podman and Docker and records it in the stored definition; a
+# refusal comes before anything is fetched
+test_create_from_a_remote_records_the_gpu() {
+    ctr_stub podman
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    git_q init -q -b main "$TMP/r"
+    git_q -C "$TMP/r" commit -q --allow-empty -m one
+    git_q clone -q --bare "$TMP/r" "$TMP/r.git"
+    create_vm_from_definition() { :; }
+    from=(--trust-unread-definition --no-agent --from "$TMP/r.git" --work https://example.invalid/w)
+    assert_fails cmd_create "${from[@]}" --backend libvirt --gpu
+    assert_contains "$(cat "$TMP/out")" "not offered for libvirt machines yet"
+    [ ! -e "$TMP/pool/$VM.definition" ] || fail "fetched before the refusal"
+    nvidia-ctk() { return 127; }
+    assert_fails cmd_create "${from[@]}" --backend podman --gpu
+    assert_contains "$(cat "$TMP/out")" "nvidia-ctk cdi generate"
+    [ ! -e "$TMP/pool/$VM.definition" ] || fail "fetched before the refusal"
+    nvidia-ctk() { echo "INFO Found 2 CDI devices"; echo nvidia.com/gpu=0; echo nvidia.com/gpu=all; }
+    cmd_create "${from[@]}" --backend podman --gpu > "$TMP/out" 2>&1 || fail "create --from failed: $(cat "$TMP/out")"
+    assert_eq "$(grep '^gpu=' "$TMP/pool/$VM.definition/source")" gpu=1
+    rm -rf "${TMP:?}/pool/$VM.definition"
+    cmd_create "${from[@]}" --backend podman > "$TMP/out" 2>&1 || fail "create --from failed: $(cat "$TMP/out")"
+    assert_eq "$(grep '^gpu=' "$TMP/pool/$VM.definition/source")" gpu=
+}
+
+# The create of a stored definition gives the machine the GPU where create --from recorded it
+test_the_create_of_a_definition_takes_its_gpu() {
+    ctr_stub podman
+    libvirt_stub
+    mkdir -p "$TMP/pool/$VM.definition/.devvm"
+    printf '%s\n' "remote=https://example.invalid/r" "commit=0123456789012345678901234567890123456789" \
+        "work=https://example.invalid/w" "branch=" "repo=w" agent=0 backend=podman gpu=1 > "$TMP/pool/$VM.definition/source"
+    . "$DEVVM" -n $VM
+    create_stubs
+    nvidia-ctk() { echo "INFO Found 2 CDI devices"; echo nvidia.com/gpu=0; echo nvidia.com/gpu=all; }
+    # The clone in the machine fails here (no sshd); the container is made first
+    out=$(cmd_create 2>&1) || true
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM/args" 2> /dev/null)" "--device nvidia.com/gpu=all"
+}
+
 run_tests

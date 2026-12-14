@@ -942,7 +942,12 @@ decision record.
 - **Image base** (review 1, finding 7): taken by its tag, not pinned; the README says how
   to rebuild on a newer base. `curl` and `xz-utils` are in the image, as in Debian's
   cloud image, for `setup-dev`.
-- **Not offered:** `create --from … --gpu` (refused as an unknown option; no case yet).
+- **Agent machines with the GPU:** `create --from … --backend podman|docker --gpu` checks
+  the GPU's prerequisite (as `create --gpu` does) before anything is fetched, and records
+  `gpu=1` in the stored definition's `source`; the create of that definition gives the
+  machine the GPU. With libvirt it is refused before the fetch. [the principal, 2026-12-14
+  (Werkstatt's items 111, 115, 116): "111 yes!", "115 yes, 116 yes", after the GPU
+  runbook passed on their host]
 - **Commands** (decisions 9, 10): `status` shows backend, image, kind, state, address,
   cores and memory, GPU, workspace; `-v` adds the tool's `inspect`. `start`, `stop` use the
   tool (stop: SIGTERM through tini, the tool's 10 s). `destroy` removes the container, its

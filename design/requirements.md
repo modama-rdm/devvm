@@ -163,7 +163,8 @@ free to do all of that, while its mistakes must not hit the host [README].
   to do instead. An agent machine may be a container, and the documentation says that a
   container shares the host's kernel and that Docker's daemon runs as root. No systemd in
   a container and no added capability, Podman and Docker alike. `create --gpu` gives a
-  container the host's NVIDIA GPUs; not yet for VMs. [the principal in Werkstatt's
+  container the host's NVIDIA GPUs, an agent machine's too (`create --from … --gpu`,
+  the principal, 2026-12-14); not yet for VMs. [the principal in Werkstatt's
   decision record, round 136, items 361 to 365 (leans 76, 77, 79), and round 137, items
   366 and 367 ("yes I'd say so"); Werkstatt's change `containers`; uellue-bot/devvm#29]
 

@@ -1441,7 +1441,7 @@ named after the branch, unless set with: $PROG use VM
                     no snapshots, reset or save; --gpu gives it the host's NVIDIA GPUs
                     (README, "Machines in containers")
   create --from REMOTE [--commit REV] [--work REMOTE] [--branch BRANCH] [-y]
-         [--trust-unread-definition] [--agent|--no-agent] [--image SPEC] [--backend B]
+         [--trust-unread-definition] [--agent|--no-agent] [--image SPEC] [--backend B] [--gpu]
                     with -n VM: a VM from a Git remote, without a checkout here. Asks once
                     whether you trust the remote's .devvm/ (it runs on this workstation),
                     again when it changed; the work repository (default: REMOTE) is
@@ -2545,7 +2545,7 @@ create_vm_from_definition() {
 }
 
 create_from_remote() {
-    local from='' rev='' work='' branch='' yes='' unread='' kind='' image='' args=("$@") hint=() a backend_opt=''
+    local from='' rev='' work='' branch='' yes='' unread='' kind='' image='' args=("$@") hint=() a backend_opt='' gpu=''
     while [ $# -gt 0 ]; do
         case $1 in
             --from|--commit|--work|--branch|--image|--backend)
@@ -2555,6 +2555,7 @@ create_from_remote() {
             --from) from=$2; shift 2 ;;
             --image) image=$2; shift 2 ;;
             --backend) backend_opt=$2; shift 2 ;;
+            --gpu) gpu=1; shift ;;
             --commit) rev=$2; shift 2 ;;
             --work) work=$2; shift 2 ;;
             --branch) branch=$2; shift 2 ;;
@@ -2590,6 +2591,12 @@ create_from_remote() {
     if [ -n "$image" ]; then
         if [ "$backend_chosen" = libvirt ]; then image_entry "$image" || exit 1
         else container_image_entry "$image" || exit 1; fi
+    fi
+    # The GPU, for Podman and Docker (the principal, 2026-12-14, items 111, 115, 116): the
+    # host's prerequisite is checked before anything is fetched, and the choice recorded
+    if [ -n "$gpu" ]; then
+        [ "$backend_chosen" != libvirt ] || gpu_refused_for_libvirt
+        container_gpu_args "$backend_chosen" > /dev/null
     fi
     check_remote --from "$from"
     work=${work:-$from}
@@ -2718,7 +2725,7 @@ create_from_remote() {
     as_user mkdir "$FROM_TMP_DIR/.devvm" || exit 1
     [ -z "$tree" ] || definition_write "$entries" "$FROM_TMP_DIR/.devvm" || exit 1
     printf '%s\n' "# Where devvm create --from took the definition of $DEVVM_VM_NAME. Read by devvm, never sourced." \
-        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "agent=$agent" "image=$image" "backend=$backend_chosen" "date=$(date -Is)" |
+        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "agent=$agent" "image=$image" "backend=$backend_chosen" "gpu=$gpu" "date=$(date -Is)" |
         as_user tee "$FROM_TMP_DIR/source" > /dev/null || exit 1
     if [ -n "$how" ]; then
         defs_lock
@@ -3444,6 +3451,12 @@ CREATE_DEFINED=''
 # While set, create has made parts of an agent machine that has no mark yet
 MARK_PENDING=''
 
+# No GPU for libvirt (the principal, 2026-12-14, Q4: VFIO is not built for now)
+gpu_refused_for_libvirt() {
+    echo "create --gpu is not offered for libvirt machines yet; for a GPU, make a container: $PROG create --backend podman --gpu (or docker). Nothing was made." >&2
+    exit 1
+}
+
 cmd_create() {
     local no_wait='' kind='' a image=$DEVVM_IMAGE image_from=setting backend_opt='' gpu=''
     for a; do
@@ -3496,16 +3509,14 @@ cmd_create() {
     if [ -n "$DEF_DIR" ]; then
         chosen=$(definition_field backend)
         backend_opt=${chosen:-libvirt}
+        gpu=$(definition_field gpu)
     fi
     chosen=$(create_backend "$backend_opt") || exit 1
     if [ "$chosen" != libvirt ]; then
         container_create "$chosen" "$no_wait" "$gpu" "$image"
         return
     fi
-    if [ -n "$gpu" ]; then
-        echo "create --gpu is not offered for libvirt machines yet; for a GPU, make a container: $PROG create --backend podman --gpu (or docker). Nothing was made." >&2
-        exit 1
-    fi
+    [ -z "$gpu" ] || gpu_refused_for_libvirt
     if ! image_entry "$image"; then
         # A setting's value names where it is set (hallway test of 2026-12-12)
         [ "$image_from" != setting ] || echo "DEVVM_IMAGE=$(vm_text "$(fit "$image")") (set in $(setting_origin DEVVM_IMAGE))" >&2
