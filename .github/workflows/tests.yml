@@ -13,7 +13,11 @@ jobs:
   lint-unit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      # Pinned to the commit of v7.0.1 and without the token in .git/config, as Werkstatt's check.yml
+      # (git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1, 2026-12-12)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install packages
         run: |
           sudo apt-get update
@@ -22,13 +26,51 @@ jobs:
         # Tests that need libvirt skip here; the e2e job runs them all
         run: tests/run.sh private lint unit
 
+  # The unit tests in a host of each family, with its own bash, coreutils and Python
+  # (Werkstatt's change "distros", decision 16): the oldest and newest Ubuntu, Debian,
+  # both Rocky. As a user other than root, as on the runner above.
+  unit-hosts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:22.04", "ubuntu:26.04", "rockylinux/rockylinux:9", "rockylinux/rockylinux:10"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install packages
+        run: |
+          if command -v apt-get > /dev/null; then
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y git openssh-client python3 python3-yaml \
+                  util-linux bsdextrautils cloud-init ca-certificates
+          else
+              dnf install -y git-core openssh-clients python3 python3-pyyaml util-linux util-linux-core \
+                  cloud-init diffutils findutils procps-ng
+          fi
+          useradd -m tester
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests as a user
+        run: |
+          chown -R tester: .
+          su tester -c 'git config --global --add safe.directory "*" && tests/run.sh private unit'
+
   e2e:
     # Live snapshots of a VM with a shared folder need a recent virtiofsd and QEMU
-    # (migration support of vhost-user); ubuntu-24.04's are too old
+    # (migration support of vhost-user); ubuntu-24.04's are too old. One guest of each
+    # family (Werkstatt's change "distros", decision 16).
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:24.04", "rocky:9"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -54,8 +96,11 @@ jobs:
         env:
           DEVVM_E2E_POOL_DIR: /var/lib/libvirt/images/devvm
           DEVVM_E2E_REQUIRED: "1"   # missing prerequisites fail the test instead of skipping
-        # sg: the new group membership, which this shell does not have yet
-        run: sg libvirt -c "tests/run.sh unit e2e"
+          DEVVM_E2E_IMAGE: ${{ matrix.image }}
+        # sg: the new group membership, which this shell does not have yet. The unit tests in
+        # the libvirt group (none skipped) once, with the default guest; the guest does not
+        # change them
+        run: sg libvirt -c "tests/run.sh ${{ matrix.image == 'debian:13' && 'unit ' || '' }}e2e"
       - name: Diagnostics on failure
         if: failure()
         run: |
