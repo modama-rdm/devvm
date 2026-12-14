@@ -3152,12 +3152,14 @@ container_image() {   # TOOL: the image's tag on stdout, the build's words on st
 # The seed's user-data for a container: no hostname (the tool sets it; cloud-init cannot,
 # probe P-B4, and tries unless told to preserve it, P-B7), and a first step that removes the user Podman writes into /etc/passwd for
 # --userns=keep-id (home /, no groups; podman create has no --passwd=false), so that
-# cloud-init makes the user as in a VM (probe P-B7)
+# cloud-init makes the user as in a VM (probe P-B7). Found by the user's uid, not by name:
+# the entry has the host's login name, which is the guest user's only where both are
+# DEVVM_VM_USER (GPU runbook of 2026-12-14: host user weber, "UID 20335 is not unique")
 container_user_data() {
-    render "$HERE/cloud-init/user-data.tmpl" | awk -v u="$DEVVM_VM_USER" '
+    render "$HERE/cloud-init/user-data.tmpl" | awk -v id="$VM_UID" '
         /^hostname:/ { print "preserve_hostname: true"; next }
         { print }
-        /^bootcmd:/ { print "  - [sh, -c, '\''case \"$(getent passwd " u ")\" in *:/:*) userdel " u " ;; esac'\'']" }'
+        /^bootcmd:/ { print "  - [sh, -c, '\''e=$(getent passwd " id "); case \"$e\" in *:/:*) userdel \"${e%%:*}\" ;; esac'\'']" }'
     user_data_extra
 }
 # The GPU (decision 12): the host's prerequisite first, then the tool's option

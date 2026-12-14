@@ -912,7 +912,9 @@ decision record.
   (cloud-init cannot set a container's hostname and reports it as an error otherwise),
   meta-data without `local-hostname`, a first `bootcmd` that removes the user Podman
   writes into `/etc/passwd` for `--userns=keep-id` (`podman create` has no
-  `--passwd=false`); copied with `podman/docker cp` into the created container, then
+  `--passwd=false`), found by the user's uid and home `/`, since it carries the host's
+  login name [GPU runbook on the principal's host, 2026-12-14: host user `weber`, cloud-init's
+  `useradd dev --uid` failed "UID is not unique", sshd "Invalid user dev"]; copied with `podman/docker cp` into the created container, then
   started; `devvm-start` deletes `user-data` (it holds the private host key) after the init
   stages.
 - **Run options:** `--hostname NAME`, `--cpus`, `--memory NNNm`, labels `devvm.machine`,

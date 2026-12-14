@@ -1,6 +1,6 @@
 #!/bin/bash
 # The cloud-init user-data that create generates
-# shellcheck disable=SC1090,SC2034
+# shellcheck disable=SC1090,SC2034,SC2317  # SC2317: stubs, called indirectly
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 
@@ -15,6 +15,31 @@ make_user_data() {
 yaml_get() {
     python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); print(eval(sys.argv[2]))' \
         "$TMP/user-data" "$1"
+}
+
+# Podman writes the host user into the container's /etc/passwd for --userns=keep-id, under
+# the host's login name, with home /. The first bootcmd removes that entry by its uid,
+# whatever its name, so that cloud-init can make the user with this uid (GPU runbook on the
+# principal's host, 2026-12-14: host user weber, "useradd: UID 20335 is not unique", no
+# user dev, sshd "Invalid user dev"). A user with a home of its own is left alone.
+test_container_user_data_removes_podmans_entry_of_any_name() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    . "$DEVVM"
+    [ -f "$HOSTKEY" ] || ssh-keygen -q -t ed25519 -N '' -C "host key" -f "$HOSTKEY"
+    plan_mounts
+    container_user_data > "$TMP/user-data"
+    local cmd
+    cmd=$(yaml_get 'd["bootcmd"][0][2]')
+    PASSWD_ENTRY="weber:*:$VM_UID:1001::/:/bin/sh"
+    getent() { [ "$1 $2" = "passwd $VM_UID" ] && echo "$PASSWD_ENTRY"; }
+    userdel() { echo "userdel $*" >> "$TMP/userdel"; }
+    export -f getent userdel; export PASSWD_ENTRY VM_UID TMP
+    bash -c "$cmd"
+    assert_eq "$(cat "$TMP/userdel" 2> /dev/null)" "userdel weber"
+    rm -f "$TMP/userdel"
+    PASSWD_ENTRY="anna:x:$VM_UID:1001::/home/anna:/bin/bash"
+    bash -c "$cmd"
+    [ ! -e "$TMP/userdel" ] || fail "removed a user with a home: $(cat "$TMP/userdel")"
 }
 
 test_user_data() {
