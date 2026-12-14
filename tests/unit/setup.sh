@@ -5,9 +5,14 @@
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 
+# The tests that call cmd_setup here count libvirt as installed, whatever the host of the
+# tests has (CI's runners have none): setup stops without it (hallway test of 2026-12-12,
+# bug 5), which test_setup_without_the_packages_stops_before_the_questions tries.
+
 # $TMP is mode 0700 as mktemp makes it, which is what setup would find first
 test_setup_names_the_folder_above_the_pool_that_others_cannot_search() {
     . "$DEVVM"
+    missing_packages() { :; }
     chmod o+x "$TMP"
     mkdir -m 700 "$TMP/private"
     rm "$HOME/.config/devvm/site.env"
@@ -22,6 +27,7 @@ test_setup_names_the_folder_above_the_pool_that_others_cannot_search() {
 # enforcing wants a pool outside /var/lib/libvirt/images labelled virt_image_t
 test_setup_names_the_qemu_user_and_selinux_lines_of_the_family() {
     . "$DEVVM"
+    missing_packages() { :; }
     chmod o+x "$TMP"
     mkdir -m 700 "$TMP/private"
     rm "$HOME/.config/devvm/site.env"
@@ -49,6 +55,7 @@ test_setup_names_the_qemu_user_and_selinux_lines_of_the_family() {
 
 test_setup_says_nothing_when_the_path_to_the_pool_is_searchable() {
     . "$DEVVM"
+    missing_packages() { :; }
     chmod o+x "$TMP"
     rm "$HOME/.config/devvm/site.env"
     out=$(printf '%s\n%s\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
