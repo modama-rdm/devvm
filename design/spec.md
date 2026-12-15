@@ -57,7 +57,11 @@ stop of `setup` says in its first line that the setup did not complete, why, and
 nothing was written, then what to do; with no key found in `~/.ssh` it says so before
 the question and names `ssh-keygen -t ed25519`, and an empty answer stops at once; a pool
 folder it cannot create stops with `sudo install -d -o USER POOL`. [uellue-bot/devvm#18:
-"it should be clear from the message that the setup did not complete"] Every value is written in single quotes
+"it should be clear from the message that the setup did not complete"] A pool folder
+that exists but that the user cannot write to or search (one of root's under
+`/var/lib/libvirt/images`) stops with what devvm writes there and `sudo chown USER POOL`,
+or another folder. [uellue-bot/devvm#35: `mkdir -p` took such a folder, and `create`
+failed with a bare "Permission denied"] Every value is written in single quotes
 (`DEVVM_AGENT_DEFAULT='1'`). A link at `site.env` stops `setup` before it asks: it
 writes only a file of its own there, neither the link's target nor over the link. Against dropping
 the question: it was the one place that told a person they were about to change a
@@ -981,6 +985,10 @@ decision record.
   download, and stops with the same lines; a folder with an ACL (`ls -ld` shows a `+`)
   is not judged, as virt-manager grants the QEMU user search that way.
   [uellue-bot/devvm#27, point 2: `setup` warned, `create` downloaded 325 MB, then failed]
+- `create` (each backend) checks that the user can write to and search the pool before
+  its first write there, the create lock, and otherwise stops naming `DEVVM_POOL_DIR`,
+  where it is set, and `sudo chown USER POOL` (`sudo install -d -o USER POOL` for a pool
+  it cannot make); `setup` checks the same. [uellue-bot/devvm#35]
 - Without root, the user must be in the `libvirt` group; otherwise devvm prints how to
   join it (or to log in again if the group was added after login). Usage text needs no
   group.

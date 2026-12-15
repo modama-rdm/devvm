@@ -540,6 +540,16 @@ cmd_setup() {
             "Create it, writable for that user, then run: $PROG setup" \
             "    sudo install -d -o $USER_NAME $pool"
     fi
+    # mkdir -p takes a folder that exists, also one of root's; create's first write into
+    # it would fail with a bare "Permission denied" [uellue-bot/devvm#35]
+    if ! as_user test -w "$pool" || ! as_user test -x "$pool"; then
+        local what="base images, VM disks and SSH host keys"
+        [ -z "$no_libvirt" ] || what="SSH host keys and stored definitions of machines"
+        setup_stop "the pool folder $pool exists, but $USER_NAME cannot write to it" \
+            "$PROG writes $what there as $USER_NAME. Either give $USER_NAME write access" \
+            "    sudo chown $USER_NAME $pool" \
+            "or run $PROG setup again and type another folder."
+    fi
     if [ -z "$no_libvirt" ]; then
         chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
         # ... and every folder above it, e.g. a home folder of mode 0700
@@ -2942,7 +2952,21 @@ create_cleanup() {
 create_lock() {
     local f=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.create.lock
     [ ! -L "$f" ] || { echo "$f is a link; devvm locks only a file of its own there. Remove the link." >&2; exit 1; }
-    as_user mkdir -p "$DEVVM_POOL_DIR"
+    # The lock is create's first write into the pool: a pool the user cannot write to
+    # (one of root's, or changed after setup) stops here with what to do, not with a bare
+    # "Permission denied" [uellue-bot/devvm#35]
+    if ! as_user mkdir -p "$DEVVM_POOL_DIR" 2> /dev/null || ! as_user test -w "$DEVVM_POOL_DIR" ||
+            ! as_user test -x "$DEVVM_POOL_DIR"; then
+        echo "$USER_NAME cannot write to the pool folder $DEVVM_POOL_DIR (DEVVM_POOL_DIR, set in $(setting_origin DEVVM_POOL_DIR))," >&2
+        echo "where $PROG keeps base images, disks and host keys. Either give $USER_NAME write access" >&2
+        if [ -d "$DEVVM_POOL_DIR" ]; then
+            echo "    sudo chown $USER_NAME $DEVVM_POOL_DIR" >&2
+        else
+            echo "    sudo install -d -o $USER_NAME $DEVVM_POOL_DIR" >&2
+        fi
+        echo "or set DEVVM_POOL_DIR to another folder ($PROG setup). Nothing was made." >&2
+        exit 1
+    fi
     as_user touch "$f"
     exec {CREATE_LOCK_FD}< "$f"
     flock -n "$CREATE_LOCK_FD" ||
