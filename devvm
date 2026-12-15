@@ -1562,7 +1562,9 @@ require_vm() {
     case $VM_NAME_FROM in
         option) echo "No VM $DEVVM_VM_NAME (see: $PROG ls)" >&2 ;;
         checkout) echo "No VM $DEVVM_VM_NAME, which this checkout uses (set with $PROG use). Create it with: $PROG create, or use another one: $PROG use VM" >&2 ;;
-        branch) echo "No VM $DEVVM_VM_NAME for this checkout. Create it with: $PROG create, or keep using an existing VM: $PROG use VM (see: $PROG ls)" >&2 ;;
+        # Another machine of ls, also one whose branch is gone, is reached by its name
+        # (modama-rdm/devvm#23)
+        branch) echo "No VM $DEVVM_VM_NAME for this checkout. Create it with: $PROG create, or keep using an existing VM: $PROG use VM; for another machine of $PROG ls once: $PROG -n NAME COMMAND" >&2 ;;
         *) echo "No VM $DEVVM_VM_NAME (from DEVVM_VM_NAME). Create it with: $PROG create (see: $PROG ls)" >&2 ;;
     esac
     # It may be a machine of a backend this run does not see (hallway test, bug 7)
@@ -3362,8 +3364,12 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
     CONTAINER_MADE=1
     ctool "$tool" create "${args[@]}" "$image" > /dev/null ||
         { CONTAINER_MADE=''; echo "$(tool_word "$tool") could not make the container; nothing was made" >&2; exit 1; }
-    ctool "$tool" cp "$ci_dir/." "$DEVVM_VM_NAME:/var/lib/cloud/seed/nocloud/" ||
-        { echo "Cannot copy the seed into $DEVVM_VM_NAME" >&2; exit 1; }
+    # Docker's cp says "Successfully copied ..."; its words are shown only when it fails
+    # (uellue-bot/devvm#30)
+    local said
+    said=$(ctool "$tool" cp "$ci_dir/." "$DEVVM_VM_NAME:/var/lib/cloud/seed/nocloud/" 2>&1) ||
+        { printf '%s\n' "${said:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
+          echo "Cannot copy the seed into $DEVVM_VM_NAME" >&2; exit 1; }
     rm -rf -- "${ci_dir:?}"
     ctool "$tool" start "$DEVVM_VM_NAME" > /dev/null ||
         { echo "$(tool_word "$tool") could not start $DEVVM_VM_NAME" >&2; exit 1; }
@@ -4377,7 +4383,6 @@ cmd_ls() {
         fi
         exit 1
     fi
-    printf '  %-28s %-8s %-10s %-16s %6s  %s\n' VM BACKEND STATE IP USED SNAPSHOTS
     if [ -z "$LIBVIRT_OFF" ]; then
         while read -r name; do
             [ -n "$name" ] || continue
@@ -4386,7 +4391,7 @@ cmd_ls() {
             size=$(du -h "$DEVVM_POOL_DIR/$name.qcow2" 2>/dev/null | cut -f1 || true)
             snaps=$(virsh snapshot-list "$name" --name | grep . | paste -sd, - | sed 's/,/, /g' || true)
             mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
-            rows+=("$name"$'\t'libvirt$'\t'"$(printf '%s %-28s %-8s %-10s %-16s %6s  %s' "$mark" "$name" libvirt "$state" "${ip:--}" "${size:--}" "$snaps")")
+            rows+=("$name"$'\t'libvirt$'\t'"$mark"$'\t'"$state"$'\t'"${ip:--}"$'\t'"${size:--}"$'\t'"$snaps")
         done <<< "$vms"
     fi
     mapfile -t notes < <(backends_unseen listed)
@@ -4407,7 +4412,7 @@ cmd_ls() {
             mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
             state=$(container_state "$t" "$name" || echo unknown)
             ip=$(container_addr "$t" "$name")
-            rows+=("$name"$'\t'"$t"$'\t'"$(printf '%s %-28s %-8s %-10s %-16s %6s  %s' "$mark" "$name" "$t" "$state" "${ip:--}" - -)")
+            rows+=("$name"$'\t'"$t"$'\t'"$mark"$'\t'"$state"$'\t'"${ip:--}"$'\t'-$'\t'-)
         done <<< "$names"
     done
     for t in "${CONTAINER_TOOLS_LEFT_OUT[@]}"; do
@@ -4415,14 +4420,18 @@ cmd_ls() {
     done
     # A name held twice (made by hand): each row says where else, as devvm acts on neither
     local -A where=()
-    local r n b
+    local r n b w=28
     for r in "${rows[@]}"; do
         n=${r%%$'\t'*} b=${r#*$'\t'}; b=${b%%$'\t'*}
         where[$n]+=" $b"
+        [ "${#n}" -le "$w" ] || w=${#n}
     done
+    # The longest name sets the first column, so that a long one keeps the columns in line
+    # (uellue-bot/devvm#30)
+    printf "  %-${w}s %-8s %-10s %-16s %6s  %s\n" VM BACKEND STATE IP USED SNAPSHOTS
     for r in "${rows[@]}"; do
-        n=${r%%$'\t'*} b=${r#*$'\t'}; b=${b%%$'\t'*}
-        printf '%s\t%s' "$n" "${r##*$'\t'}"
+        IFS=$'\t' read -r n b mark state ip size snaps <<< "$r"
+        printf "%s\t%s %-${w}s %-8s %-10s %-16s %6s  %s" "$n" "$mark" "$n" "$b" "$state" "$ip" "$size" "$snaps"
         if [ "${where[$n]}" != " $b" ]; then
             local others='' o
             for o in ${where[$n]}; do
@@ -4436,7 +4445,9 @@ cmd_ls() {
     # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07];
     # not while libvirt is silent, which may hold it (review 4 of the change, finding 3)
     if [ -n "${DEVVM_VM_NAME:-}" ] && [ -z "$LIBVIRT_SILENT" ] && ! vm_exists "$DEVVM_VM_NAME" 2> /dev/null; then
-        echo "No VM $DEVVM_VM_NAME for this checkout yet: $PROG create" >&2
+        # A machine of the list made with -n may be this folder's: say how to reach it
+        # (uellue-bot/devvm#30, modama-rdm/devvm#23)
+        echo "No VM $DEVVM_VM_NAME for this checkout yet: $PROG create; a machine listed above: $PROG -n NAME COMMAND" >&2
     fi
     # A libvirt that did not answer at start-up fails ls, as one that fails above does
     # (distros' hallway test of 2026-12-12, bug 5), after what the others answered

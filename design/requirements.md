@@ -171,6 +171,11 @@ free to do all of that, while its mistakes must not hit the host [README].
   `-a` is still taken and changes nothing. [the principal, 2026-12-15: "I've been using
   `devvm ls -a` pretty much exclusively now with agent machines. I think we can just make
   that behavior the default"; Werkstatt's round 141, item 399]
+  The longest name sets the width of `ls`'s first column; where this checkout has no
+  machine of its default name, `ls` and "No VM" say how to reach a listed one
+  (`-n NAME COMMAND`); Docker's report of a copy stays out of `create`'s output unless the
+  copy fails. [uellue-bot/devvm#30 ("113 yes", "114 ok I guess?"); modama-rdm/devvm#23;
+  the principal, 2026-12-15: "138 yes please go ahead!"]
 
 - **F17 Questions that confirm a step default to yes.** The questions of `setup` and
   `create` that confirm a step the person started take Enter as yes (`[Y/n]`); the end of
