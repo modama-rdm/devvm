@@ -79,6 +79,37 @@ test_ls_lists_every_machine_with_or_without_a() {
     assert_eq "$plain" "$all" "ls and ls -a"
 }
 
+# A name longer than the column keeps the columns in line (uellue-bot/devvm#30)
+test_ls_widens_the_name_column_for_a_long_name() {
+    . "$DEVVM"
+    VMS=$(printf '%s\n' a-machine-with-a-name-of-forty-letters "$DEVVM_VM_NAME")
+    virsh() { [ "$1 ${2:-}" != "list --all" ] || echo "$VMS"; }
+    vm_state() { echo "shut off"; }
+    vm_ip() { :; }
+    local out col
+    out=$(cmd_ls 2> /dev/null)
+    # BACKEND starts in the same column in the header and in every row
+    col=$(head -n 1 <<< "$out" | grep -bo BACKEND | cut -d: -f1)
+    while IFS= read -r line; do
+        assert_eq "$(grep -bo libvirt <<< "$line" | head -n 1 | cut -d: -f1)" "$col" "column of: $line"
+    done < <(tail -n +2 <<< "$out")
+}
+
+# The checkout without a machine of its default name: ls and "No VM" say how to reach a
+# listed machine by its name (uellue-bot/devvm#30, modama-rdm/devvm#23)
+test_no_vm_for_the_checkout_names_how_to_reach_another() {
+    . "$DEVVM"
+    VMS=other-branch-vm
+    virsh() { [ "$1 ${2:-}" != "list --all" ] || echo "$VMS"; return 0; }
+    vm_state() { echo "shut off"; }
+    vm_ip() { :; }
+    vm_exists() { [ "${1:-$DEVVM_VM_NAME}" = other-branch-vm ]; }
+    assert_contains "$(cmd_ls 2>&1)" "a machine listed above: $PROG -n NAME COMMAND"
+    VM_NAME_FROM=branch
+    assert_fails require_vm
+    assert_contains "$(cat "$TMP/out")" "$PROG -n NAME COMMAND"
+}
+
 test_ls_says_when_this_checkout_has_no_vm() {
     . "$DEVVM"
     VMS=other-vm

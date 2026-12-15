@@ -68,7 +68,10 @@ ctr() {
             echo "${args[-1]}" > "$c/image"
             echo created > "$c/state"
             echo 0123abcd ;;
-        cp) c=$d/c/${3%%:*}; mkdir -p "$c/seed"; cp -r "$2" "$c/seed/" ;;
+        # Docker's cp reports what it copied, as Docker 29 does
+        cp) [ ! -e "$d/fail-cp" ] || { echo "Error: no space left on device" >&2; return 1; }
+            c=$d/c/${3%%:*}; mkdir -p "$c/seed"; cp -r "$2" "$c/seed/"
+            [ "$t" != docker ] || echo "Successfully copied 3.95kB (transferred 7.17kB) to $3" ;;
         start) [ ! -e "$d/fail-start" ] || { echo "Error: start failed" >&2; return 125; }
                if [ -e "$d/exits-at-start" ]; then echo exited > "$d/c/$2/state"; else echo running > "$d/c/$2/state"; fi ;;
         logs) cat "$d/exits-at-start" ;;
@@ -879,6 +882,22 @@ test_the_seed_is_written_as_the_user() {
     # copied into the container
     assert_eq "$(stat -c %a "$TMP/ctr/podman/c/$VM/seed/user-data")" 600 "mode of user-data"
 }
+# Docker's "Successfully copied" stays out of create's output; a failed copy shows the
+# tool's words (uellue-bot/devvm#30)
+test_a_docker_create_keeps_the_copy_report_back() {
+    ctr_stub docker
+    libvirt_stub
+    . "$DEVVM" -n $VM
+    create_stubs
+    out=$(cmd_create --backend docker 2>&1) || fail "create failed: $out"
+    assert_not_contains "$out" "Successfully copied"
+    docker rm -f $VM > /dev/null
+    touch "$TMP/ctr/docker/fail-cp"
+    out=$( (cmd_create --backend docker) 2>&1) && fail "create went on: $out"
+    assert_contains "$out" "no space left on device"
+    assert_contains "$out" "Cannot copy the seed into $VM"
+}
+
 # Review 2, finding 1: a Docker create names the FORWARD policy's risk when it is not
 # DROP, and how to check when devvm cannot read it; Podman's create says nothing of it
 test_a_docker_create_names_the_forward_policy() {
