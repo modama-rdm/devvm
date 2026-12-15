@@ -1044,6 +1044,20 @@ for enrol_name in DEVVM_ENROL_REMOTE DEVVM_ENROL_COMMIT DEVVM_ENROL_SCRIPT DEVVM
     printf -v "$enrol_name" '%s' "$enrol_site"
 done
 unset enrol_name enrol_site enrol_from
+# Further keys that may log in (modama-rdm/devvm#24): from the environment, else site.env;
+# a project's file, a stored definition from a remote included, names none. create says
+# that it ignored such a line (EXTRA_PUBKEYS_IGNORED).
+EXTRA_PUBKEYS_IGNORED=''
+if grep -q "^declare -x DEVVM_SSH_EXTRA_PUBKEYS=" <<< "$saved_env"; then
+    EXTRA_PUBKEYS_ORIGIN="the environment"
+else
+    EXTRA_PUBKEYS_ORIGIN=$SITE_ENV
+    extra_site=$(site_value DEVVM_SSH_EXTRA_PUBKEYS '')
+    [ "${DEVVM_SSH_EXTRA_PUBKEYS-}" = "$extra_site" ] ||
+        EXTRA_PUBKEYS_IGNORED="devvm ignored DEVVM_SSH_EXTRA_PUBKEYS from ${PROJECT_DIR:+$PROJECT_DIR/config.env}: further keys that may log in count from $SITE_ENV or the environment only"
+    DEVVM_SSH_EXTRA_PUBKEYS=$extra_site
+    unset extra_site
+fi
 # The shared token's line as site.env has it, whatever else set or unset it: setup-dev
 # on an agent machine says that it does not use it (the owner, 2026-12-09)
 SITE_CLAUDE_TOKEN_FILE=$(site_value DEVVM_CLAUDE_TOKEN_FILE '')
@@ -1052,6 +1066,7 @@ SITE_CLAUDE_TOKEN_FILE=$(site_value DEVVM_CLAUDE_TOKEN_FILE '')
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     # shellcheck disable=SC2034  # DEVVM_ENROL_*: read by name in setup_dev_agent
     readonly DEVVM_SSH_FORWARD_AGENT DEVVM_AGENT_ACCOUNT DEVVM_AGENT_DEFAULT SITE_CLAUDE_TOKEN_FILE ENROL_IGNORED \
+        DEVVM_SSH_EXTRA_PUBKEYS EXTRA_PUBKEYS_ORIGIN EXTRA_PUBKEYS_IGNORED \
         DEVVM_ENROL_REMOTE DEVVM_ENROL_COMMIT DEVVM_ENROL_SCRIPT DEVVM_ENROL_PARAMS
 fi
 if [ -n "$REPO_ROOT" ]; then
@@ -1933,13 +1948,81 @@ vm_git() {
 
 # Placeholder substitution. The key is a single-quoted YAML scalar in the template
 # (a " #" in its comment would otherwise start a YAML comment), so ' is doubled;
-# then the sed replacement specials are escaped.
+# then the sed replacement specials are escaped. The line @SSH_EXTRA_PUBKEYS@ becomes one
+# item per key of DEVVM_SSH_EXTRA_PUBKEYS, at its indentation, or nothing; awk takes the
+# keys from its environment, which it does not unescape as it does -v.
 render() {
-    local pubkey
+    local pubkey extra
     pubkey=$(head -1 "$DEVVM_SSH_PUBKEY_FILE" | sed "s/'/''/g; s/[|&\\\\]/\\\\&/g")
+    extra=$(extra_pubkeys) || return 1
     sed -e "s|@VM_NAME@|$DEVVM_VM_NAME|g" -e "s|@VM_USER@|$DEVVM_VM_USER|g" \
         -e "s|@VM_UID@|$VM_UID|g" -e "s|@VM_GID@|$VM_GID|g" -e "s|@ADMIN_GROUP@|$(image_admin_group)|g" \
-        -e "s|@SSH_PUBKEY@|$pubkey|g" "$1"
+        -e "s|@SSH_PUBKEY@|$pubkey|g" "$1" |
+        EXTRA_KEYS=${extra//\'/\'\'} awk '
+            $1 == "@SSH_EXTRA_PUBKEYS@" {
+                match($0, /^ */); ind = substr($0, 1, RLENGTH)
+                n = split(ENVIRON["EXTRA_KEYS"], k, "\n")
+                for (i = 1; i <= n; i++) if (k[i] != "") print ind "- '\''" k[i] "'\''"
+                next
+            }
+            { print }'
+}
+
+# The keys of DEVVM_SSH_EXTRA_PUBKEYS, one per line (modama-rdm/devvm#24). Each file is
+# read as the user and must hold public keys only, one per line as ssh-keygen writes them
+# (type, key, comment); empty lines and lines starting with # are skipped. A private key,
+# a line ssh-keygen does not take as a key, or one with authorized_keys options in front
+# is refused, naming the file and line but not printing the line.
+extra_pubkeys() {   # [FILE...]: by default the files of DEVVM_SSH_EXTRA_PUBKEYS
+    local files=("$@") f content line n i
+    [ $# -gt 0 ] || read -ra files <<< "$DEVVM_SSH_EXTRA_PUBKEYS"
+    for f in "${files[@]}"; do
+        local where="in DEVVM_SSH_EXTRA_PUBKEYS (set in $EXTRA_PUBKEYS_ORIGIN)"
+        case $f in
+            /*) ;;
+            *) echo "DEVVM_SSH_EXTRA_PUBKEYS takes absolute paths of public key files, not: $(fit "$f") (set in $EXTRA_PUBKEYS_ORIGIN)" >&2; return 1 ;;
+        esac
+        if ! content=$(as_user cat -- "$f" 2> /dev/null); then
+            echo "Cannot read $f, $where" >&2
+            return 1
+        fi
+        if grep -q "PRIVATE KEY" <<< "$content"; then
+            echo "$f holds a private key, $where: name the public key (usually the same path with .pub)" >&2
+            return 1
+        fi
+        n=0 i=0
+        while IFS= read -r line; do
+            i=$((i + 1))
+            case $line in ""|"#"*) continue ;; esac
+            if ! [[ $line =~ ^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9.@-]+)\ [A-Za-z0-9+/]+=*(\ .*)?$ ]] ||
+                ! ssh-keygen -l -f - <<< "$line" > /dev/null 2>&1; then
+                echo "$f, line $i, is not a public key, $where: each line must be one as ssh-keygen writes it (type, key, comment), without options" >&2
+                return 1
+            fi
+            printf '%s\n' "$line"
+            n=$((n + 1))
+        done <<< "$content"
+        [ "$n" -gt 0 ] || { echo "$f holds no public key, $where" >&2; return 1; }
+    done
+}
+
+# Before anything is made: the further keys can be read and are public keys; a line of a
+# project's file was ignored (modama-rdm/devvm#24)
+check_extra_pubkeys() {
+    [ -z "$EXTRA_PUBKEYS_IGNORED" ] || echo "$EXTRA_PUBKEYS_IGNORED" >&2
+    extra_pubkeys > /dev/null || { echo "Nothing was made." >&2; exit 1; }
+}
+
+# What create prints about them, beside print_shares: each further key by its fingerprint
+print_extra_pubkeys() {
+    local f line
+    local -a files
+    read -ra files <<< "$DEVVM_SSH_EXTRA_PUBKEYS"
+    for f in "${files[@]}"; do
+        extra_pubkeys "$f" | ssh-keygen -l -f - | while IFS= read -r line; do
+            echo "  lets log in as well: $(vm_text "$line") (from $f)"
+        done
+    done
 }
 
 # Shared folders (virtiofs) and VM-local volumes, from DEVVM_SHARE_WORKSPACE and DEVVM_MOUNTS;
@@ -4180,6 +4263,7 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
     create_lock
     create_name_free
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
+    check_extra_pubkeys
     plan_mounts
     # -v SRC:DST[:ro] splits at ':', and a target ending in :U or :z would be read as the
     # tool's options (Podman's U chowns the source on the host): such paths are refused
@@ -4217,6 +4301,7 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
     check_limits
     echo "Creating $DEVVM_VM_NAME as a $(tool_word "$tool") container: $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory (no disk size: its files live in $(tool_word "$tool")'s storage)"
     print_shares
+    print_extra_pubkeys
     # No Docker inside a container (decision 10)
     for pkg in $DEVVM_PACKAGES; do
         case $pkg in
@@ -4489,6 +4574,7 @@ cmd_create() {
         no_domain=1
     fi
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
+    check_extra_pubkeys
     create_size
     check_limits
     # Before the download, not at virt-install's "Permission denied" after it; under
@@ -4503,6 +4589,7 @@ cmd_create() {
     echo "Creating $DEVVM_VM_NAME: $DEVVM_VCPUS vCPUs, $DEVVM_RAM_MB MB RAM, $DEVVM_DISK_GB GB disk"
     plan_mounts
     print_shares
+    print_extra_pubkeys
     local fs_opts=() i writable=() own=''
     if [ ${#FS_TAG[@]} -gt 0 ]; then
         # libvirt starts virtiofsd per share, or devvm does; both look in these places

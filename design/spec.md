@@ -98,7 +98,8 @@ nor from the environment. Its one use is in the question of `create --from`. The
 of that question are kept in `~/.config/devvm/trusted-definitions`, beside `site.env`.
 
 Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPUS`,
-`RAM_MB`, `DISK_GB`, `POOL_DIR`, `SSH_PUBKEY_FILE`, `LIBVIRT_URI`, `NETWORK`,
+`RAM_MB`, `DISK_GB`, `POOL_DIR`, `SSH_PUBKEY_FILE`, `SSH_EXTRA_PUBKEYS` (site and
+environment only, see "cloud-init"), `LIBVIRT_URI`, `NETWORK`,
 `IMAGE_*`, `PACKAGES`, `VM_USER` (`dev`), `SHARE_WORKSPACE` (1), `WORKSPACE_ROOT`
 (`/workspaces`), `VM_REPO`, `MOUNTS`, `CLAUDE_TOKEN_FILE`, `TEST_COMMAND`. See
 `defaults.env`.
@@ -384,6 +385,25 @@ decision its source; the principal's answers 74 and 76 there]
   since system ids exist in the image), groups `sudo` (on el `wheel`), `docker`, `adm`, passwordless
   `sudo`, and the public key. `adm` lets it read the cloud-init log. [c3df199, df5847c;
   `wheel`: Werkstatt's change `distros`, decision 9]
+- After the public key, the keys of `DEVVM_SSH_EXTRA_PUBKEYS`, in the same
+  `ssh_authorized_keys`, for VMs and containers alike (both render the same template).
+  [modama-rdm/devvm#24]
+  - The setting: absolute paths of public key files, separated by whitespace; files, as
+    `DEVVM_SSH_PUBKEY_FILE` is one, rather than key lines in a variable. Taken from the
+    environment if exported there, else from `site.env` (`site_value`); a value from a
+    project's `config.env` or a stored definition is not used, and `create` says so in
+    one line naming the file. Read-only once read, like the other lines of the site.
+  - Checked by `create` before anything is made (VM and container): each file is read
+    as the user; one that holds `PRIVATE KEY` is refused, as is a line that is not one
+    key as `ssh-keygen` writes it (type, key, comment; `ssh-keygen -l` must take it),
+    which also refuses `authorized_keys` options such as `command=` in front; a file
+    without a key is refused. Empty lines and lines starting with `#` are skipped. The
+    message names the file, the line number and where the setting is set, never the
+    line itself.
+  - `create` lists each further key by its fingerprint and comment, beside the shares
+    (`lets log in as well: ...`). The keys are fixed when the machine is made, as the
+    main key is; `status` does not show them, since it reads the machine, not the
+    settings, and devvm keeps no record of the keys a machine got.
 - The primary group is created in `bootcmd` with the host gid, or any gid if taken.
 - `packages` from `DEVVM_PACKAGES` (default: git, curl, ca-certificates, `@docker`).
   `@docker` stands for the family's Docker: `docker.io docker-compose docker-buildx`
@@ -1454,3 +1474,7 @@ Things the sources do not settle; the answers belong here once decided.
     next `start` (its disk data is gone). Telling it apart from one the repair removed
     needs a record of the removals, which a folder of an earlier devvm of this branch
     lacks; left as it is for now (sixth double review). Wanted?
+14. `DEVVM_SSH_EXTRA_PUBKEYS` (modama-rdm/devvm#24), on a lean: `status` does not show the
+    further keys (it would need a record of them per machine); `create` lists them. An
+    agent machine gets them too, as it gets `DEVVM_SSH_PUBKEY_FILE`'s key: the setting is
+    the site's own. Lines with `authorized_keys` options are refused rather than passed on.

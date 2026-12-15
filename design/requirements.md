@@ -95,7 +95,14 @@ free to do all of that, while its mistakes must not hit the host [README].
   theirs. [uellue-bot/devvm#36, from modama-rdm/devvm#16] `create` shows the size of the VM with where each value comes
   from, lets each be changed and asks to confirm, at a terminal; without one it takes
   and says them. The limits stay. [uellue-bot/devvm#22: the principal, 2026-12-07,
-  "ask and confirm, like werkstatt does it now. I liked that."]
+  "ask and confirm, like werkstatt does it now. I liked that."] A second exception:
+  further public keys that may log in to a machine (`DEVVM_SSH_EXTRA_PUBKEYS`, beside
+  `DEVVM_SSH_PUBKEY_FILE`) come from `site.env` or the environment only, never from a
+  project's `.devvm/` or a remote's stored definition, so that a project cannot open its
+  machines, an agent machine above all, to a key of its choice. [modama-rdm/devvm#24,
+  sk1p: "I copy (or let Claude copy) my own ssh pubkey, as I want to connect directly
+  ... So if I could put my pubkey into the devvm config instead, that would work without
+  additional friction."; the principal, 2026-12-15: "171 yes, go ahead"]
 - **F11 Development setup**: `setup-dev` copies the host's git identity, installs Claude
   Code, and optionally passes a Claude Code token so that new VMs need no login. It also
   installs the kaizen plugin, the owner's "personal collection" of skills, by default,

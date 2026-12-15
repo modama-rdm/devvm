@@ -133,6 +133,23 @@ folder (`setup` names the first folder that others cannot search, and `create` s
 there before it downloads anything). `setup` creates the
 pool or tells you how.
 
+**Further keys that may log in.** To reach the machines with `ssh` from elsewhere as
+well, for example from your laptop through the host, name more public key files in
+`DEVVM_SSH_EXTRA_PUBKEYS`, absolute paths separated by spaces:
+
+    DEVVM_SSH_EXTRA_PUBKEYS="$HOME/.ssh/laptop.pub $HOME/.ssh/automation.pub"
+
+Each file holds public keys only, one per line as `ssh-keygen` writes it; empty lines
+and lines starting with `#` are skipped. `create` puts them beside the key of
+`DEVVM_SSH_PUBKEY_FILE`, into VMs and containers, and lists each one by its fingerprint.
+It refuses a private key, a line that is not a key (also one with `authorized_keys`
+options such as `command=` in front), and a file it cannot read, and makes nothing then.
+The keys are fixed when the machine is made: a machine made before you changed the line
+keeps the keys it got. Set the line in `site.env` or in the environment; a project's
+`config.env`, and the stored definition of a machine made from a remote, cannot add keys
+(`create` says that it ignored such a line), so that a project cannot open its
+machines, an agent machine above all, to a key of its choice.
+
 ### The guest's image
 
 The VMs run Debian 13 unless you name another guest: `devvm create --image ubuntu:24.04`
@@ -875,7 +892,8 @@ For an agent machine:
 What holds against a project's files: a plain assignment in the stored definition or a
 checkout's `.devvm/` (`config.env`, `commands.sh`) cannot change the mark, its
 namespace (`META_URI`), or a line that counts from `site.env` alone
-(`DEVVM_SSH_FORWARD_AGENT`, `DEVVM_AGENT_*`, `DEVVM_ENROL_*`, the shared token's line);
+(`DEVVM_SSH_FORWARD_AGENT`, `DEVVM_AGENT_*`, `DEVVM_ENROL_*`, the shared token's line,
+`DEVVM_SSH_EXTRA_PUBKEYS`, which also counts from the environment);
 devvm stops with bash's "readonly variable" error instead, or, for the mark in
 `config.env`, does not use the value. `DEVVM_LIBVIRT_URI` in `config.env` does choose
 the libvirt: devvm reads the mark in that libvirt, refuses a VM that is marked there

@@ -1,0 +1,167 @@
+#!/bin/bash
+# Further public keys that may log in to a machine, beside DEVVM_SSH_PUBKEY_FILE's
+# (DEVVM_SSH_EXTRA_PUBKEYS, modama-rdm/devvm#24): from site.env or the environment only,
+# never from a project's config.env; each file holds public keys only.
+# shellcheck disable=SC1090,SC2030,SC2031,SC2034,SC2317  # SC2317: stubs, called indirectly
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/../lib.sh"
+
+set_site() { echo "$1" >> "$HOME/.config/devvm/site.env"; }
+
+# A key pair without passphrase at FILE (FILE and FILE.pub), with COMMENT
+make_key() {   # FILE COMMENT
+    ssh-keygen -q -t ed25519 -N '' -C "$2" -f "$1"
+}
+
+# user-data as create writes it, to $TMP/user-data
+make_user_data() {
+    [ -f "$HOSTKEY" ] || ssh-keygen -q -t ed25519 -N '' -C "host key" -f "$HOSTKEY"
+    plan_mounts
+    { render "$ROOT/cloud-init/user-data.tmpl"; user_data_extra; } > "$TMP/user-data"
+}
+
+# The keys of the user in $TMP/user-data, one per line
+authorized_keys() {
+    python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); print("\n".join(d["users"][0]["ssh_authorized_keys"]))' \
+        "$TMP/user-data"
+}
+
+test_without_the_setting_only_the_main_key() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    . "$DEVVM"
+    make_user_data
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/key.pub")"
+}
+
+test_keys_from_site_env_are_authorized_after_the_main_key() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    make_key "$TMP/laptop" "laptop it's mine"
+    make_key "$TMP/a" a
+    make_key "$TMP/b" b
+    # A file of several keys, with a comment line and an empty line
+    { echo "# two keys"; cat "$TMP/a.pub"; echo; cat "$TMP/b.pub"; } > "$TMP/two.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS='$TMP/laptop.pub $TMP/two.pub'"
+    . "$DEVVM"
+    make_user_data
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/key.pub" "$TMP/laptop.pub" "$TMP/a.pub" "$TMP/b.pub")"
+    assert_not_contains "$(cat "$TMP/user-data")" "@SSH_"
+}
+
+test_keys_from_the_environment_are_authorized() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    make_key "$TMP/laptop" laptop
+    export DEVVM_SSH_EXTRA_PUBKEYS=$TMP/laptop.pub
+    . "$DEVVM"
+    make_user_data
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/key.pub" "$TMP/laptop.pub")"
+}
+
+test_a_container_gets_the_keys_too() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    make_key "$TMP/laptop" laptop
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/laptop.pub"
+    . "$DEVVM"
+    [ -f "$HOSTKEY" ] || ssh-keygen -q -t ed25519 -N '' -C "host key" -f "$HOSTKEY"
+    plan_mounts
+    container_user_data > "$TMP/user-data"
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/key.pub" "$TMP/laptop.pub")"
+}
+
+# A checkout's .devvm/ may come from anyone who can push to the project: it names no key
+# that may log in
+test_a_projects_config_env_cannot_add_keys() {
+    make_key "$TMP/stranger" stranger
+    mkdir .devvm
+    echo "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/stranger.pub" > .devvm/config.env
+    . "$DEVVM"
+    assert_eq "$DEVVM_SSH_EXTRA_PUBKEYS" ""
+    assert_not_contains "$(render "$ROOT/cloud-init/user-data.tmpl")" stranger
+    assert_contains "$EXTRA_PUBKEYS_IGNORED" "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS from $TMP/repo/.devvm/config.env"
+}
+
+test_a_projects_config_env_cannot_replace_the_sites_keys() {
+    make_key "$TMP/laptop" laptop
+    make_key "$TMP/stranger" stranger
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/laptop.pub"
+    mkdir .devvm
+    echo "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/stranger.pub" > .devvm/config.env
+    . "$DEVVM"
+    assert_eq "$DEVVM_SSH_EXTRA_PUBKEYS" "$TMP/laptop.pub"
+}
+
+test_create_lists_the_further_keys() {
+    make_key "$TMP/laptop" "laptop key"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/laptop.pub"
+    . "$DEVVM"
+    out=$(print_extra_pubkeys)
+    assert_contains "$out" "  lets log in as well: "
+    assert_contains "$out" "$(ssh-keygen -l -f "$TMP/laptop.pub" | cut -d' ' -f2)"
+    assert_contains "$out" "laptop key"
+    assert_contains "$out" "(from $TMP/laptop.pub)"
+}
+
+test_create_lists_nothing_without_the_setting() {
+    . "$DEVVM"
+    assert_eq "$(print_extra_pubkeys)" ""
+}
+
+# Each refusal names the file and where the setting is; it never prints a private key
+refused() {   # TEXT: extra_pubkeys fails and says TEXT
+    . "$DEVVM"
+    assert_fails extra_pubkeys
+    assert_contains "$(cat "$TMP/out")" "$1"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_SSH_EXTRA_PUBKEYS"
+}
+
+test_a_private_key_is_refused() {
+    make_key "$TMP/laptop" laptop
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/laptop"
+    refused "$TMP/laptop holds a private key"
+    assert_not_contains "$(cat "$TMP/out")" "$(sed -n 2p "$TMP/laptop")"
+}
+
+test_a_file_that_holds_no_key_is_refused() {
+    echo "hello world" > "$TMP/notakey.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/notakey.pub"
+    refused "$TMP/notakey.pub, line 1, is not a public key"
+}
+
+test_a_damaged_key_is_refused() {
+    echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA laptop" > "$TMP/damaged.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/damaged.pub"
+    refused "$TMP/damaged.pub, line 1, is not a public key"
+}
+
+# Options such as command="..." belong to authorized_keys, not to a key file
+test_a_line_with_options_is_refused() {
+    make_key "$TMP/laptop" laptop
+    echo "command=\"true\" $(cat "$TMP/laptop.pub")" > "$TMP/opts.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/opts.pub"
+    refused "$TMP/opts.pub, line 1, is not a public key"
+}
+
+test_an_empty_file_is_refused() {
+    : > "$TMP/empty.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/empty.pub"
+    refused "$TMP/empty.pub holds no public key"
+}
+
+test_a_missing_file_is_refused() {
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/missing.pub"
+    refused "Cannot read $TMP/missing.pub"
+}
+
+test_a_relative_path_is_refused() {
+    make_key "$TMP/repo/laptop" laptop
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=laptop.pub"
+    refused "absolute paths"
+}
+
+test_the_setting_names_where_it_is_set() {
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/missing.pub"
+    refused "(set in $HOME/.config/devvm/site.env)"
+    export DEVVM_SSH_EXTRA_PUBKEYS=$TMP/missing.pub
+    refused "(set in the environment)"
+}
+
+run_tests
