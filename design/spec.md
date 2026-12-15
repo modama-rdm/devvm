@@ -522,7 +522,8 @@ libvirt 11.3.
   the commands that need the IP say "saved" or "paused" instead of waiting.
 - `start` of a libvirt VM that is shut off or saved starts libvirt's network first if it
   is not active, as `create` does (e.g. after a host reboot where the network has no
-  autostart), with the same message if that fails. [modama-rdm/devvm#17]
+  autostart), with the same message if that fails. `reset` does the same before the
+  revert, which boots the VM. [modama-rdm/devvm#17; `reset`: the principal, 2026-12-15]
 
 ## Snapshots and reset
 

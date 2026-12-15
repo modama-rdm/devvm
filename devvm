@@ -4066,6 +4066,8 @@ cmd_reset() {
     local offline=''
     [ "$(virsh snapshot-info "$DEVVM_VM_NAME" --snapshotname "${1:-clean}" | awk '$1 == "State:" {print $2}')" != shutoff ] ||
         offline=1
+    # The revert boots the VM, as start does (modama-rdm/devvm#17; the principal, "144 yes")
+    ensure_network
     virsh snapshot-revert "$DEVVM_VM_NAME" --snapshotname "${1:-clean}" --running > /dev/null
     if [ -n "$offline" ]; then
         echo "Reverted $DEVVM_VM_NAME to snapshot ${1:-clean}, taken while it was off; it starts, waiting for SSH ..."

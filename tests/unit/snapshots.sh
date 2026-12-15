@@ -125,6 +125,7 @@ stub_reset() {   # STATE of the snapshot (running or shutoff)
     check_shares() { :; }
     unpushed_report() { :; }
     has_managed_save() { return 1; }
+    ensure_network() { :; }   # tested in save.sh
     virsh() {
         case $1 in
             snapshot-info) printf 'Name:           clean\nDomain:         vm\nCurrent:        yes\nState:          %s\nLocation:       internal\n' "$SNAP_STATE" ;;

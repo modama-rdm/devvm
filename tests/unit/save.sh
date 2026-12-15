@@ -122,6 +122,24 @@ test_reset_discards_a_saved_state_before_the_revert() {
       "$(grep -n snapshot-revert "$TMP/calls" | cut -d: -f1)" ] || fail "removed after the revert"
 }
 
+# The revert boots the VM, as start does: an inactive network is started first
+# (modama-rdm/devvm#17; the principal, 2026-12-15: "144 yes")
+test_reset_starts_an_inactive_network_first() {
+    . "$DEVVM"
+    stub_vm "shut off"
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        case "$1" in
+            net-info) echo "$*" >> "$TMP/calls"; echo "Active:         no" ;;
+            net-start) echo "$*" >> "$TMP/calls" ;;
+            *) stub_virsh "$@" ;;
+        esac
+    }
+    cmd_reset -y > /dev/null
+    assert_eq "$(grep -E '^(net-start|snapshot-revert)' "$TMP/calls" | cut -d' ' -f1)" "net-start
+snapshot-revert"
+}
+
 test_reset_without_a_saved_state() {
     . "$DEVVM"
     stub_vm running
