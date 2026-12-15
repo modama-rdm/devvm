@@ -505,7 +505,7 @@ test_a_key_that_needs_a_passphrase_is_asked_for_once_at_a_terminal() {
     ssh() { printf '%s\n' "ssh $*" >> "$TMP/vm-commands"; }
     setup_dev --claude-token-file "$(token_file)"
     assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
-    assert_contains "$(cat "$TMP/out")" "ssh asks for it once"
+    assert_contains "$(cat "$TMP/out")" "once, for the whole setup-dev"
     local master
     master=$(grep -n 'ControlMaster=yes' "$TMP/vm-commands")
     assert_eq "$(grep -c 'ControlMaster=yes' "$TMP/vm-commands")" 1 "masters: $master"
@@ -516,7 +516,8 @@ test_a_key_that_needs_a_passphrase_is_asked_for_once_at_a_terminal() {
     local after
     after=$(sed -n "$((${master%%:*} + 1)),\$p" "$TMP/vm-commands" | grep -v '^ssh ')
     [ -n "$after" ] || fail "no connection after the master"
-    if grep -v 'ControlMaster=no -o ControlPath=' <<< "$after"; then
+    # and fails at once, without a question, should the master be gone (BatchMode)
+    if grep -v 'ControlMaster=no -o ControlPath=[^ ]* -o BatchMode=yes' <<< "$after"; then
         fail "a connection that does not go through the master"
     fi
     grep -q 'prefix=\[timeout' <<< "$after" || fail "no connection with a time limit went through it"
@@ -539,7 +540,8 @@ test_a_passphrase_not_given_at_a_terminal_sends_nothing() {
         printf '%s\n' "sshopts=[$SSH_OPTS] $*" >> "$TMP/vm-commands"
         case $* in
             *ControlMaster=yes*)
-                local path=${*##*ControlPath=}
+                local path="$*"
+                path=${path##*ControlPath=}
                 dirname "${path%% *}" > "$TMP/socketdir"
                 echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
             *BatchMode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
@@ -551,7 +553,37 @@ test_a_passphrase_not_given_at_a_terminal_sends_nothing() {
     [ "$RC" -ne 0 ] || fail "setup-dev went on without the passphrase"
     assert_contains "$(cat "$TMP/out")" "Nothing was sent"
     assert_eq "$(wc -l < "$TMP/vm-commands")" 2 "connections: $(cat "$TMP/vm-commands")"
+    [ -s "$TMP/socketdir" ] || fail "no master was tried"
     [ ! -e "$(cat "$TMP/socketdir")" ] || fail "the master's folder was left"
+}
+
+# A step that fails after the master opened: the master is still closed, its folder gone
+test_a_failing_step_after_the_passphrase_still_closes_the_connection() {
+    make_enrolment
+    enrol_site
+    stored_vm
+    load
+    stdin_is_terminal() { true; }
+    vm_ssh() {
+        local opts=()
+        while [ "${1:-}" = -o ]; do opts+=("$1" "$2"); shift 2; done
+        case "${opts[*]} $SSH_OPTS" in
+            *ControlMaster=yes*)
+                local path="${opts[*]}"
+                path=${path##*ControlPath=}
+                : > "${path%% *}"; echo "${path%% *}" > "$TMP/socket"; return 0 ;;
+            *ControlPath=*) echo "the step fails" >&2; return 3 ;;
+            *BatchMode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
+        esac
+    }
+    ssh() { printf '%s\n' "ssh $*" >> "$TMP/vm-commands"; }
+    setup_dev --claude-token-file "$(token_file)"
+    [ "$RC" -ne 0 ] || fail "setup-dev went on after a failed step"
+    [ -s "$TMP/socket" ] || fail "no master was opened: $(cat "$TMP/out")"
+    local socket
+    socket=$(cat "$TMP/socket")
+    assert_contains "$(cat "$TMP/vm-commands")" "ControlPath=$socket -O exit"
+    [ ! -e "$(dirname "$socket")" ] || fail "the master's folder was left: $(dirname "$socket")"
 }
 
 # SSH does not answer: setup-dev stops after the probe's tries, before anything is sent

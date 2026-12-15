@@ -656,7 +656,7 @@ again, at the same or another commit; the tree is then replaced. It stops before
 fetches or sends anything when one of the first three values is missing, when the commit
 is not a full id, or when the script is not an executable file of that commit.
 
-A key with a passphrase that is not loaded in ssh-agent is asked for once, at the start
+The passphrase of a key that is not loaded in ssh-agent is asked for once, at the start
 of `setup-dev`; the run's later connections reuse that connection (ssh's ControlMaster),
 which `setup-dev` closes when it ends. While it runs, other processes of your user could
 use that connection too. Without a terminal (in a script), load the key with `ssh-add`
