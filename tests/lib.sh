@@ -46,6 +46,9 @@ setup_env() {
     local v
     for v in $(compgen -v DEVVM_ || true); do unset "$v"; done
     TMP=$(mktemp -d)
+    # Searchable by others, as the folders above a pool must be for create
+    # (uellue-bot/devvm#27, point 2); mktemp makes it 0700
+    chmod o+x "$TMP"
     export HOME=$TMP/home
     mkdir -p "$HOME/.config/devvm" "$TMP/pool" "$TMP/repo"
     ssh-keygen -q -t ed25519 -N '' -C test -f "$TMP/key"

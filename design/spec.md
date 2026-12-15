@@ -97,8 +97,8 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
 - Name: `-n VM`, else `DEVVM_VM_NAME` exported in the environment, else the name `devvm
   use` set for the checkout, else `DEVVM_VM_NAME` from the settings, else
   `<prefix><branch>` with every character other than `[A-Za-z0-9]` replaced by `-`. A
-  detached HEAD or no repository gives no default; only usage, `ls` and `use` work then
-  [4ba05da]: a fixed fallback such as `modama-HEAD` would be shared by every detached
+  detached HEAD or no repository gives no default; only usage (also by `-h`, `--help`
+  and `help`, uellue-bot/devvm#27), `ls`, `use` and `images` work then [4ba05da]: a fixed fallback such as `modama-HEAD` would be shared by every detached
   checkout.
 - `use` is for a VM that outlives its branch (user, 2026-11-04: a series of branches in
   one checkout, one VM). The name is a file `devvm-vm` in the checkout's own git
@@ -972,7 +972,11 @@ decision record.
   from `/`: the first one others cannot search (a home folder of mode 0700) is named in
   a warning, with the two ways out (`chmod o+x` on it, or a pool outside the home
   folder); without that, qemu fails at the first `create` with a permission error.
-  [uellue-bot/devvm#10, trial of 2026-12-01]
+  [uellue-bot/devvm#10, trial of 2026-12-01] `create` on `qemu:///system` makes the same
+  walk, the pool included, after the size and before the network and the base image's
+  download, and stops with the same lines; a folder with an ACL (`ls -ld` shows a `+`)
+  is not judged, as virt-manager grants the QEMU user search that way.
+  [uellue-bot/devvm#27, point 2: `setup` warned, `create` downloaded 325 MB, then failed]
 - Without root, the user must be in the `libvirt` group; otherwise devvm prints how to
   join it (or to log in again if the group was added after login). Usage text needs no
   group.

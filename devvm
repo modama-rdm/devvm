@@ -77,6 +77,28 @@ host_install_line() {
 qemu_user() {
     if [ "$(host_family)" = el ]; then echo qemu; else echo libvirt-qemu; fi
 }
+# Says, starting with WORD, that the QEMU user cannot reach POOL, and returns 0, where one
+# of the folders from / down to POOL cannot be searched by others: setup warns
+# [uellue-bot/devvm#10], create stops before its download [uellue-bot/devvm#27, point 2].
+# A folder with an ACL (ls -ld shows a + after the mode) is not judged: virt-manager
+# grants the QEMU user search that way.
+pool_unreachable() {   # POOL WORD
+    local dir='' part parts mode
+    IFS=/ read -ra parts <<< "$1"
+    for part in "${parts[@]}"; do
+        [ -n "$part" ] || continue
+        dir=$dir/$part
+        [ -d "$dir" ] || return 1
+        mode=$(stat -c %a "$dir")
+        if [ $(( 0$mode & 1 )) -eq 0 ] && [[ $(ls -ld "$dir") != ??????????+* ]]; then
+            echo "$2: $(qemu_user) cannot reach $1: others cannot search $dir (mode $mode)." >&2
+            echo "Either run: chmod o+x $dir" >&2
+            echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
+            return 0
+        fi
+    done
+    return 1
+}
 # With SELinux enforcing, a pool outside /var/lib/libvirt/images needs the label
 # virt_image_t (libvirt's documentation, drvqemu.html; research of the change "distros")
 selinux_pool_hint() {   # POOL
@@ -510,21 +532,8 @@ cmd_setup() {
     fi
     if [ -z "$no_libvirt" ]; then
         chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
-        # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
-        # the first one others cannot search
-        local dir='' parts
-        IFS=/ read -ra parts <<< "$pool"
-        for f in "${parts[@]}"; do
-            [ -n "$f" ] || continue
-            dir=$dir/$f
-            [ "$dir" = "$pool" ] && break
-            if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
-                echo "Warning: $(qemu_user) cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
-                echo "Either run: chmod o+x $dir" >&2
-                echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
-                break
-            fi
-        done
+        # ... and every folder above it, e.g. a home folder of mode 0700
+        pool_unreachable "$pool" Warning || true
         selinux_pool_hint "$pool"
     fi
     as_user mkdir -p "$(dirname "$SITE_ENV")"
@@ -1047,7 +1056,7 @@ else
     DEVVM_VM_NAME=$(branch_vm)
     if [ -z "$DEVVM_VM_NAME" ]; then
         case "${1:-}" in
-            ""|ls|use|images) ;;
+            ""|-h|--help|help|ls|use|images) ;;   # help: uellue-bot/devvm#27, point 1
             *)
                 if [ -n "$FROM_CREATE" ]; then
                     echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
@@ -3534,6 +3543,12 @@ cmd_create() {
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
     create_size
     check_limits
+    # Before the download, not at virt-install's "Permission denied" after it; under
+    # qemu:///session QEMU runs as the user [uellue-bot/devvm#27, point 2]
+    if [ "$DEVVM_LIBVIRT_URI" = qemu:///system ] && pool_unreachable "$DEVVM_POOL_DIR" Error; then
+        echo "Nothing was made." >&2
+        exit 1
+    fi
     ensure_network
     local osinfo
     osinfo=$(image_osinfo)
