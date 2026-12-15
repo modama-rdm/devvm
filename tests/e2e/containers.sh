@@ -56,8 +56,7 @@ EOF
     git_q add -A
     git_q commit -q -m project
 
-    eval "$(ssh-agent -s)" > /dev/null
-    ssh-add -q "$TMP/key"
+    key_to_agent
     # shellcheck disable=SC2064  # expanded now
     trap "
         \"$DEVVM\" destroy -y > /dev/null 2>&1 || true
@@ -105,6 +104,7 @@ EOF
         step "setup-dev (E90)"
         "$DEVVM" setup-dev < /dev/null > "$TMP/setup-dev.log" 2>&1 || fail "setup-dev: $(tail -n 20 "$TMP/setup-dev.log")"
         "$DEVVM" ssh 'claude --version' > /dev/null || fail "no claude after setup-dev"
+        without_agent_at_a_terminal
     fi
 
     step "a shared folder and a volume: files of the host user (E91)"
@@ -175,8 +175,7 @@ EOF
     chmod +x .devvm/provision.sh
     git_q add -A
     git_q commit -q -m project
-    eval "$(ssh-agent -s)" > /dev/null
-    ssh-add -q "$TMP/key"
+    key_to_agent
     # shellcheck disable=SC2064  # expanded now
     trap "
         \"$DEVVM\" destroy -y > /dev/null 2>&1 || true
@@ -218,8 +217,7 @@ test_podman_agent_machine() {
     git_q -C "$TMP/src" commit -q -m definition
     git_q clone -q --bare "$TMP/src" "$TMP/src.git"
     echo DEVVM_SSH_FORWARD_AGENT=1 >> "$HOME/.config/devvm/site.env"
-    eval "$(ssh-agent -s)" > /dev/null
-    ssh-add -q "$TMP/key"
+    key_to_agent
     # shellcheck disable=SC2064  # expanded now
     trap "
         \"$DEVVM\" -n '$name' destroy -y > /dev/null 2>&1 || true

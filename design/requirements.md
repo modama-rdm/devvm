@@ -262,6 +262,12 @@ From the owner, in the sessions [S]:
   side effects, and once before handing over", and CI "not on push, but on PR". The
   private-data check is a copy of Werkstatt's until Werkstatt's project check replaces it
   (uellue-bot/werkstatt#86). [owner, 2026-12-09]
+- Test with an SSH key that needs a passphrase: the tests' key has one, and the e2e tests
+  run `ssh`, `wait` and `setup-dev` without ssh-agent at a pseudo terminal, each within a
+  time limit and asking at most once. ("Test always with an SSH key that needs a
+  passphrase. Recurring issue from testing to real host where the ssh passphrase prompt
+  messes things up", uellue-bot/werkstatt#114; Werkstatt's round 141, item 398)
+  [owner, 2026-12-15]
 
 ## Operating conditions
 
