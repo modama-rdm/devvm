@@ -56,7 +56,8 @@ key_to_agent() {
 at_a_terminal_without_agent() {   # SECONDS COMMAND [ARG...]
     local limit=$1
     shift
-    env -u SSH_AUTH_SOCK -u SSH_AGENT_PID python3 -I "$ROOT/tests/pty_drive.py" "$limit" \
+    # Without an agent and without SSH_ASKPASS: ssh asks at the terminal, as for a person
+    env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u SSH_ASKPASS -u SSH_ASKPASS_REQUIRE python3 -I "$ROOT/tests/pty_drive.py" "$limit" \
         "$TEST_KEY_PASSPHRASE" "$@" > "$TMP/pty.out" 2> "$TMP/pty.status" || true
 }
 

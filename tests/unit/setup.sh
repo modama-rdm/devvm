@@ -16,7 +16,7 @@ test_setup_names_the_folder_above_the_pool_that_others_cannot_search() {
     chmod o+x "$TMP"
     mkdir -m 700 "$TMP/private"
     rm "$HOME/.config/devvm/site.env"
-    out=$(printf '%s\n%s\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_contains "$out" "$TMP/private"
     assert_contains "$out" "chmod o+x $TMP/private"
     assert_contains "$out" "outside the home folder"
@@ -34,7 +34,7 @@ test_setup_names_the_qemu_user_and_selinux_lines_of_the_family() {
     OS_RELEASE=$TMP/os-release
     printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
     getenforce() { echo Enforcing; }
-    out=$(printf '%s\n%s\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_contains "$out" "traversable (x) by the qemu user"
     assert_contains "$out" "qemu cannot reach $TMP/private/pool"
     assert_contains "$out" "sudo semanage fcontext -a -t virt_image_t '$TMP/private/pool(/.*)?'"
@@ -43,7 +43,7 @@ test_setup_names_the_qemu_user_and_selinux_lines_of_the_family() {
     printf 'ID=debian\n' > "$OS_RELEASE"
     getenforce() { return 127; }
     rm -f "$HOME/.config/devvm/site.env"
-    out=$(printf '%s\n%s\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "$TMP/private/pool" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_contains "$out" "libvirt-qemu cannot reach"
     assert_not_contains "$out" "semanage"
     # The default pool carries the label already
@@ -58,7 +58,7 @@ test_setup_says_nothing_when_the_path_to_the_pool_is_searchable() {
     missing_packages() { :; }
     chmod o+x "$TMP"
     rm "$HOME/.config/devvm/site.env"
-    out=$(printf '%s\n%s\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_not_contains "$out" "chmod o+x"
 }
 
@@ -103,7 +103,7 @@ test_setup_without_libvirt_goes_on_where_a_container_tool_is_installed() {
     rm "$SITE_ENV"
     missing_packages() { echo virsh; }
     container_tool_installed() { :; }
-    out=$(printf '%s\n%s\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_contains "$out" "only for VMs"
     assert_not_contains "$out" "did not complete"
     [ -f "$SITE_ENV" ] || fail "site.env was not written: $out"
@@ -120,7 +120,7 @@ test_setup_without_libvirt_offers_a_pool_outside_libvirts_folders() {
     container_tool_installed() { :; }
     virsh() { touch "$TMP/virsh-asked"; return 1; }
     id() { if [ "${1:-}" = -nG ]; then echo users; else command id "$@"; fi; }
-    out=$(printf '%s\n%s\n' "" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_not_contains "$out" "/var/lib/libvirt"
     # The QEMU user's lines, not its bare name: on Rocky that is "qemu", as in "qemu-img"
     assert_not_contains "$out" "by the $(qemu_user) user"
@@ -142,7 +142,7 @@ test_setup_names_how_to_start_libvirt_that_is_not_running() {
     printf 'ID="rocky"\nID_LIKE="rhel centos fedora"\n' > "$OS_RELEASE"
     missing_packages() { :; }
     virsh() { echo "error: Failed to connect socket to '/var/run/libvirt/virtqemud-sock': No such file or directory" >&2; return 1; }
-    out=$(printf '%s\n%s\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    out=$(printf '%s\n%s\n\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_contains "$out" "    sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket"
     [ -f "$SITE_ENV" ] || fail "site.env was not written: $out"
 }
@@ -176,6 +176,17 @@ test_a_first_run_with_an_empty_answer_makes_agent_machines_the_default() {
     assert_contains "$(cat "$TMP/out")" "agent machines by default? [Y/n]"
     grep -qx "DEVVM_AGENT_DEFAULT='1'" "$(site)" || fail "empty answer: $(cat "$(site)")"
     grep -qx "DEVVM_AGENT_ACCOUNT='egg-bot'" "$(site)" || fail "no account line: $(cat "$(site)")"
+}
+
+# The end of the input is no answer: a first setup stops there and writes nothing (review
+# of uellue-bot/werkstatt#114's branch, finding 2)
+test_a_first_run_stops_at_the_end_of_the_input_at_the_agent_question() {
+    chmod o+x "$TMP"
+    rm "$(site)"
+    setup_with "$TMP/pool" "$TMP/key.pub"
+    [ "$RC" != 0 ] || fail "setup went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "did not complete: the input ended at the question about agent machines"
+    [ ! -e "$(site)" ] || fail "site.env was written: $(cat "$(site)")"
 }
 
 # On a later run Enter keeps what site.env says, also a no

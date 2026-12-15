@@ -49,7 +49,8 @@ def main():
                 prompts += 1
                 os.write(fd, passphrase + b"\n")
                 seen = seen[seen.index(PROMPT) + len(PROMPT):]
-            seen = seen[-200:]
+            # Enough for a prompt with a long key path, split across reads
+            seen = seen[-4096:]
     if rc is None:
         _, status = os.waitpid(pid, 0)
         rc = os.waitstatus_to_exitcode(status)

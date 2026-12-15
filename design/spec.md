@@ -35,8 +35,8 @@ project cannot raise them; `create` refuses a larger VM. [00393ca]
 
 `devvm setup` asks, in this order: the pool directory, the public key, whether VMs are
 agent machines by default (`[Y/n]` on a first run, where Enter means yes; on a later run
-Enter keeps what `site.env` says, also where it has no line [Werkstatt's round 141: 395,
-398]; written as `DEVVM_AGENT_DEFAULT='1'` or `'0'` under a
+Enter keeps what `site.env` says, also where it has no line; the end of the input there
+stops setup without writing [Werkstatt's round 141: 395, 398]; written as `DEVVM_AGENT_DEFAULT='1'` or `'0'` under a
 comment that names `--no-agent`), and only after a yes the agent account's login
 (`DEVVM_AGENT_ACCOUNT`; letters, digits, inner hyphens; empty: no line). It asks
 nothing about `DEVVM_SSH_FORWARD_AGENT` (forwarding is discouraged, and a question
