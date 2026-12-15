@@ -1506,9 +1506,10 @@ named after the branch, unless set with: $PROG use VM
                     setup-dev passes every checkout to the enrolment
 
   For VMs created with DEVVM_SHARE_WORKSPACE=0:
-  push [REF]        push REF (default: the branch checked out here) from the host
+  push [--force] [REF]
+                    push REF (default: the branch checked out here) from the host
                     repository to the VM's checkout ~/${DEVVM_VM_REPO:-REPO}; origin/BRANCH
-                    becomes branch BRANCH in the VM
+                    becomes branch BRANCH in the VM; --force overwrites the VM's branch
   fetch             fetch the VM's branches into the host as ${DEVVM_VM_NAME:-VM}/*
 EOF
     if [ -n "$PROJECT_USAGE" ]; then
@@ -4509,7 +4510,18 @@ require_unshared() {
 }
 
 cmd_push() {
-    local ref=${1:-} branch ip new b r
+    local ref='' force=() refs=() a branch ip new b r
+    # --force: the VM's branch is overwritten after an amend or rebase, as by git push
+    # --force; the old commit stays in the reflog of the VM's checkout [modama-rdm/devvm#21]
+    for a; do
+        case $a in
+            --force) force=(--force) ;;
+            -*) echo "Unknown option $a (see: $PROG)" >&2; exit 1 ;;
+            *) refs+=("$a") ;;
+        esac
+    done
+    [ "${#refs[@]}" -le 1 ] || { echo "push takes at most one ref, got: ${refs[*]}" >&2; exit 1; }
+    ref=${refs[0]:-}
     require_unshared push
     require_repo
     [ -n "$ref" ] || ref=$(current_branch)
@@ -4528,10 +4540,11 @@ cmd_push() {
     new=$(vm_ssh "{ test -d $r/.git || { git init -q -b $b $r &&
         git -C $r config receive.denyCurrentBranch updateInstead; }; } &&
         { git -C $r rev-parse -q --verify HEAD > /dev/null || echo new; }")
-    vm_git push "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "$ref:refs/heads/$branch" || {
+    vm_git push "${force[@]}" "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "$ref:refs/heads/$branch" || {
         local rc=$?
         echo "If git rejected the push because the VM's branch has commits that are not here:" >&2
         echo "get them with: $(prog_for_vm) fetch (they arrive as $DEVVM_VM_NAME/$branch), merge or rebase, push again." >&2
+        [ ${#force[@]} -gt 0 ] || echo "To overwrite the VM's branch instead: $(prog_for_vm) push --force" >&2
         exit "$rc"
     }
     if [ "$new" = new ]; then
@@ -5312,8 +5325,7 @@ case "${1:-}" in
     destroy) shift; cmd_destroy "$@" ;;
     prune) no_args prune "${@:2}"; cmd_prune ;;
     images) shift; cmd_images "$@" ;;
-    push) shift; [ $# -le 1 ] || { echo "push takes at most one ref, got: $*" >&2; exit 1; }
-          require_vm; cmd_push "$@" ;;
+    push) shift; require_vm; cmd_push "$@" ;;
     fetch) no_args fetch "${@:2}"; require_vm; cmd_fetch ;;
     cp) shift; cmd_cp "$@" ;;
     test) shift; cmd_test "$@" ;;

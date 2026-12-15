@@ -25,6 +25,30 @@ test_rejected_push_names_fetch() {
     [ "$rc" -ne 0 ] || fail "expected push to fail"
     assert_contains "$(cat "$TMP/out")" "rejected"
     assert_contains "$(cat "$TMP/out")" "$PROG fetch"
+    assert_contains "$(cat "$TMP/out")" "$PROG push --force"
+}
+
+# --force overwrites the VM's branch after an amend or rebase on the host, as git push
+# --force does; without it git refuses [modama-rdm/devvm#21]
+test_push_force_passes_the_force_to_git() {
+    . "$DEVVM"
+    stub_vm
+    vm_ssh() { :; }
+    vm_git() { echo "git $*"; }
+    assert_eq "$(cmd_push --force)" "git push --force dev@192.0.2.1:repo main:refs/heads/main"
+    assert_eq "$(cmd_push main --force)" "git push --force dev@192.0.2.1:repo main:refs/heads/main"
+    assert_eq "$(cmd_push main)" "git push dev@192.0.2.1:repo main:refs/heads/main"
+}
+
+test_push_refuses_other_options_and_a_second_ref() {
+    . "$DEVVM"
+    stub_vm
+    vm_ssh() { :; }
+    vm_git() { echo "git $*"; }
+    assert_fails cmd_push --forse
+    assert_contains "$(cat "$TMP/out")" "Unknown option --forse"
+    assert_fails cmd_push main other
+    assert_contains "$(cat "$TMP/out")" "push takes at most one ref, got: main other"
 }
 
 test_fetch_without_a_checkout_in_the_vm_says_so() {

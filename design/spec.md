@@ -589,6 +589,11 @@ checkout `~/<repository name>`. [uellue-bot/devvm#3]
   until it has a commit it counts as new, and the push that gives it one also
   initialises the submodules from their URLs, so an interrupted first push is
   completed by the next. [4ba05da]
+- `push --force [REF]` passes `--force` to git's push, so that the VM's branch can be
+  updated after an amend or rebase on the host [modama-rdm/devvm#21]. No question: the
+  option is the person's choice, as in git; the VM's checkout keeps the old commit in
+  its reflog, and `updateInstead` still refuses a checked-out branch whose working tree
+  is not clean. A rejected push without it names `--force` beside `fetch`.
 - `fetch`: the VM's branches into `refs/remotes/<vm>/*` on the host.
 - Commits travel through the host repository, so the VM never holds upstream
   credentials. Both refuse on a shared VM, and on a VM made with `create --from`, which
@@ -1034,7 +1039,8 @@ names `create`; `start` on a running VM says "already running"; the help lists
 From the trial of 2026-12-01 [uellue-bot/devvm#10]: a hint that names a command for the
 VM spells `-n NAME` when the name came from `-n` or the environment (`create`'s,
 `next_steps`' and `setup-dev`'s), because the VM of the checkout is another one then.
-A rejected `push` (also the one inside `test`) adds a line that names `fetch`; `fetch`
+A rejected `push` (also the one inside `test`) adds a line that names `fetch`, and one
+that names `push --force` [modama-rdm/devvm#21]; `fetch`
 looks for the checkout in the VM first and says there is none yet, with `push` as the
 way to make it, instead of git's "does not appear to be a git repository".
 

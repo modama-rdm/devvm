@@ -346,6 +346,7 @@ SSH (`DEVVM_VM_REPO` defaults to the repository name):
 ```
 devvm push                        # the branch checked out here -> same branch in the VM
 devvm push origin/master          # after git fetch: upstream master -> branch master
+devvm push --force                # after an amend or rebase here: overwrite the VM's branch
 devvm fetch                       # VM branches -> <vm-name>/* on the host
 git push origin myproject-feature-a/my-feature:my-feature   # on the host, then open the MR
 ```
@@ -355,7 +356,9 @@ their URLs. Later pushes of other branches only create them; check them out in t
 as usual. Pushing to the branch that is checked out in the VM updates its working tree
 if that is clean, and is refused otherwise; a push that is not a fast-forward is refused
 as well, and devvm then names `devvm fetch`: fetch the VM's commits, merge or rebase,
-push again. `fetch` before the first push says that the VM has no checkout yet.
+push again. `push --force` overwrites the VM's branch instead, as `git push --force`
+does; commits that were only there stay in the reflog of the VM's checkout
+(`git reflog BRANCH` in the VM). `fetch` before the first push says that the VM has no checkout yet.
 
 SSH to the VM is verified, not trust-on-first-use: `create` generates an ed25519 host
 key in `DEVVM_POOL_DIR` and hands it to cloud-init, and all connections check against it
