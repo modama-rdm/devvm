@@ -65,6 +65,25 @@ test_start_of_a_vm_that_was_shut_off_leaves_the_clock() {
     assert_not_contains "$(cat "$TMP/calls")" "sudo date"
 }
 
+# libvirt's network "default" is not active, e.g. after a host reboot without autostart:
+# start starts it, as create does, instead of failing with virsh's "network 'default' is
+# not active" [modama-rdm/devvm#17]
+test_start_starts_an_inactive_network_first() {
+    . "$DEVVM"
+    stub_vm "shut off"
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        case "$1" in
+            net-info) echo "$*" >> "$TMP/calls"; echo "Active:         no" ;;
+            net-start) echo "$*" >> "$TMP/calls" ;;
+            *) stub_virsh "$@" ;;
+        esac
+    }
+    assert_contains "$(cmd_start)" "Started $DEVVM_VM_NAME"
+    assert_eq "$(grep -E '^(net-start|start)' "$TMP/calls")" "net-start $DEVVM_NETWORK
+start $DEVVM_VM_NAME"
+}
+
 test_save_a_vm_that_is_shut_off() {
     . "$DEVVM"
     stub_vm "shut off"

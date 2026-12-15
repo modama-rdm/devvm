@@ -2306,7 +2306,8 @@ prog_for_vm() {
     esac
 }
 
-# The VM's network must be running before a disk is made for the VM. libvirt's own
+# The VM's network must be running before a disk is made for the VM, and before start
+# boots it [modama-rdm/devvm#17]. libvirt's own
 # message says why not; the usual reason is a host that is itself on the network's subnet.
 ensure_network() {
     local err info
@@ -4233,6 +4234,7 @@ cmd_start() {
         *) echo "$DEVVM_VM_NAME is $state, not shut off"; return ;;
     esac
     check_shares start
+    ensure_network   # not active after a host reboot without autostart [modama-rdm/devvm#17]
     virsh start "$DEVVM_VM_NAME" > /dev/null
     if [ "$state" = saved ]; then
         echo "Restored $DEVVM_VM_NAME from its saved state, waiting for SSH ..."
