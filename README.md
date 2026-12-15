@@ -223,11 +223,18 @@ host user, so files keep their owner on both sides; files that containers create
 root or other users keep those owners on the host, as with Docker on the host. Commits
 made in the VM are commits in the host repository, and `push`/`fetch` are not needed.
 
-A linked worktree's `.git` file points to the main repository's git directory by its
-absolute host path, so that directory is shared as well, at that path. Its submodules
-point to it by a relative path, so the VM also gets a symlink to it where that path leads
-from the checkout in the VM (`/workspaces/<main checkout>/.git` for a worktree next to the
-main checkout); nothing is created where something exists already. git in the VM is
+In a linked worktree (`git worktree add`), the `.git` file names a folder in the main
+repository's git directory by its absolute path on the host, for example
+`gitdir: /home/me/src/project/.git/worktrees/wt`. So that git in the VM finds it,
+`create` also shares the main repository's git directory with the VM, under the same
+absolute path: `/home/me/src/project/.git` in the VM too.
+
+The worktree's submodules name that directory by a relative path instead: for a
+worktree `wt` next to `project` with a submodule `lib`, `lib/.git` says
+`gitdir: ../../project/.git/worktrees/wt/modules/lib`, which in the VM starts from
+`/workspaces/wt/lib`. So `create` also puts a symlink where that relative path leads in
+the VM (`/workspaces/project/.git` for a worktree next to the main checkout), pointing
+to the shared directory; it creates nothing where something exists already. git in the VM is
 set up not to prune the other worktrees of the repository, whose folders it does not
 see (`gc.worktreePruneExpire=never`); avoid `git worktree prune` in the VM.
 
