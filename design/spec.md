@@ -194,8 +194,9 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    Right after the list of shares, a writable one gets a warning (N10): "Warning: root
    in the VM can leave a program in FOLDER[, FOLDER] that runs as root on this host
    (setuid; libvirt runs virtiofsd as root without mapping ids). DEVVM_SHARE_WORKSPACE=0
-   or read-only folders avoid it"; `start` says the same for the writable shares in the
-   VM's definition. No `<idmap>`: virtiofsd 1.13.2 refuses `--uid-map` when libvirt
+   or read-only folders avoid it"; `start` and `reset` say the same for the writable
+   shares in the VM's definition; once per command (create may restart the VM), and
+   only on `qemu:///system`. No `<idmap>`: virtiofsd 1.13.2 refuses `--uid-map` when libvirt
    runs it as root ("uid_map can only be used by unprivileged user"), and libvirt passes
    no `--translate-uid`; tried with libvirt 11.3.0 on 2026-12-15.
    One `virt-install` at a time per pool (`flock` on `<pool>/virt-install.lock`, held
@@ -972,7 +973,14 @@ decision record.
   before N10), with re-creating as the way out, and starts it; `status` flags it
   (`Unsafe:`) [the principal, 2026-12-15: "168 warn"].
   Rootless Podman needs nothing more: with `--userns=keep-id` root of the machine is
-  the first subordinate id of the user (probe of 2026-12-15).
+  the first subordinate id of the user (probe of 2026-12-15). Podman whose `podman info
+  --format '{{.Host.Security.Rootless}}'` is not `true` (devvm run as root) is treated
+  as Docker, with "rootless Podman (devvm as your user, not as root)" as the way on
+  (review of the branch, M1). Where `docker info` or `podman info` fails, create refuses
+  and start and status say that devvm could not ask the tool (review, L4).
+  Docker makes the submounts of a read-only folder read-only only as a best effort, and
+  only on Linux 5.12 or later (Docker's docs, "Bind mounts", read 2026-12-15); `-v`
+  cannot set `bind-recursive`, so devvm says so in the README instead (review, L3).
 - **Interrupted create** (hallway test of 2026-12-12): until the container's first start,
   Ctrl-C (INT, TERM, HUP) runs create's clean-up, which removes the container and the
   Docker network; after it, the machine provisions on by itself, and create says so with

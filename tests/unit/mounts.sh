@@ -161,6 +161,24 @@ test_start_warns_about_writable_shared_folders() {
     assert_contains "$out" "Warning: root in the VM can leave a program in $TMP/repo that runs as root on this host"
     assert_not_contains "$out" "$TMP/data that runs"
     assert_contains "$(cat "$TMP/calls")" "start repo-main"
+    # Review NIT 8: reset says it too, as libvirt restarts virtiofsd for the revert
+    out=$(cmd_reset -y 2>&1) || fail "reset failed: $out"
+    assert_contains "$out" "Warning: root in the VM can leave a program in $TMP/repo that runs as root on this host"
+    # Once per run: create, which may restart the VM, warns once
+    out=$(warn_writable_shares "$TMP/repo" 2>&1; cmd_start 2>&1)
+    assert_eq "$(grep -c 'Warning: root in the VM' <<< "$out")" 1 "warnings in one run"
+}
+
+# Review NIT 7: a session libvirt runs virtiofsd as the user: no warning
+test_a_session_libvirt_does_not_warn() {
+    mkdir "$TMP/data"
+    . "$DEVVM"
+    stub_vm_with_shares
+    await_ssh() { :; }
+    ensure_network() { :; }
+    DEVVM_LIBVIRT_URI=qemu:///session
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$out" "Warning: root in the VM"
 }
 
 test_variables_in_mounts() {

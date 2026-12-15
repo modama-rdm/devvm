@@ -132,11 +132,17 @@ EOF
         assert_eq "$u" "$(id -u):$(id -g)" "owner on the host"
     fi
 
-    step "root in the machine leaves no file of root's in the shared folder (N10)"
-    "$DEVVM" ssh 'sudo sh -c "cp /bin/sh /data/suid-sh && chown 0:0 /data/suid-sh && chmod 4755 /data/suid-sh"' || true
-    no_setuid_root "$TMP/data/suid-sh"
-    [ "$tool" = docker ] || [ -e "$TMP/data/suid-sh" ] || fail "root in a Podman machine cannot write the shared folder"
-    "$DEVVM" ssh 'sudo rm -f /data/suid-sh' || true
+    if [ "$tool" = podman ]; then
+        step "root in the machine leaves no file of root's in the shared folder (N10)"
+        "$DEVVM" ssh 'sudo sh -c "cp /bin/sh /data/suid-sh && chown 0:0 /data/suid-sh && chmod 4755 /data/suid-sh"'
+        [ -e "$TMP/data/suid-sh" ] || fail "root in a Podman machine cannot write the shared folder"
+        no_setuid_root "$TMP/data/suid-sh"
+        "$DEVVM" ssh 'sudo rm -f /data/suid-sh'
+    else
+        step "root in the machine cannot write the read-only shared folder (N10)"
+        ! "$DEVVM" ssh 'sudo touch /data/by-root' 2> /dev/null || fail "root in a Docker machine wrote the read-only folder"
+        [ ! -e "$TMP/data/by-root" ] || fail "a file of root's appeared in the read-only folder"
+    fi
 
     step "cp in and out"
     echo hello > "$TMP/in.txt"
