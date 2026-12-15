@@ -100,9 +100,14 @@ free to do all of that, while its mistakes must not hit the host [README].
   Code, and optionally passes a Claude Code token so that new VMs need no login. It also
   installs the kaizen plugin, the owner's "personal collection" of skills, by default,
   and the tools for terminal screenshots its hallway test needs, and the two companions
-  kaizen recommends, Matt Pocock's skills and OpenSpec, without an opt-out ("let's push
-  it on people a bit unless they complain") [owner, 2026-11-06]. The token exists
+  kaizen recommends, Matt Pocock's skills and OpenSpec ("let's push it on people a bit
+  unless they complain") [owner, 2026-11-06]. The token exists
   because "logging in to claude over and over again was annoying". [be74a09, fab53b7, #1, S]
+  Each of these parts can be left out, or chosen alone, with one list in `--parts` or
+  `DEVVM_SETUP_DEV_PARTS`; the default stays all parts, none is off by default. This lifts
+  the "without an opt-out" of 2026-11-06 for every part, the plugins included: a user
+  asked for the git identity alone [modama-rdm/devvm#16, uellue-bot/devvm#39, candidate A
+  of its proposal; the principal, 2026-12-15: "I like optionA, let's run with that!"].
   On an agent machine (F15) `setup-dev` instead runs the enrolment that the site names in
   `site.env`, at a full commit id, through a fixed interface, with no git identity and
   no installs of its own; the Claude token is the machine's own, named on the command,

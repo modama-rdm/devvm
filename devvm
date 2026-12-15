@@ -1535,10 +1535,14 @@ named after the branch, unless set with: $PROG use VM
   prune             delete base images that no VM disk and no current setting uses, and
                     that were not downloaded or used in the last 7 days; and devvm's
                     container images that no container uses
-  setup-dev         copy the host's git identity and install Claude Code in the VM, with
+  setup-dev [--parts LIST]
+                    copy the host's git identity and install Claude Code in the VM, with
                     the kaizen plugin (uellue/skills), its companions Matt Pocock's skills
                     and OpenSpec (with Node.js), and the tools for terminal screenshots
-                    (xvfb, xterm, xdotool, imagemagick)
+                    (xvfb, xterm, xdotool, imagemagick); LIST (comma-separated, after
+                    DEVVM_SETUP_DEV_PARTS) chooses of the parts git, screenshots, claude,
+                    kaizen, mattpocock, openspec: -NAME leaves one out, +NAME adds one, and
+                    a NAME without a sign means only the parts named (--parts git)
   setup-dev [--claude-token-file FILE] [--enrol-remote R] [--enrol-commit ID]
             [--enrol-script PATH] [--enrol-params FILE]
                     on an agent machine instead: run the site's enrolment in the VM, with
@@ -5450,8 +5454,108 @@ enrol_ssh() {   # SECONDS COMMAND
     return "$rc"
 }
 
+# The parts of guest/setup-dev.sh in an ordinary VM, in the order it installs them, and
+# the part each plugin needs (uellue-bot/devvm#39, candidate A; the principal, 2026-12-15)
+SETUP_DEV_ALL=(git screenshots claude kaizen mattpocock openspec)
+declare -gA SETUP_DEV_NEEDS=([kaizen]=claude [mattpocock]=claude)
+
+# The set of parts from the list of DEVVM_SETUP_DEV_PARTS, then the list of --parts, each
+# comma-separated and read left to right: -NAME removes, +NAME adds, and a list with a
+# NAME without a sign starts from nothing; default and all name the sets. After each list,
+# a plugin whose claude the list removed goes too, and one that lacks claude otherwise
+# brings it; a list that names a plugin and removes claude stops. Sets SETUP_DEV_SET
+# (comma-separated, in the order above) and SETUP_DEV_NOTES (lines saying what went or
+# came with claude).
+setup_dev_parts() {   # VARIABLE_LIST OPTION_LIST
+    local -A in=() added=() removed=() gone=()
+    local list item name p need fresh items=() names=() went=() came=()
+    for p in "${SETUP_DEV_ALL[@]}"; do in[$p]=1; done
+    SETUP_DEV_NOTES=''
+    for list in "$1" "$2"; do
+        added=() removed=() gone=() fresh=''
+        IFS=, read -ra items <<< "$list"
+        for item in "${items[@]}"; do
+            [ -n "$item" ] || continue
+            case $item in [+-]*) name=${item:1} ;; *) name=$item; fresh=1 ;; esac
+            case " ${SETUP_DEV_ALL[*]} default all " in
+                *" $name "*) ;;
+                *) echo "Unknown part for setup-dev: $name (the parts: $(comma_list "${SETUP_DEV_ALL[@]}"); and default, all)" >&2
+                   exit 1 ;;
+            esac
+            if [ "${item:0:1}" = - ]; then removed[$name]=1; else added[$name]=1; fi
+        done
+        for p in "${!SETUP_DEV_NEEDS[@]}"; do
+            need=${SETUP_DEV_NEEDS[$p]}
+            if [ -n "${added[$p]:-}" ] && [ -n "${removed[$need]:-}" ]; then
+                echo "setup-dev: $p needs $need, which the list removes. Nothing was installed." >&2
+                exit 1
+            fi
+        done
+        [ -z "$fresh" ] || in=()
+        for item in "${items[@]}"; do
+            [ -n "$item" ] || continue
+            name=${item#[+-]}
+            case $name in default|all) names=("${SETUP_DEV_ALL[@]}") ;; *) names=("$name") ;; esac
+            for p in "${names[@]}"; do
+                if [ "${item:0:1}" = - ]; then unset "in[$p]"; gone[$p]=1; else in[$p]=1; fi
+            done
+        done
+        went=() came=()
+        for p in "${SETUP_DEV_ALL[@]}"; do
+            need=${SETUP_DEV_NEEDS[$p]:-}
+            if [ -z "$need" ] || [ -z "${in[$p]:-}" ] || [ -n "${in[$need]:-}" ]; then
+                continue
+            fi
+            if [ -n "${removed[$need]:-}" ]; then
+                unset "in[$p]"
+                [ -n "${gone[$p]:-}" ] || went+=("$p")
+            else
+                in[$need]=1
+                came+=("$p")
+            fi
+        done
+        [ ${#went[@]} -eq 0 ] || SETUP_DEV_NOTES+="setup-dev: $(and_list "${went[@]}") $(needs_word ${#went[@]}) claude: left out with it."$'\n'
+        [ ${#came[@]} -eq 0 ] || SETUP_DEV_NOTES+="setup-dev: $(and_list "${came[@]}") $(needs_word ${#came[@]}) claude: installed with it."$'\n'
+    done
+    SETUP_DEV_SET=''
+    for p in "${SETUP_DEV_ALL[@]}"; do
+        [ -z "${in[$p]:-}" ] || SETUP_DEV_SET+=${SETUP_DEV_SET:+,}$p
+    done
+}
+comma_list() {   # WORD... as "a, b, c"
+    local IFS=, s
+    s="$*"
+    echo "${s//,/, }"
+}
+and_list() {   # WORD... as "a", "a and b", "a, b and c"
+    local n=$#
+    if [ "$n" -le 1 ]; then echo "$*"; return; fi
+    echo "$(comma_list "${@:1:n-1}") and ${!n}"
+}
+needs_word() { if [ "$1" -eq 1 ]; then echo needs; else echo need; fi; }
+
+# The line before setup-dev installs anything: the set, the parts left out, and where
+# the choice came from (uellue-bot/devvm#39)
+setup_dev_parts_line() {   # VARIABLE_LIST OPTION_LIST
+    local p not=() from
+    for p in "${SETUP_DEV_ALL[@]}"; do
+        case ",$SETUP_DEV_SET," in *",$p,"*) ;; *) not+=("$p") ;; esac
+    done
+    from=
+    [ -z "$1" ] || from="DEVVM_SETUP_DEV_PARTS=$1 in $(setting_origin DEVVM_SETUP_DEV_PARTS)"
+    [ -z "$2" ] || from+="${from:+, then }--parts $2"
+    from=${from:+from $from}
+    if [ -z "$SETUP_DEV_SET" ]; then
+        echo "setup-dev installs nothing (${from:-the default})"
+        return
+    fi
+    from=${from:-the default}
+    [ ${#not[@]} -eq 0 ] || from="not: $(comma_list "${not[@]}"); $from"
+    echo "setup-dev installs: ${SETUP_DEV_SET//,/, } ($from)"
+}
+
 cmd_setup_dev() {
-    local name email token_file='' key
+    local name email token_file='' key parts_opt='' parts_given='' claude=''
     # The enrolment named on the command line (Werkstatt's change w1-werkstatt-commands, D1)
     declare -gA ENROL_OPT=()
     while [ $# -gt 0 ]; do
@@ -5463,11 +5567,20 @@ cmd_setup_dev() {
                 [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 1; }
                 key=${1#--enrol-}
                 ENROL_OPT[$key]=$2; shift 2 ;;
-            *) echo "Unknown option for setup-dev: $1 (it takes --claude-token-file FILE and --enrol-remote, --enrol-commit, --enrol-script, --enrol-params, for an agent machine)" >&2; exit 1 ;;
+            --parts)
+                [ $# -ge 2 ] || { echo "--parts needs a list of parts, e.g. --parts git or --parts -screenshots" >&2; exit 1; }
+                parts_opt=$2 parts_given=1; shift 2 ;;
+            *) echo "Unknown option for setup-dev: $1 (it takes --parts LIST, and --claude-token-file FILE and --enrol-remote, --enrol-commit, --enrol-script, --enrol-params, for an agent machine)" >&2; exit 1 ;;
         esac
     done
     require_vm
     if vm_is_agent_machine "$DEVVM_VM_NAME"; then
+        # The parts are guest/setup-dev.sh's, which an agent machine does not run; there
+        # DEVVM_SETUP_DEV_PARTS is not read (uellue-bot/devvm#39)
+        if [ -n "$parts_given" ]; then
+            echo "--parts chooses the parts of setup-dev in an ordinary VM; $DEVVM_VM_NAME is an agent machine, where setup-dev runs the site's enrolment instead" >&2
+            exit 1
+        fi
         setup_dev_agent "$token_file"
         return
     fi
@@ -5479,10 +5592,18 @@ cmd_setup_dev() {
         echo "--enrol-* names the enrolment of an agent machine; $DEVVM_VM_NAME is not one, and setup-dev runs no enrolment in it" >&2
         exit 1
     fi
+    setup_dev_parts "${DEVVM_SETUP_DEV_PARTS:-}" "$parts_opt"
+    setup_dev_parts_line "${DEVVM_SETUP_DEV_PARTS:-}" "$parts_opt"
+    printf '%s' "$SETUP_DEV_NOTES"
+    [ -n "$SETUP_DEV_SET" ] || return 0
+    case ",$SETUP_DEV_SET," in *,claude,*) claude=1 ;; esac
     name=$(as_user git ${REPO_ROOT:+-C "$REPO_ROOT"} config user.name || true)
     email=$(as_user git ${REPO_ROOT:+-C "$REPO_ROOT"} config user.email || true)
-    if [ -z "${DEVVM_CLAUDE_TOKEN_FILE:-}" ]; then
-        vm_run "$HERE/guest/setup-dev.sh" "$name" "$email"
+    if [ -z "$claude" ]; then
+        # The token comes with claude only
+        vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --parts "$SETUP_DEV_SET"
+    elif [ -z "${DEVVM_CLAUDE_TOKEN_FILE:-}" ]; then
+        vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --parts "$SETUP_DEV_SET"
         echo "Log in on the first start of claude in the VM, or let setup-dev pass a token,"
         echo "see DEVVM_CLAUDE_TOKEN_FILE in the README."
     else
@@ -5494,19 +5615,21 @@ cmd_setup_dev() {
         esac
         # On stdin, not as an argument: arguments show up in process listings
         as_user cat "$DEVVM_CLAUDE_TOKEN_FILE" |
-            vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --claude-token-stdin
+            vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --parts "$SETUP_DEV_SET" --claude-token-stdin
     fi
-    setup_dev_next
+    setup_dev_next "$claude"
 }
-# A container has no snapshots to keep Claude Code across resets (hallway test, bug 4)
-setup_dev_next() {
-    local p
+# A container has no snapshots to keep Claude Code across resets (hallway test, bug 4);
+# "then: claude" only where setup-dev installed it (uellue-bot/devvm#39)
+setup_dev_next() {   # [1 when claude was installed; default 1]
+    local p then=", then: claude" what="Claude Code"
+    [ "${1-1}" = 1 ] || then='' what="what setup-dev installed"
     p=$(prog_for_vm)
     if is_container; then
-        echo "Next: $p ssh, then: claude."
+        echo "Next: $p ssh$then."
         return
     fi
-    echo "Next: $p ssh, then: claude. Optionally, to keep Claude Code across resets:"
+    echo "Next: $p ssh$then. Optionally, to keep $what across resets:"
     echo "      $p snapshot dev, and later $p reset dev instead of reset"
 }
 
