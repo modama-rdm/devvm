@@ -122,7 +122,9 @@ test_setup_without_libvirt_offers_a_pool_outside_libvirts_folders() {
     id() { if [ "${1:-}" = -nG ]; then echo users; else command id "$@"; fi; }
     out=$(printf '%s\n%s\n' "" "$TMP/key.pub" | cmd_setup 2>&1)
     assert_not_contains "$out" "/var/lib/libvirt"
-    assert_not_contains "$out" "$(qemu_user)"
+    # The QEMU user's lines, not its bare name: on Rocky that is "qemu", as in "qemu-img"
+    assert_not_contains "$out" "by the $(qemu_user) user"
+    assert_not_contains "$out" "$(qemu_user) cannot reach"
     assert_not_contains "$out" "libvirt group"
     assert_not_contains "$out" "did not complete"
     [ ! -e "$TMP/virsh-asked" ] || fail "virsh was asked"
