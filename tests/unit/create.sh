@@ -59,6 +59,25 @@ test_create_with_a_pool_qemu_cannot_reach_stops_before_the_download() {
     [ -e "$TMP/downloaded" ] || fail "the image was not downloaded"
 }
 
+# A pool the user cannot write to (a folder of root's, or one changed after setup) stops
+# create before its first write, the create lock, with what to do [uellue-bot/devvm#35]
+test_create_with_a_pool_the_user_cannot_write_to_stops_before_its_first_write() {
+    [ "$(id -u)" != 0 ] || skip "root can write to the folder"
+    . "$DEVVM"
+    stub_create
+    image_download() { touch "$TMP/downloaded"; }
+    chmod o+x "$TMP"
+    chmod 555 "$TMP/pool"
+    create_fails
+    chmod 755 "$TMP/pool"
+    assert_contains "$(cat "$TMP/out")" "$(id -un) cannot write to the pool folder $TMP/pool (DEVVM_POOL_DIR, set in"
+    assert_contains "$(cat "$TMP/out")" "    sudo chown $(id -un) $TMP/pool"
+    assert_contains "$(cat "$TMP/out")" "Nothing was made."
+    assert_not_contains "$(cat "$TMP/out")" "Permission denied"
+    [ ! -e "$TMP/pool/$DEVVM_VM_NAME.create.lock" ] || fail "the lock was made"
+    [ ! -e "$TMP/downloaded" ] || fail "the image was downloaded"
+}
+
 test_create_with_a_searchable_pool_downloads() {
     . "$DEVVM"
     stub_create

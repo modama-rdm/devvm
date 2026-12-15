@@ -88,7 +88,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   defaults with the user, no?"; Werkstatt's change d7-devvm-agent-machine, decisions 10
   to 13] When `setup` stops, it says plainly that the setup did not complete, why, that
   nothing was written and what to do; with no SSH key it names `ssh-keygen`.
-  [uellue-bot/devvm#18] `create` shows the size of the VM with where each value comes
+  [uellue-bot/devvm#18] A pool folder the user cannot write to stops `setup`, and
+  `create` before its first write, with what to do, not with a bare "Permission denied"
+  at `create`. [uellue-bot/devvm#35, from modama-rdm/devvm#16] `create` shows the size of the VM with where each value comes
   from, lets each be changed and asks to confirm, at a terminal; without one it takes
   and says them. The limits stay. [uellue-bot/devvm#22: the principal, 2026-12-07,
   "ask and confirm, like werkstatt does it now. I liked that."]

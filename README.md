@@ -107,7 +107,7 @@ environment. They are read in this order, later ones win:
    a file of its own). Setup needs a public key: without one in `~/.ssh`, it says so
    before it asks for the key; make one with `ssh-keygen -t ed25519` and run
    `devvm setup` again. When setup stops early (no key, an answer it cannot take, a pool
-   folder it cannot create), it says that the setup did not complete, why, that nothing
+   folder it cannot create or write to), it says that the setup did not complete, why, that nothing
    was written, and what to do.
 3. `.devvm/config.env` of the project, if present
 4. the environment, per command: `DEVVM_RAM_MB=32768 devvm create`. Under `sudo`, pass

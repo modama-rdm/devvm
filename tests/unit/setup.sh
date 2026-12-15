@@ -411,6 +411,28 @@ test_a_pool_that_cannot_be_made_stops_plainly() {
     assert_contains "$(cat "$TMP/out")" "then run: devvm setup"
 }
 
+# A pool folder that exists but that the user cannot write to (one of libvirt's, owned by
+# root) stops setup, not create at its first write [uellue-bot/devvm#35]
+test_an_existing_pool_the_user_cannot_write_to_stops_plainly() {
+    [ "$(id -u)" != 0 ] || skip "root can write to the folder"
+    chmod o+x "$TMP"
+    mkdir -p "$TMP/pool"
+    chmod 555 "$TMP/pool"
+    rm "$(site)"
+    setup_with "$TMP/pool" "$TMP/key.pub" n
+    [ "$RC" -ne 0 ] || fail "setup took the pool: $(cat "$TMP/out")"
+    [ ! -e "$(site)" ] || fail "site.env was written"
+    assert_contains "$(cat "$TMP/out")" "devvm setup did not complete: the pool folder $TMP/pool exists, but $(id -un) cannot write to it. Nothing was written."
+    assert_contains "$(cat "$TMP/out")" "base images, VM disks and SSH host keys"
+    assert_contains "$(cat "$TMP/out")" "    sudo chown $(id -un) $TMP/pool"
+    assert_contains "$(cat "$TMP/out")" "or run devvm setup again and type another folder."
+    # Write without search is no use either
+    chmod 666 "$TMP/pool"
+    setup_with "$TMP/pool" "$TMP/key.pub" n
+    [ "$RC" -ne 0 ] || fail "setup took a pool it cannot search: $(cat "$TMP/out")"
+    chmod 755 "$TMP/pool"
+}
+
 # Every other stop of setup says the same
 test_every_stop_of_setup_says_it_did_not_complete() {
     chmod o+x "$TMP"
