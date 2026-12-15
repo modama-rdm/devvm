@@ -197,7 +197,8 @@ free to do all of that, while its mistakes must not hit the host [README].
   [uellue-bot/devvm#17, field test of 2026-12-07]
 - **N6 Fail early and loudly**: commands on a missing VM fail at once, not after
   timeouts; a network that cannot be started stops `create` with libvirt's message
-  before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; failed provisioning
+  before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; `start` starts an
+  inactive network as `create` does [modama-rdm/devvm#17]; failed provisioning
   makes `create` fail, with the end of the log; a waiting
   command says what it waits for. A missing mount source triggers "an actionable error
   message and abort", whose remedy is to "remove the setting or fix the path", at

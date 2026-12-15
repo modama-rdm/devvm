@@ -520,6 +520,9 @@ libvirt 11.3.
   `stop` leaves a saved VM as it is and says how to shut it down; `stop` resumes a
   paused VM first, since a paused guest cannot react to the ACPI shutdown; `ssh` and
   the commands that need the IP say "saved" or "paused" instead of waiting.
+- `start` of a libvirt VM that is shut off or saved starts libvirt's network first if it
+  is not active, as `create` does (e.g. after a host reboot where the network has no
+  autostart), with the same message if that fails. [modama-rdm/devvm#17]
 
 ## Snapshots and reset
 
