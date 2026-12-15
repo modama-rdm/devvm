@@ -261,18 +261,28 @@ free to do all of that, while its mistakes must not hit the host [README].
   override?", and on the bot's fork: "Warn, say what is what, but no refusal." A
   checkout's `.devvm/` runs as before. [owner, 2026-12-02 and 2026-12-03, quoted in
   Werkstatt's change d3-create-from-remote]
-- **N10 Root in a container machine leaves no file of root's on the host.** A file that
-  root in a machine writes into a shared folder is not owned by root on the host and is
-  not setuid or setgid to root. Rootless Podman maps root of the machine to a
-  subordinate id of the user (`--userns=keep-id`). Docker runs root of a container as
-  root of the host and cannot map the ids of one container; there, a writable shared
-  folder is refused at `create`, and a machine made with one earlier is not started,
-  unless the daemon maps the ids of all its containers (rootless, or `userns-remap`).
-  [probe of 2026-12-15: root in a Docker 26.1.5 container made a `-rwsr-xr-x root:root`
-  copy of `/bin/sh` in a bind mount, the same in rootless Podman 5.4.2 a
-  `-rwsr-xr-x 100000:100000` one; the principal, 2026-12-15: "Yes let's fix that here",
-  and on containers: "162 probably should also be implemented for docker and podman,
-  as far as that is possible?"]
+- **N10 Root in a machine leaves no file of root's on the host.** A file that root in a
+  machine writes into a shared folder is not owned by root on the host and is not
+  setuid or setgid to root. Rootless Podman maps root of the machine to a subordinate
+  id of the user (`--userns=keep-id`). Docker runs root of a container as root of the
+  host and cannot map the ids of one container; there, a writable shared folder is
+  refused at `create`, unless the daemon maps the ids of all its containers (rootless,
+  or `userns-remap`), and `start` warns about a machine made with one earlier.
+  **Open for libvirt VMs:** libvirt runs virtiofsd as root under `qemu:///system`, and
+  no released libvirt can map the ids of a share for it (virtiofsd refuses `--uid-map`
+  as root; libvirt passes no `--translate-uid`), so root in a VM can leave a setuid-root
+  program in a writable shared folder, the default shared checkout included. Until
+  devvm runs virtiofsd itself, unprivileged, as the host user (the later fix), `create`
+  and `start` warn when a VM has a writable shared folder, naming the folders and that
+  `DEVVM_SHARE_WORKSPACE=0` or read-only folders avoid it; a request to libvirt asks it
+  to map the ids. [probe of 2026-12-15: in a VM of `devvm create --no-agent`, root made
+  a copy of `/bin/sh` in the shared checkout that was `-rwsr-xr-x root:root` on the host
+  (libvirt 11.3.0, virtiofsd 1.13.2); root in a Docker 26.1.5 container did the same in
+  a bind mount, in rootless Podman 5.4.2 the copy was `-rwsr-xr-x 100000:100000`; an
+  `<idmap>` made virtiofsd stop with "uid_map can only be used by unprivileged user";
+  the principal, 2026-12-15: "Yes let's fix that here"; on containers: "162 probably
+  should also be implemented for docker and podman, as far as that is possible?"; on
+  the questions that followed: "167 c then b, 168 warn, 169 I'd state it openly."]
 
 ## Ways of working
 
@@ -331,6 +341,9 @@ From the owner, in the sessions [S]:
 - With a shared checkout, the VM protects the host system, not the shared files:
   `git clean -fdx` in the VM acts on the host checkout. [README]
 - The share supports no POSIX ACLs or `chattr`; volumes cover that. [c3df199]
+- Root in a libvirt VM can leave a setuid-root program in a writable shared folder;
+  `create` and `start` warn (N10). Accepted until devvm runs virtiofsd unprivileged.
+  [the principal, 2026-12-15: "167 c then b"]
 - Mounts are fixed when the VM is created. [README]
 - `devvm ssh CMD` is plain `ssh` apart from its directory: no login shell, arguments
   re-parsed; arguments that begin with an option are first checked with `ssh -G`, and

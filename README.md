@@ -301,6 +301,16 @@ the host through the checkout. For such work use a VM without a shared checkout
 (`DEVVM_SHARE_WORKSPACE=0`, see "Without a shared checkout: push and fetch"), or read
 what changed in these files before you run anything on the host.
 
+**Known limitation: root in a VM can leave a program in a writable shared folder that
+runs as root on the host.** libvirt runs virtiofsd, which serves the shared folders, as
+root, and cannot yet map the VM's ids to yours. So root in the VM (any process with
+`sudo`) can create a file owned by root there, a setuid one too: whoever runs it on the
+host, or a git hook that runs it, gets root. `create` and `start` warn when a VM has a
+writable shared folder, the shared checkout included. To avoid it, make the VM without
+the shared checkout (`DEVVM_SHARE_WORKSPACE=0`) and share other folders `readonly`, or
+use `--backend podman`, which maps root of the machine to one of your subordinate ids.
+A later devvm is to run virtiofsd itself, as you, which closes this.
+
 ## VM names: one per branch or worktree by default
 
 A VM lives until you destroy it: for an afternoon, or for months across many branches.
@@ -695,9 +705,9 @@ How it is built:
   (`DEVVM_SHARE_WORKSPACE=0`; then `devvm push`, `fetch` and `cp`), mark entries of
   `DEVVM_MOUNTS` `readonly`, or use Podman. A Docker that maps the ids of all its
   containers (rootless Docker, or `userns-remap` in its `daemon.json`) gets writable
-  folders. A Docker machine made with a writable folder by an earlier devvm is not
-  started; `status` flags it (`Unsafe:`). Copy out what you need with
-  `docker cp <machine>:PATH .`, then `destroy` and re-create it.
+  folders. For a Docker machine made with a writable folder by an earlier devvm,
+  `start` warns and `status` flags it (`Unsafe:`): copy out what you need, then
+  `destroy` and re-create it.
 - **Size:** `DEVVM_VCPUS` and `DEVVM_RAM_MB` become `--cpus` and `--memory`; there is no
   disk size, a container's files live in the tool's storage.
 

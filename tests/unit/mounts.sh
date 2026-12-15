@@ -149,6 +149,20 @@ devvm-m1 $TMP/data"
     assert_contains "$(cat "$TMP/calls")" "snapshot-revert"
 }
 
+# N10: start warns about the writable shared folders of a VM, not the read-only ones
+test_start_warns_about_writable_shared_folders() {
+    mkdir "$TMP/data"
+    . "$DEVVM"
+    stub_vm_with_shares
+    await_ssh() { :; }
+    ensure_network() { :; }
+    assert_eq "$(writable_vm_shares)" "$TMP/repo"
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "Warning: root in the VM can leave a program in $TMP/repo that runs as root on this host"
+    assert_not_contains "$out" "$TMP/data that runs"
+    assert_contains "$(cat "$TMP/calls")" "start repo-main"
+}
+
 test_variables_in_mounts() {
     . "$DEVVM"
     GUEST_WS=/workspaces/repo

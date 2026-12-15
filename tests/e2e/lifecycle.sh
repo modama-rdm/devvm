@@ -106,6 +106,8 @@ EOF
 
     assert_contains "$(cat "$TMP/create.log")" "Creating $name: 2 vCPUs, 2048 MB RAM, 10 GB disk"
     assert_not_contains "$(cat "$TMP/create.log")" "reconnect to the console"
+    # N10: the writable shares, the checkout and ../data, are named in a warning
+    assert_contains "$(cat "$TMP/create.log")" "Warning: root in the VM can leave a program in $TMP/repo, $TMP/data that runs as root on this host"
     out=$("$DEVVM" status)
     assert_contains "$out" "State:      running"
     assert_contains "$out" "Size:       2 vCPUs, 2048 MB RAM"
@@ -228,7 +230,9 @@ EOF
     step "stop and start wait for the VM"
     "$DEVVM" stop
     assert_contains "$("$DEVVM" status)" "State:      shut off"
-    "$DEVVM" start
+    "$DEVVM" start 2>&1 | tee "$TMP/start.log"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || fail "start failed"
+    assert_contains "$(cat "$TMP/start.log")" "Warning: root in the VM can leave a program in $TMP/repo, $TMP/data"
     assert_eq "$("$DEVVM" ssh echo up)" up "ssh right after start"
 
     step "save keeps the memory, start restores it and sets the clock; reset drops it"
@@ -488,6 +492,7 @@ EOF
     [ "${PIPESTATUS[0]}" -ne 0 ] || fail "create succeeded although the work remote does not exist"
     out=$(cat "$TMP/create.log")
     assert_contains "$out" "shares no folder with the host, since it is an agent machine"
+    assert_not_contains "$out" "Warning: root in the VM"
     assert_not_contains "$out" "egg"
     assert_contains "$("$real_virsh" -c qemu:///system metadata "$name" --uri https://devvm.invalid/1)" "<agent-machine/>"
 
