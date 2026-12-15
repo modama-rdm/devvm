@@ -199,6 +199,12 @@ EOF
     "$DEVVM" setup-dev > /dev/null
     assert_eq "$("$DEVVM" ssh "grep -c 'export PATH=.*devvm setup-dev' ~/.bashrc")" 1 \
         "the PATH line in .bashrc after setup-dev twice"
+    # uellue-bot/devvm#39: one part only; the script skips the others in a real guest
+    "$DEVVM" setup-dev --parts git > "$TMP/parts.log" 2>&1 || fail "setup-dev --parts git: $(cat "$TMP/parts.log")"
+    assert_eq "$(head -n 1 "$TMP/parts.log")" \
+        "setup-dev installs: git (not: screenshots, claude, kaizen, mattpocock, openspec; from --parts git)"
+    assert_not_contains "$(cat "$TMP/parts.log")" "(Claude Code)"
+    assert_not_contains "$(cat "$TMP/parts.log")" "then: claude"
     without_agent_at_a_terminal
 
     step "snapshots: create, list, refuse duplicate, update, reset, delete"

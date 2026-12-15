@@ -922,6 +922,39 @@ machine, `setup-dev` runs the site's enrolment instead, which decides the `PATH`
 `claude` in the VM; that login is stored in the VM only. Claude's commits appear in the
 worktree on the host right away; review them there and push upstream from the host.
 
+By default `setup-dev` installs all of this. To install only some of it, name the parts
+with `--parts`, or in `DEVVM_SETUP_DEV_PARTS` (in `site.env`, a project's
+`.devvm/config.env` or the environment; `--parts` is read after it). The parts:
+
+| Part | What it installs |
+|---|---|
+| `git` | `user.name` and `user.email` from the host's git config |
+| `screenshots` | `xvfb`, `xterm`, `xdotool`, `imagemagick` |
+| `claude` | Claude Code, and the token of `DEVVM_CLAUDE_TOKEN_FILE` (below) |
+| `kaizen` | the `kaizen` plugin; needs `claude` |
+| `mattpocock` | Matt Pocock's skills; needs `claude` |
+| `openspec` | Node.js and OpenSpec |
+
+A list is comma-separated and read from left to right: `-NAME` leaves a part out, `+NAME`
+adds one, and a name without a sign means only the parts named; `default` and `all` name
+the whole set.
+
+```
+devvm setup-dev --parts git              # only the git identity
+devvm setup-dev --parts -screenshots     # everything but the screenshot tools
+devvm setup-dev --parts -claude          # without Claude Code, kaizen and Matt Pocock's skills
+echo 'DEVVM_SETUP_DEV_PARTS="$DEVVM_SETUP_DEV_PARTS,-openspec"' >> .devvm/config.env
+```
+
+Before it installs anything, `setup-dev` prints what it installs, what it leaves out and
+where the choice came from, e.g. `setup-dev installs: git, screenshots, openspec (not:
+claude, kaizen, mattpocock; from --parts -claude)`. Leaving out `claude` leaves out the
+two plugins too, and naming a plugin installs `claude` with it; `setup-dev` says either.
+A list that names a plugin and leaves out `claude` (`--parts kaizen,-claude`) stops before
+anything is installed. An unknown name stops too, and the message lists the parts. On an
+agent machine, `--parts` is refused and `DEVVM_SETUP_DEV_PARTS` is not used: there
+`setup-dev` runs the site's enrolment.
+
 To skip the login in every new VM, let `setup-dev` pass a token. Create one on the host
 with `claude setup-token` (it needs a Claude subscription and is valid for a long time),
 save it in a file only you can read, and name that file in `~/.config/devvm/site.env`:

@@ -668,6 +668,31 @@ test_the_stored_definition_cannot_rename_the_enrolment() {
     [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
 }
 
+# uellue-bot/devvm#39: the parts of guest/setup-dev.sh are not chosen on an agent machine,
+# where setup-dev runs the site's enrolment; --parts is refused before any connection
+test_setup_dev_parts_is_refused_on_an_agent_machine() {
+    libvirt_stub
+    ssh_stub
+    mark_vm $VM
+    run_devvm -n $VM setup-dev --parts git
+    [ "$RC" -ne 0 ] || fail "setup-dev went on: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "--parts chooses the parts of setup-dev in an ordinary VM; $VM is an agent machine"
+    [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
+}
+
+# ... and the variable is not read there: a name it would refuse does not stop setup-dev,
+# which goes on to the enrolment (here missing from site.env)
+test_the_variable_of_the_parts_is_ignored_on_an_agent_machine() {
+    set_site DEVVM_SETUP_DEV_PARTS=egg
+    libvirt_stub
+    ssh_stub
+    mark_vm $VM
+    DEVVM_SETUP_DEV_PARTS=egg run_devvm -n $VM setup-dev
+    assert_not_contains "$(cat "$TMP/out")" "Unknown part"
+    assert_not_contains "$(cat "$TMP/out")" "setup-dev installs"
+    assert_contains "$(cat "$TMP/out")" "runs this site's enrolment in it"
+}
+
 test_a_checkouts_commands_cannot_allow_dash_a() {
     mkdir .devvm
     echo DEVVM_SSH_FORWARD_AGENT=1 > .devvm/commands.sh
