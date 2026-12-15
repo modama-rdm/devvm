@@ -40,6 +40,19 @@ assert_fails() {
 
 git_q() { git -c user.name=Test -c user.email=test@example.invalid "$@"; }
 
+# N10: FILE, written by root in a machine, is not root's on the host: if it exists, it is
+# owned by another user than root, and setgid only to another group than root's
+no_setuid_root() {   # FILE
+    local s
+    [ -e "$1" ] || return 0
+    s=$(stat -c '%u %g %A' "$1")
+    echo "on the host: $s $1"
+    [ "${s%% *}" != 0 ] || fail "owned by root on the host: $s $1"
+    case $s in
+        *" 0 "??????[sS]*) fail "setgid to root's group on the host: $s $1" ;;
+    esac
+}
+
 # The passphrase of the tests' key: a throw-away key in the test's own folder, so no secret
 TEST_KEY_PASSPHRASE=devvm-test-passphrase
 

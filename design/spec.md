@@ -954,6 +954,17 @@ decision record.
   has such a path). The refusal comes before the size is shown and names the way on:
   `DEVVM_SHARE_WORKSPACE=0` for the checkout, the entry of `DEVVM_MOUNTS` otherwise
   (hallway test of 2026-12-12).
+- **Writable shared folders with Docker** (N10): unless `docker info` lists the security
+  option `name=rootless` or `name=userns`, a writable bind mount is refused before the
+  size is shown, naming the reason and the way on (`DEVVM_SHARE_WORKSPACE=0` and `devvm
+  cp` for the checkout, `readonly` for an entry of `DEVVM_MOUNTS`, `--backend podman`);
+  a read-only one is shared. Docker has no per-container user namespace: `userns-remap`
+  is a setting of the daemon, which devvm does not change, and `--userns=host` only
+  turns it off (Docker's docs, "Isolate containers with a user namespace", read
+  2026-12-15). `start` refuses a Docker machine with a writable bind mount (made before
+  N10), with `docker cp` and re-creating as the way on, and `status` flags it (`Unsafe:`).
+  Rootless Podman needs nothing more: with `--userns=keep-id` root of the machine is
+  the first subordinate id of the user (probe of 2026-12-15).
 - **Interrupted create** (hallway test of 2026-12-12): until the container's first start,
   Ctrl-C (INT, TERM, HUP) runs create's clean-up, which removes the container and the
   Docker network; after it, the machine provisions on by itself, and create says so with

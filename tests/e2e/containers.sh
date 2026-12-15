@@ -2,8 +2,10 @@
 # Real machines in containers (Werkstatt's change "containers"), one with rootless Podman
 # and one with Docker, through their life: create (the image is built on the first run),
 # ls -a with the column BACKEND, ssh, provisioning, a shared folder and a volume whose
-# files belong to the host user (E91), cp, push and fetch, test (refused with a reset,
-# run with --no-reset), the refusal of snapshots, stop, start, destroy. Then an agent
+# files belong to the host user (E91; with Docker the folder is read-only, a writable one
+# refused), a file that root makes there is not root's on the host (N10), cp, push and
+# fetch, test (refused with a reset, run with --no-reset), the refusal of snapshots,
+# stop, start, destroy. Then an agent
 # machine with Podman, made from a local remote (E95).
 #
 # Needs Podman (rootless, with /etc/subuid entries) and Docker (a member of the group
@@ -66,6 +68,19 @@ EOF
         ssh-agent -k > /dev/null
         rm -rf '$TMP'" EXIT
 
+    if [ "$tool" = docker ]; then
+        # N10: root of a Docker machine is root of the host, so a writable shared folder is
+        # refused, before anything is made; the machine gets the folder read-only
+        step "a writable shared folder is refused with Docker (N10)"
+        rc=0
+        "$DEVVM" create > "$TMP/refused.log" 2>&1 || rc=$?
+        cat "$TMP/refused.log"
+        [ "$rc" -ne 0 ] || fail "Docker made a machine with a writable shared folder"
+        assert_contains "$(cat "$TMP/refused.log")" "Cannot share $TMP/data writable: Docker cannot map the ids of one container"
+        ! docker container inspect "$name" > /dev/null 2>&1 || fail "a container was made"
+        sed -i "s|source=$TMP/data,target=/data |source=$TMP/data,target=/data,readonly |" .devvm/config.env
+    fi
+
     step "create $name with $tool"
     "$DEVVM" create 2>&1 | tee "$TMP/create.log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || fail "devvm create failed: $("$DEVVM" ssh sudo cloud-init status --long 2>&1)"
@@ -108,9 +123,20 @@ EOF
     fi
 
     step "a shared folder and a volume: files of the host user (E91)"
-    "$DEVVM" ssh 'touch /data/from-machine /var/cache/e2e/x' || fail "cannot write"
-    u=$(stat -c %u:%g "$TMP/data/from-machine")
-    assert_eq "$u" "$(id -u):$(id -g)" "owner on the host"
+    "$DEVVM" ssh 'touch /var/cache/e2e/x' || fail "cannot write the volume"
+    if [ "$tool" = docker ]; then
+        ! "$DEVVM" ssh 'touch /data/from-machine' 2> /dev/null || fail "wrote to the read-only folder"
+    else
+        "$DEVVM" ssh 'touch /data/from-machine' || fail "cannot write"
+        u=$(stat -c %u:%g "$TMP/data/from-machine")
+        assert_eq "$u" "$(id -u):$(id -g)" "owner on the host"
+    fi
+
+    step "root in the machine leaves no file of root's in the shared folder (N10)"
+    "$DEVVM" ssh 'sudo sh -c "cp /bin/sh /data/suid-sh && chown 0:0 /data/suid-sh && chmod 4755 /data/suid-sh"' || true
+    no_setuid_root "$TMP/data/suid-sh"
+    [ "$tool" = docker ] || [ -e "$TMP/data/suid-sh" ] || fail "root in a Podman machine cannot write the shared folder"
+    "$DEVVM" ssh 'sudo rm -f /data/suid-sh' || true
 
     step "cp in and out"
     echo hello > "$TMP/in.txt"

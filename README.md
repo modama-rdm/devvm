@@ -684,9 +684,20 @@ How it is built:
   the tool's named volumes, `<machine>-<volume>`, removed by `destroy`. With rootless
   Podman, your uid is the same number inside (`--userns=keep-id`); Docker has no user
   namespace, so the user devvm makes inside has your uid. Either way the files you and
-  the machine's user write belong to you on both sides; a file written as root in the
-  machine (with sudo) belongs to root on the host under Docker, and to a uid of your
-  subordinate range under Podman. No virtiofsd is needed.
+  the machine's user write belong to you on both sides. A file written as root in the
+  machine (with sudo) belongs to a uid of your subordinate range under Podman. No
+  virtiofsd is needed.
+- **Docker shares folders read-only.** Docker runs root of a container as root of the
+  host and cannot map the ids of one container, so root in the machine could create
+  files owned by root in a writable shared folder, setuid ones too, which run as root
+  on the host. `create --backend docker` therefore refuses a writable shared folder,
+  before anything is made: make the machine without the shared checkout
+  (`DEVVM_SHARE_WORKSPACE=0`; then `devvm push`, `fetch` and `cp`), mark entries of
+  `DEVVM_MOUNTS` `readonly`, or use Podman. A Docker that maps the ids of all its
+  containers (rootless Docker, or `userns-remap` in its `daemon.json`) gets writable
+  folders. A Docker machine made with a writable folder by an earlier devvm is not
+  started; `status` flags it (`Unsafe:`). Copy out what you need with
+  `docker cp <machine>:PATH .`, then `destroy` and re-create it.
 - **Size:** `DEVVM_VCPUS` and `DEVVM_RAM_MB` become `--cpus` and `--memory`; there is no
   disk size, a container's files live in the tool's storage.
 
