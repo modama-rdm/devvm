@@ -787,11 +787,16 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   in batch mode (each try within `timeout 20`) checks that the key works without one. A
   key that needs its passphrase is asked for once when standard input is a terminal
   (F11, the principal, 2026-12-15): one connection without a time limit opens ssh's
-  ControlMaster (`-f -N`, `ConnectTimeout=10`), where ssh asks its own question; every
-  later connection of the run adds `ControlMaster=no` and that `ControlPath`, so it
-  authenticates through the master and asks nothing, also under `timeout`. The socket
-  lies in a folder from `mktemp -d` (mode 700) under `TMPDIR` or `/tmp`, short enough for
-  a socket's path; an EXIT trap closes the master (`ssh -O exit`) and removes the folder.
+  ControlMaster (`-f -N`, `ConnectTimeout=10`, `PreferredAuthentications=publickey`, so
+  no password prompt follows a refused key), where ssh asks its own question; every
+  later connection of the run adds `ControlMaster=no`, that `ControlPath` and
+  `BatchMode=yes`, so it authenticates through the master and asks nothing, also under
+  `timeout`, and fails at once should the master be gone (without BatchMode it would wait
+  for an answer it cannot get until its limit; checked with ssh 10.0, review). The
+  socket lies in a folder from `mktemp -d` (mode 700) in `/tmp`, not `TMPDIR`, which can
+  be too long for a socket's path or root's under sudo (review); an EXIT trap closes the
+  master (`ssh -O exit`) and removes the folder, and `ControlPersist=900` ends a master
+  left idle when devvm was killed before its trap.
   While it is open, any process of the user may use it without the passphrase: accepted
   for the setup ("like breaking into a prison instead of out of it"). The pinned options
   (no agent, no X11, no local command) hold on the master and on each connection through
