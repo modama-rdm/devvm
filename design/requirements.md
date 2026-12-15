@@ -90,7 +90,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   nothing was written and what to do; with no SSH key it names `ssh-keygen`.
   [uellue-bot/devvm#18] A pool folder the user cannot write to stops `setup`, and
   `create` before its first write, with what to do, not with a bare "Permission denied"
-  at `create`. [uellue-bot/devvm#35, from modama-rdm/devvm#16] `create` shows the size of the VM with where each value comes
+  at `create`. [uellue-bot/devvm#35, from modama-rdm/devvm#16] A complete `setup` ends
+  with the next command, `create` in a checkout, as `install.sh` and `create` end with
+  theirs. [uellue-bot/devvm#36, from modama-rdm/devvm#16] `create` shows the size of the VM with where each value comes
   from, lets each be changed and asks to confirm, at a terminal; without one it takes
   and says them. The limits stay. [uellue-bot/devvm#22: the principal, 2026-12-07,
   "ask and confirm, like werkstatt does it now. I liked that."]

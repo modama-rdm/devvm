@@ -563,16 +563,28 @@ cmd_setup() {
         setup_write "$pool" "$pubkey" "$agent" "$account"
         echo "Wrote $SITE_ENV"
     fi
-    [ -z "$no_libvirt" ] || return 0
-    local said
-    if ! said=$(LC_ALL=C virsh -c qemu:///system uri 2>&1) && libvirt_not_running "$said"; then
-        libvirt_start_hint qemu:///system
-    fi
-    if in_libvirt_group; then
-        echo "$USER_NAME is in the libvirt group, no sudo needed"
+    # The next command ends a complete setup, as it ends install.sh and create; a step named
+    # above comes first [uellue-bot/devvm#36]
+    local next="Next:" backend='' t
+    if [ -n "$no_libvirt" ]; then
+        for t in "${CONTAINER_TOOLS[@]}"; do
+            ctool "$t" --version > /dev/null 2>&1 && { backend=" --backend $t"; break; }
+        done
     else
-        libvirt_group_hint
+        local said
+        if ! said=$(LC_ALL=C virsh -c qemu:///system uri 2>&1) && libvirt_not_running "$said"; then
+            libvirt_start_hint qemu:///system
+            next="Then,"
+        fi
+        if in_libvirt_group; then
+            echo "$USER_NAME is in the libvirt group, no sudo needed"
+        else
+            libvirt_group_hint
+            next="Then,"
+        fi
     fi
+    [ "${DEVVM_NEXT_HINTS:-1}" = 0 ] ||
+        echo "$next in a git checkout of your project, run: $PROG create$backend"
 }
 
 # A line that setup writes: the value in single quotes. cmd_setup lets no value with a
