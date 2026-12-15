@@ -617,13 +617,15 @@ test_ls_marks_a_name_held_twice() {
 }
 
 # Ctrl-C during create: before the first start the container goes; after it, the machine
-# provisions on, and create says how to go on
+# provisions on, and create says how to go on. The test sends TERM, which create traps with
+# INT: tests/run.sh starts each file in the background, where INT is ignored, and bash 5.3
+# (Ubuntu 26.04) then keeps it ignored despite the trap
 test_an_interrupted_create_says_how_to_go_on() {
     ctr_stub podman
     libvirt_stub
     . "$DEVVM" -n $VM
     create_stubs
-    cmd_wait() { kill -INT "$BASHPID"; sleep 2; }
+    cmd_wait() { kill -TERM "$BASHPID"; sleep 2; }
     out=$( (cmd_create --backend podman) 2>&1) && fail "create went on: $out"
     assert_contains "$out" "create of $VM was interrupted while it provisions"
     assert_contains "$out" "$PROG -n $VM wait"
@@ -631,7 +633,7 @@ test_an_interrupted_create_says_how_to_go_on() {
     [ -e "$TMP/ctr/podman/c/$VM" ] || fail "the started container went"
     rm -rf "${TMP:?}/ctr/podman/c/$VM"
     create_stubs
-    ctr_cp_interrupts() { kill -INT "$BASHPID"; sleep 2; }
+    ctr_cp_interrupts() { kill -TERM "$BASHPID"; sleep 2; }
     ctool() { if [ "$2" = cp ]; then ctr_cp_interrupts; fi; as_user "$@"; }
     out=$( (cmd_create --backend podman) 2>&1) && fail "create went on: $out"
     assert_contains "$out" "Removed the container $VM that this run made"
