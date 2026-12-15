@@ -53,7 +53,8 @@ free to do all of that, while its mistakes must not hit the host [README].
   anything. [uellue-bot/devvm#2; the principal, answer 79 in Werkstatt's
   `openspec/stage-3-answers.md`: "Yes sounds reasonable. KISS"]
 - **F5 Unshared mode.** A VM can also share nothing and get commits by `push` from the
-  host, which in turn `fetch`es the VM's branches. [8d96122, c3df199] A second unshared
+  host, which in turn `fetch`es the VM's branches. [8d96122, c3df199] `push --force`
+  updates the VM's branch after an amend or rebase. [modama-rdm/devvm#21] A second unshared
   mode: a VM made from a Git remote (`create --from`) with nothing of the workstation's
   checkouts; it clones its work repository itself, and `push` and `fetch` refuse.
   [uellue-bot/devvm#3]
