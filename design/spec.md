@@ -761,15 +761,23 @@ Read from the current checkout, or for a VM made with `create --from` from
   removes a part, `+NAME` adds one, and a list with a name without a sign starts from
   nothing ("only these", as ssh_config's `Ciphers`); `default` and `all` name the whole
   set; empty items are skipped, so `"$DEVVM_SETUP_DEV_PARTS,-openspec"` extends an empty
-  value. Default: every part; none is off by default. After each list, a plugin whose
-  `claude` the list removed goes with it, and a plugin without `claude` otherwise brings
-  it, each said in a line; a list that names a plugin and removes `claude` (`kaizen,-claude`)
-  stops, as does an unknown name (the message lists the parts). Before anything is
+  value, and spaces around a name are ignored. Default: every part; none is off by
+  default. After each list, a plugin whose `claude` the list removed goes with it, and a
+  plugin without `claude` otherwise brings it; a line says so for the final set only (a
+  plugin that brought `claude` and is installed, one left out while `claude` is out). A
+  list that names a plugin and removes `claude` (`kaizen,-claude`) stops, as does an
+  unknown name (the message lists the parts) and a list with a newline or another control
+  character (a list is read as one line). Before anything is
   installed, one line says the set, the parts left out and where the choice came from
   (`setting_origin`, then `--parts`); an empty set installs nothing. The host passes the
   set to `guest/setup-dev.sh --parts`, which skips the rest; the token is sent only with
-  `claude`, and "then: claude" is said only then. [uellue-bot/devvm#39, candidate A; the
-  principal, 2026-12-15: "I like optionA, let's run with that!". The readings of the
+  `claude` (without it, a line says that `DEVVM_CLAUDE_TOKEN_FILE`'s token is not sent),
+  and "then: claude" is said only then. [uellue-bot/devvm#39, candidate A; the
+  principal, 2026-12-15, in the session of the agent machine `werkstatt-dev`: "I like
+  optionA, let's run with that!", recorded on uellue-bot/devvm#39 in the comment
+  "Recorded from the principal's session …" of the same day; the details of spaces,
+  control characters, the notes and the token's line from the review of the branch.
+  The readings of the
   proposal's questions 1 to 5 (unsigned means only these; the part names; `-claude` takes
   the plugins and a plugin brings `claude`; F11's opt-out lifted for every part; none off
   by default) are the proposal's text of A and the agent's leans, not yet confirmed one by

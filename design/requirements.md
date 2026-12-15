@@ -107,7 +107,11 @@ free to do all of that, while its mistakes must not hit the host [README].
   `DEVVM_SETUP_DEV_PARTS`; the default stays all parts, none is off by default. This lifts
   the "without an opt-out" of 2026-11-06 for every part, the plugins included: a user
   asked for the git identity alone [modama-rdm/devvm#16, uellue-bot/devvm#39, candidate A
-  of its proposal; the principal, 2026-12-15: "I like optionA, let's run with that!"].
+  of its proposal; the principal, 2026-12-15, in the session of the agent machine
+  `werkstatt-dev`: "I like optionA, let's run with that!", recorded on uellue-bot/devvm#39
+  in the comment "Recorded from the principal's session …" of the same day]. The answers
+  to the proposal's questions 1 to 5 are built as the session's leans, not confirmed one
+  by one; above all question 4, this lifting of "without an opt-out".
   On an agent machine (F15) `setup-dev` instead runs the enrolment that the site names in
   `site.env`, at a full commit id, through a fixed interface, with no git identity and
   no installs of its own; the Claude token is the machine's own, named on the command,
