@@ -278,6 +278,22 @@ With shared folders, the VM protects the host system, not the shared files: a
 `git clean -fdx` or `rm -rf` in the VM acts on the host checkout. Commit before letting
 an agent loose, or give it a worktree of its own.
 
+The shared checkout is writable, so the VM can also change files that the host runs
+later, as the user who runs them:
+
+- `.devvm/config.env` and `.devvm/commands.sh`, which `devvm` loads on the host at every
+  call;
+- git hooks and git settings that name a command (`core.hooksPath`, `core.fsmonitor`,
+  `core.sshCommand`), in the shared git directory, which run at the next git command on
+  the host;
+- whatever the project runs from its own tree on the host: a Makefile, a virtual
+  environment, an editable install, a test configuration.
+
+Code that runs in the VM, an agent that was misled or a bad dependency, can thus reach
+the host through the checkout. For such work use a VM without a shared checkout
+(`DEVVM_SHARE_WORKSPACE=0`, see "Without a shared checkout: push and fetch"), or read
+what changed in these files before you run anything on the host.
+
 ## VM names: one per branch or worktree by default
 
 A VM lives until you destroy it: for an afternoon, or for months across many branches.
