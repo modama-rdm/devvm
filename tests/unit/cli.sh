@@ -94,6 +94,17 @@ test_help_goes_to_stdout_with_status_0() {
     done
 }
 
+# Outside a git repository there is no default VM, but the usage needs none
+# [uellue-bot/devvm#27, point 1]
+test_help_outside_a_git_repository() {
+    local a
+    mkdir "$TMP/norepo"
+    cd "$TMP/norepo"
+    for a in --help -h help; do
+        assert_contains "$("$DEVVM" $a 2>&1)" "Usage: devvm"
+    done
+}
+
 test_unknown_command_error_comes_last() {
     need_libvirt_group
     assert_fails "$DEVVM" frobnicate

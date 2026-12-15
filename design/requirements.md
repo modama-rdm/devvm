@@ -190,7 +190,7 @@ free to do all of that, while its mistakes must not hit the host [README].
   `sudo`, files and SSH still belong to the invoking user. [README, code]
 - **N5 Predictable CLI** (from the hallway test): one devvm message instead of raw
   libvirt errors; commands refuse arguments they do not take; help on stdout with exit
-  0; the error after a long usage text; a confirmation without a terminal fails and says
+  0, also outside a git repository [uellue-bot/devvm#27]; the error after a long usage text; a confirmation without a terminal fails and says
   how to skip it (`destroy`, `reset`, `test`); devvm's own words instead of virsh's
   output; a hint repeats `-n NAME` where the user gave it. [HT, 00393ca, a15003f;
   uellue-bot/devvm#10, trial of 2026-12-01] Hints for missing prerequisites come in the
@@ -199,7 +199,9 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **N6 Fail early and loudly**: commands on a missing VM fail at once, not after
   timeouts; a network that cannot be started stops `create` with libvirt's message
   before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; `start` starts an
-  inactive network as `create` does [modama-rdm/devvm#17]; failed provisioning
+  inactive network as `create` does [modama-rdm/devvm#17]; a pool the QEMU user cannot
+  reach stops `create` before the base image is downloaded [uellue-bot/devvm#27];
+  failed provisioning
   makes `create` fail, with the end of the log; a waiting
   command says what it waits for. A missing mount source triggers "an actionable error
   message and abort", whose remedy is to "remove the setting or fix the path", at

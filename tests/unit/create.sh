@@ -38,6 +38,36 @@ error: internal error: Network is already in use by interface eth0"
     [ ! -e "$DISK" ] || fail "disk $DISK was made"
 }
 
+# A pool the QEMU user of qemu:///system cannot reach (under a folder of mode 0700) stops
+# create before the base image is downloaded, not at virt-install's "Permission denied"
+# after it [uellue-bot/devvm#27, point 2]
+test_create_with_a_pool_qemu_cannot_reach_stops_before_the_download() {
+    . "$DEVVM"
+    stub_create
+    rm -f "$BASE_IMAGE"
+    image_download() { touch "$TMP/downloaded"; }
+    chmod o-x "$TMP"
+    create_fails
+    assert_contains "$(cat "$TMP/out")" "$(qemu_user) cannot reach $TMP/pool: others cannot search $TMP (mode"
+    assert_contains "$(cat "$TMP/out")" "chmod o+x $TMP"
+    [ ! -e "$TMP/downloaded" ] || fail "the image was downloaded"
+    [ ! -e "$DISK" ] || fail "disk $DISK was made"
+    # A folder with an ACL is not judged: virt-manager grants the QEMU user search so
+    # (ls -ld shows a + after the mode; setfacl is not everywhere, so ls plays it)
+    ls() { if [ "$1 $2" = "-ld $TMP" ]; then echo "drwx------+ 2 u u 40 Dec 15 12:00 $TMP"; else command ls "$@"; fi; }
+    cmd_create --no-wait > "$TMP/out" 2>&1 || fail "create with an ACL failed: $(cat "$TMP/out")"
+    [ -e "$TMP/downloaded" ] || fail "the image was not downloaded"
+}
+
+test_create_with_a_searchable_pool_downloads() {
+    . "$DEVVM"
+    stub_create
+    image_download() { touch "$TMP/downloaded"; }
+    chmod o+x "$TMP"
+    cmd_create --no-wait > "$TMP/out" 2>&1 || fail "create failed: $(cat "$TMP/out")"
+    [ -e "$TMP/downloaded" ] || fail "the image was not downloaded"
+}
+
 # A base image with a wrong checksum: tests/unit/image.sh
 
 # Two creates at once (Werkstatt makes machines in parallel): virt-install of a user on

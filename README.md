@@ -129,7 +129,8 @@ comes once, from devvm.
 `DEVVM_POOL_DIR` needs about 100 GB of free space per VM, must be writable by you and
 traversable by the `libvirt-qemu` user, which includes every folder above it: under a
 home folder of mode 0700, run `chmod o+x` on that folder or put the pool outside the home
-folder (`setup` names the first folder that others cannot search). `setup` creates the
+folder (`setup` names the first folder that others cannot search, and `create` stops
+there before it downloads anything). `setup` creates the
 pool or tells you how.
 
 ### The guest's image
