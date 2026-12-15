@@ -65,7 +65,7 @@ ctr() {
                     --label) echo "${args[i + 1]}" >> "$c/labels" ;;
                     -v) a=${args[i + 1]}
                         [[ ${a%%:*} != /* ]] || echo "devvm ${a%%:*}" >> "$c/binds"
-                        [[ ${a%%:*} != /* ]] || [[ $a == *:ro ]] || echo "devvm ${a%%:*}" >> "$c/rw-binds" ;;
+                        [[ ${a%%:*} != /* ]] || [[ $a == *:ro ]] || echo "${a%%:*}" >> "$c/rw-binds" ;;
                 esac
             done
             echo "${args[-1]}" > "$c/image"
@@ -90,8 +90,14 @@ ctr() {
         rmi) grep -vxF -- "$2" "$d/images" > "$d/images.new" || true; mv "$d/images.new" "$d/images" ;;
         # "security": Docker's security options, those of a daemon without user namespace
         # unless the file says otherwise
-        info) if [[ $* == *SecurityOptions* ]]; then
+        # "rootless": what Podman says of itself (default true); "ids-unknown": the
+        # question whether the tool maps ids fails
+        info) if [[ $* == *SecurityOptions* || $* == *Rootless* ]] && [ -e "$d/ids-unknown" ]; then
+                  echo "Cannot connect to the daemon" >&2; return 1
+              elif [[ $* == *SecurityOptions* ]]; then
                   cat "$d/security" 2> /dev/null || echo '["name=apparmor","name=seccomp,profile=builtin","name=cgroupns"]'
+              elif [[ $* == *Rootless* ]]; then
+                  cat "$d/rootless" 2> /dev/null || echo true
               else
                   cat "$d/runtimes" 2> /dev/null || echo '{"runc":{}}'
               fi ;;
@@ -418,11 +424,60 @@ test_a_writable_shared_folder_where_root_is_mapped() {
     out=$(cmd_create --backend podman 2>&1) || fail "podman: $out"
     assert_contains "$(cat "$TMP/ctr/podman/c/$VM/args")" "-v $TMP/data:/data "
     rm -rf "$TMP/ctr/podman/c/$VM"
+    assert_not_contains "$(cat "$TMP/ctr/podman/c/$VM/args")" ":/data:ro"
+    rm -rf "$TMP/ctr/podman/c/$VM"
     for s in '["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]' '["name=apparmor","name=userns"]'; do
         echo "$s" > "$TMP/ctr/docker/security"
         rm -rf "$TMP/ctr/docker/c/$VM"
         out=$(cmd_create --backend docker 2>&1) || fail "docker with $s: $out"
+        assert_contains "$(cat "$TMP/ctr/docker/c/$VM/args")" "-v $TMP/data:/data "
+        assert_not_contains "$(cat "$TMP/ctr/docker/c/$VM/args")" ":/data:ro"
     done
+}
+
+# Review M1: Podman run as root (devvm as root) is rootful, and its keep-id maps root of
+# the machine to root of the host (reviewer's probe: -rwsr-xr-x 0 0): as Docker
+test_rootful_podman_gets_no_writable_shared_folder() {
+    ctr_stub podman
+    libvirt_stub
+    mkdir "$TMP/data"
+    echo false > "$TMP/ctr/podman/rootless"
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_MOUNTS="source=$TMP/data,target=/data"
+    assert_fails cmd_create --backend podman
+    assert_contains "$(cat "$TMP/out")" "Cannot share $TMP/data writable: Podman runs as root here (not rootless): root of the machine is root of this host."
+    assert_contains "$(cat "$TMP/out")" "Nothing was made"
+    [ ! -e "$TMP/ctr/podman/c/$VM" ] || fail "a container was made"
+    # A machine made earlier: start warns, status flags it
+    container podman $VM
+    echo "$TMP/data" > "$TMP/ctr/podman/c/$VM/rw-binds"
+    echo exited > "$TMP/ctr/podman/c/$VM/state"
+    probe_ssh() { echo ok; }
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "Warning: $TMP/data is shared writable, and Podman runs as root here"
+    assert_contains "$(cmd_status 2>&1)" "Unsafe:     $TMP/data is shared writable, and Podman runs as root here"
+}
+
+# Review L4: when the tool does not say whether it maps ids, create refuses (fail closed)
+# and start and status say that it could not be asked
+test_a_tool_that_does_not_say_whether_it_maps_ids() {
+    ctr_stub docker
+    libvirt_stub
+    mkdir "$TMP/data"
+    touch "$TMP/ctr/docker/ids-unknown"
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_MOUNTS="source=$TMP/data,target=/data"
+    assert_fails cmd_create --backend docker
+    assert_contains "$(cat "$TMP/out")" "Cannot share $TMP/data writable: devvm could not ask Docker whether it maps the ids of its containers (docker info failed)"
+    container docker $VM
+    echo "$TMP/data" > "$TMP/ctr/docker/c/$VM/rw-binds"
+    echo exited > "$TMP/ctr/docker/c/$VM/state"
+    probe_ssh() { echo ok; }
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "Warning: $TMP/data is shared writable, and devvm could not ask Docker whether it maps"
+    assert_contains "$(cmd_status 2>&1)" "Unsafe:     $TMP/data is shared writable, and devvm could not ask Docker"
 }
 
 # A Docker machine made before N10 with a writable folder: start warns and starts it
@@ -431,7 +486,7 @@ test_a_docker_machine_with_a_writable_folder_starts_with_a_warning() {
     ctr_stub docker
     libvirt_stub
     container docker $VM
-    echo "devvm $TMP/repo" > "$TMP/ctr/docker/c/$VM/rw-binds"
+    echo "$TMP/repo" > "$TMP/ctr/docker/c/$VM/rw-binds"
     echo exited > "$TMP/ctr/docker/c/$VM/state"
     . "$DEVVM" -n $VM
     probe_ssh() { echo ok; }

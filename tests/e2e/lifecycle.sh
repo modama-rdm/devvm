@@ -50,7 +50,7 @@ DEVVM_VCPUS=2
 DEVVM_RAM_MB=2048
 DEVVM_DISK_GB=10
 DEVVM_TEST_COMMAND=./run.sh
-DEVVM_MOUNTS='source=../data,target=/data'
+DEVVM_MOUNTS='source=../data,target=/data source=../ro,target=/ro,readonly'
 EOF
     cat > .devvm/provision.sh <<'EOF'
 #!/bin/bash
@@ -89,7 +89,7 @@ EOF
     [ "$rc" -ne 0 ] || fail "create ignored the missing mount source"
     assert_contains "$(cat "$TMP/nodata.log")" "No folder $TMP/data for the mount"
     ! virsh -c qemu:///system dominfo "$name" > /dev/null 2>&1 || fail "$name was created"
-    mkdir "$TMP/data"
+    mkdir "$TMP/data" "$TMP/ro"
 
     step "create $name"
     # tee would hide create's exit status: take it from PIPESTATUS
@@ -147,6 +147,18 @@ EOF
     assert_eq "$("$DEVVM" ssh pwd)" /workspaces/repo "ssh CMD runs in the workspace"
     "$DEVVM" ssh "touch from-vm"
     [ -O from-vm ] || fail "file from the VM missing or not owned by $(id -un)"
+
+    # N10, review M2: a read-only share holds against root in the VM, also after a remount
+    # read-write in the VM (virtiofsd --readonly on the host)
+    step "root in the VM cannot write a read-only shared folder, not even after remounting it"
+    # Mounted again by its tag without ro, so that only the host can refuse the write
+    "$DEVVM" ssh 'sudo umount /ro && sudo mount -t virtiofs devvm-m2 /ro'
+    assert_contains "$("$DEVVM" ssh 'findmnt -no OPTIONS /ro')" "rw"
+    rc=0
+    "$DEVVM" ssh 'sudo sh -c "cp /bin/sh /ro/suid-sh && chmod 4755 /ro/suid-sh"' > "$TMP/ro.log" 2>&1 || rc=$?
+    cat "$TMP/ro.log"
+    [ "$rc" -ne 0 ] || fail "root in the VM wrote to the read-only shared folder"
+    [ ! -e "$TMP/ro/suid-sh" ] || { no_setuid_root "$TMP/ro/suid-sh"; fail "a file appeared in the read-only folder on the host"; }
 
     step "cp: a file and a folder into the VM and back out [uellue-bot/devvm#5]"
     mkdir -p "$TMP/cp/site/sub" "$TMP/cp/site/empty"

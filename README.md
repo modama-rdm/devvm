@@ -305,10 +305,13 @@ what changed in these files before you run anything on the host.
 runs as root on the host.** libvirt runs virtiofsd, which serves the shared folders, as
 root, and cannot yet map the VM's ids to yours. So root in the VM (any process with
 `sudo`) can create a file owned by root there, a setuid one too: whoever runs it on the
-host, or a git hook that runs it, gets root. `create` and `start` warn when a VM has a
-writable shared folder, the shared checkout included. To avoid it, make the VM without
-the shared checkout (`DEVVM_SHARE_WORKSPACE=0`) and share other folders `readonly`, or
-use `--backend podman`, which maps root of the machine to one of your subordinate ids.
+host, or a git hook that runs it, gets root. `create`, `start` and `reset` warn when a
+VM has a writable shared folder, the shared checkout included. To avoid it, make the VM
+without the shared checkout (`DEVVM_SHARE_WORKSPACE=0`) and share other folders
+`readonly` (root in the VM cannot write them, not even after remounting them), or use
+`--backend podman` as your user (rootless), which maps root of the machine to one of
+your subordinate ids. Under `qemu:///session`, virtiofsd runs as you, and devvm does not
+warn.
 A later devvm is to run virtiofsd itself, as you, which closes this.
 
 ## VM names: one per branch or worktree by default
@@ -695,19 +698,23 @@ How it is built:
   Podman, your uid is the same number inside (`--userns=keep-id`); Docker has no user
   namespace, so the user devvm makes inside has your uid. Either way the files you and
   the machine's user write belong to you on both sides. A file written as root in the
-  machine (with sudo) belongs to a uid of your subordinate range under Podman. No
-  virtiofsd is needed.
-- **Docker shares folders read-only.** Docker runs root of a container as root of the
-  host and cannot map the ids of one container, so root in the machine could create
-  files owned by root in a writable shared folder, setuid ones too, which run as root
-  on the host. `create --backend docker` therefore refuses a writable shared folder,
+  machine (with sudo) belongs to a uid of your subordinate range under rootless Podman.
+  No virtiofsd is needed.
+- **Docker, and Podman run as root, share folders read-only.** Docker runs root of a
+  container as root of the host and cannot map the ids of one container, so root in
+  the machine could create files owned by root in a writable shared folder, setuid
+  ones too, which run as root on the host. Podman run as root (devvm run as root) is
+  rootful and does the same. `create` therefore refuses a writable shared folder there,
   before anything is made: make the machine without the shared checkout
   (`DEVVM_SHARE_WORKSPACE=0`; then `devvm push`, `fetch` and `cp`), mark entries of
-  `DEVVM_MOUNTS` `readonly`, or use Podman. A Docker that maps the ids of all its
-  containers (rootless Docker, or `userns-remap` in its `daemon.json`) gets writable
-  folders. For a Docker machine made with a writable folder by an earlier devvm,
-  `start` warns and `status` flags it (`Unsafe:`): copy out what you need, then
-  `destroy` and re-create it.
+  `DEVVM_MOUNTS` `readonly`, or use rootless Podman (devvm as your user). A Docker that
+  maps the ids of all its containers (rootless Docker, or `userns-remap` in its
+  `daemon.json`) gets writable folders. Where `docker info` or `podman info` fails,
+  devvm cannot tell and refuses too, saying so. For a machine made with a writable
+  folder by an earlier devvm, `start` warns and `status` flags it (`Unsafe:`): copy
+  out what you need, then `destroy` and re-create it. Docker makes folders mounted
+  inside a read-only folder read-only only as a best effort, and only on Linux 5.12 or
+  later (Docker's docs, "Bind mounts"): do not rely on it for such folders.
 - **Size:** `DEVVM_VCPUS` and `DEVVM_RAM_MB` become `--cpus` and `--memory`; there is no
   disk size, a container's files live in the tool's storage.
 

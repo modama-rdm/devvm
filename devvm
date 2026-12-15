@@ -2130,31 +2130,55 @@ check_shares() {   # WHAT (start, reset, ...)
 # root of the host, unless the daemon maps the ids of all its containers (rootless Docker,
 # or userns-remap); it cannot map those of one container (Docker's docs, "Isolate
 # containers with a user namespace"). Rootless Podman maps root to a subordinate id of
-# the user (--userns=keep-id).
-DOCKER_NO_MAP="Docker cannot map the ids of one container: its root is root of this host."
-docker_maps_ids() {
-    local opts
-    opts=$(ctool docker info --format '{{json .SecurityOptions}}' 2> /dev/null) || opts=''
-    [[ $opts == *name=rootless* || $opts == *name=userns* ]]
+# the user (--userns=keep-id); Podman run as root (devvm as root) is rootful, and there
+# keep-id maps root of the machine to root of the host (review of the branch, M1).
+# Why TOOL's machines do not map root of the machine away from root of the host; empty
+# where they do. A tool that cannot be asked counts as one that does not map (fail closed),
+# and is said so (review, L4).
+ids_unmapped_reason() {   # TOOL
+    local out
+    if [ "$1" = docker ]; then
+        if ! out=$(ctool docker info --format '{{json .SecurityOptions}}' 2> /dev/null); then
+            echo "devvm could not ask Docker whether it maps the ids of its containers (docker info failed), so it takes root of the machine as root of this host."
+        elif [[ $out != *name=rootless* && $out != *name=userns* ]]; then
+            echo "Docker cannot map the ids of one container: its root is root of this host."
+        fi
+    else
+        if ! out=$(ctool podman info --format '{{.Host.Security.Rootless}}' 2> /dev/null); then
+            echo "devvm could not ask Podman whether it runs rootless (podman info failed), so it takes root of the machine as root of this host."
+        elif [ "$out" != true ]; then
+            echo "Podman runs as root here (not rootless): root of the machine is root of this host."
+        fi
+    fi
 }
-# A Docker machine's writable bind mounts while Docker maps no ids, "TAG SOURCE" per line
+# The way on, for a tool whose machines do not map ids
+ids_way_on() {   # TOOL
+    if [ "$1" = docker ]; then echo "--backend podman"; else echo "rootless Podman (devvm as your user, not as root)"; fi
+}
+# A container machine's writable bind mounts, one per line, and before them the reason
+# why its tool maps no ids; nothing where it does or there is no such mount
 unmapped_shares() {
-    [ "$(backend)" = docker ] || return 0
-    docker_maps_ids && return 0
-    ctool docker inspect --format '{{range .Mounts}}{{if and (eq .Type "bind") .RW}}devvm {{.Source}}{{println}}{{end}}{{end}}' "$DEVVM_VM_NAME" |
-        grep -v '^$' || true
+    local reason binds
+    is_container || return 0
+    reason=$(ids_unmapped_reason "$(backend)")
+    [ -n "$reason" ] || return 0
+    binds=$(ctool "$(backend)" inspect --format '{{range .Mounts}}{{if and (eq .Type "bind") .RW}}{{.Source}}{{println}}{{end}}{{end}}' "$DEVVM_VM_NAME" |
+        grep -v '^$' || true)
+    [ -z "$binds" ] || printf '%s\n%s\n' "$reason" "$binds"
 }
-# create's refusal of a writable shared folder of a Docker machine, with the ways on
-refuse_unmapped_share() {   # TAG SOURCE
-    echo "Cannot share $2 writable: $DOCKER_NO_MAP" >&2
+# create's refusal of a writable shared folder of a container machine, with the ways on
+refuse_unmapped_share() {   # TAG SOURCE REASON
+    local other
+    other=$(ids_way_on "$CREATE_CONTAINER")
+    echo "Cannot share $2 writable: $3" >&2
     echo "So root in the machine could create files owned by root there, setuid ones too. Nothing was made." >&2
     case $1 in
         devvm-ws|devvm-git)
             echo "Make it without the shared checkout (DEVVM_SHARE_WORKSPACE=0: push and fetch, and $PROG cp)," >&2
-            echo "or with --backend podman (README, \"Machines in containers\")." >&2 ;;
+            echo "or with $other (README, \"Machines in containers\")." >&2 ;;
         *)
             echo "Make this entry of DEVVM_MOUNTS (set in $(setting_origin DEVVM_MOUNTS)) readonly, or remove it" >&2
-            echo "and copy files with $PROG cp, or use --backend podman (README, \"Machines in containers\")." >&2 ;;
+            echo "and copy files with $PROG cp, or use $other (README, \"Machines in containers\")." >&2 ;;
     esac
     exit 1
 }
@@ -2170,8 +2194,12 @@ writable_vm_shares() {
         fs && /<readonly\/>/ { ro = 1 }
         /<\/filesystem>/ { fs = 0; if (!ro && src != "") print src }'
 }
+# Once per run (create may restart the VM), and only where libvirt runs virtiofsd as
+# root: qemu:///system (a session libvirt runs it as the user; review, NIT 7)
+SHARES_WARNED=''
 warn_writable_shares() {   # SOURCE...
-    [ $# -gt 0 ] || return 0
+    [ $# -gt 0 ] && [ -z "$SHARES_WARNED" ] && [ "$DEVVM_LIBVIRT_URI" = qemu:///system ] || return 0
+    SHARES_WARNED=1
     local list
     list=$(printf '%s, ' "$@")
     echo "Warning: root in the VM can leave a program in ${list%, } that runs as root on this host" >&2
@@ -2181,7 +2209,7 @@ warn_writable_shares() {   # SOURCE...
 # start's warning about the writable shared folders of a VM, or of a Docker machine made
 # before N10 (the principal, 2026-12-15: "168 warn")
 warn_shares() {
-    local tag src unmapped shares=()
+    local src unmapped reason shares=()
     if ! is_container; then
         mapfile -t shares < <(writable_vm_shares)
         warn_writable_shares "${shares[@]}"
@@ -2189,12 +2217,13 @@ warn_shares() {
     fi
     unmapped=$(unmapped_shares)
     [ -n "$unmapped" ] || return 0
-    while read -r tag src; do
-        echo "Warning: $src is shared writable, and $DOCKER_NO_MAP" >&2
-    done <<< "$unmapped"
+    reason=$(head -n 1 <<< "$unmapped")
+    while read -r src; do
+        echo "Warning: $src is shared writable, and $reason" >&2
+    done < <(tail -n +2 <<< "$unmapped")
     echo "Root in the machine can leave a program there that runs as root on this host. To fix it, copy out" >&2
-    echo "what you need, then $PROG -n $DEVVM_VM_NAME destroy, and create with --backend podman, or with the" >&2
-    echo "folder readonly (README, \"Machines in containers\")." >&2
+    echo "what you need, then $PROG -n $DEVVM_VM_NAME destroy, and create with $(ids_way_on "$(backend)")," >&2
+    echo "or with the folder readonly (README, \"Machines in containers\")." >&2
 }
 
 # Runs first in the new VM, as root: mounts, recorded in fstab for later boots. Mount
@@ -3405,9 +3434,10 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
         esac
     done
     # N10: no writable shared folder where root of the machine is root of the host
-    if [ "$tool" = docker ] && [ ${#FS_TAG[@]} -gt 0 ] && ! docker_maps_ids; then
+    local reason
+    if [ ${#FS_TAG[@]} -gt 0 ] && reason=$(ids_unmapped_reason "$tool") && [ -n "$reason" ]; then
         for i in "${!FS_TAG[@]}"; do
-            [ -n "${FS_RO[i]}" ] || refuse_unmapped_share "${FS_TAG[i]}" "${FS_SRC[i]}"
+            [ -n "${FS_RO[i]}" ] || refuse_unmapped_share "${FS_TAG[i]}" "${FS_SRC[i]}" "$reason"
         done
     fi
     for p in "${VOL_TGT[@]}"; do
@@ -4193,6 +4223,7 @@ cmd_reset() {
     require_vm
     snapshot_exists "${1:-clean}" || { echo "No snapshot \"${1:-clean}\" (see: $PROG snapshot -l)" >&2; exit 1; }
     check_shares reset
+    warn_shares   # the revert starts virtiofsd again (review, NIT 8)
     # Before anything is discarded, so that "no" leaves the VM as it was
     list=$(unpushed_report)
     if [ -n "$list" ]; then
@@ -4312,9 +4343,13 @@ cmd_status() {
     while read -r tag src; do
         [ -z "$src" ] || echo "Missing:    $src is shared but no longer exists (start and reset will refuse)"
     done < <(missing_shares)
-    while read -r tag src; do
-        [ -z "$src" ] || echo "Unsafe:     $src is shared writable, and $DOCKER_NO_MAP Re-create it (README, \"Machines in containers\")."
-    done < <(unmapped_shares)
+    local unmapped
+    unmapped=$(unmapped_shares)
+    if [ -n "$unmapped" ]; then
+        while read -r src; do
+            echo "Unsafe:     $src is shared writable, and $(head -n 1 <<< "$unmapped") Re-create it (README, \"Machines in containers\")."
+        done < <(tail -n +2 <<< "$unmapped")
+    fi
     if [ -n "$tool" ]; then
         echo "Snapshots:  not offered for containers"
         # -v: a summary of the tool's inspect, not its whole JSON (hallway test)

@@ -265,24 +265,32 @@ free to do all of that, while its mistakes must not hit the host [README].
   machine writes into a shared folder is not owned by root on the host and is not
   setuid or setgid to root. Rootless Podman maps root of the machine to a subordinate
   id of the user (`--userns=keep-id`). Docker runs root of a container as root of the
-  host and cannot map the ids of one container; there, a writable shared folder is
-  refused at `create`, unless the daemon maps the ids of all its containers (rootless,
-  or `userns-remap`), and `start` warns about a machine made with one earlier.
+  host and cannot map the ids of one container, and Podman run as root (devvm as root)
+  is rootful and does the same; there, a writable shared folder is refused at `create`,
+  unless Docker maps the ids of all its containers (rootless, or `userns-remap`), and
+  `start` warns about a machine made with one earlier. A tool that cannot be asked
+  (`docker info` or `podman info` fails) counts as one that does not map, and the
+  messages say so.
   **Open for libvirt VMs:** libvirt runs virtiofsd as root under `qemu:///system`, and
   no released libvirt can map the ids of a share for it (virtiofsd refuses `--uid-map`
   as root; libvirt passes no `--translate-uid`), so root in a VM can leave a setuid-root
   program in a writable shared folder, the default shared checkout included. Until
-  devvm runs virtiofsd itself, unprivileged, as the host user (the later fix), `create`
-  and `start` warn when a VM has a writable shared folder, naming the folders and that
-  `DEVVM_SHARE_WORKSPACE=0` or read-only folders avoid it; a request to libvirt asks it
-  to map the ids. [probe of 2026-12-15: in a VM of `devvm create --no-agent`, root made
+  devvm runs virtiofsd itself, unprivileged, as the host user (the later fix), `create`,
+  `start` and `reset` warn when a VM on `qemu:///system` has a writable shared folder,
+  once per command, naming the folders and that `DEVVM_SHARE_WORKSPACE=0` or read-only
+  folders avoid it (a session libvirt runs virtiofsd as the user). A read-only share
+  holds against root in the VM, also after a remount read-write in the VM (virtiofsd
+  `--readonly`; e2e test). A request to libvirt to map the ids is to be filed (the
+  principal posts it). [probe of 2026-12-15: in a VM of `devvm create --no-agent`, root made
   a copy of `/bin/sh` in the shared checkout that was `-rwsr-xr-x root:root` on the host
   (libvirt 11.3.0, virtiofsd 1.13.2); root in a Docker 26.1.5 container did the same in
   a bind mount, in rootless Podman 5.4.2 the copy was `-rwsr-xr-x 100000:100000`; an
   `<idmap>` made virtiofsd stop with "uid_map can only be used by unprivileged user";
   the principal, 2026-12-15: "Yes let's fix that here"; on containers: "162 probably
   should also be implemented for docker and podman, as far as that is possible?"; on
-  the questions that followed: "167 c then b, 168 warn, 169 I'd state it openly."]
+  the questions that followed: "167 c then b, 168 warn, 169 I'd state it openly.";
+  review of the branch, M1: a reviewer's probe with `sudo podman run --userns=keep-id
+  --user 0:0 -v DIR:/d` left `-rwsr-xr-x 0 0` on the host]
 
 ## Ways of working
 

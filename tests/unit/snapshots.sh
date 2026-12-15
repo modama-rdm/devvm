@@ -123,6 +123,7 @@ stub_reset() {   # STATE of the snapshot (running or shutoff)
     require_vm() { :; }
     snapshot_exists() { :; }
     check_shares() { :; }
+    warn_shares() { :; }   # tested in mounts.sh
     unpushed_report() { :; }
     has_managed_save() { return 1; }
     ensure_network() { :; }   # tested in save.sh
