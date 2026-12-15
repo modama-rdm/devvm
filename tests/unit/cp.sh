@@ -175,7 +175,7 @@ test_a_name_against_another_n() {
 test_a_named_vm_is_the_one_acted_on() {
     need_libvirt_group
     assert_fails "$DEVVM" cp no-such-vm-d5:a ./b
-    assert_contains "$(cat "$TMP/out")" "No VM no-such-vm-d5 (see: devvm ls -a)"
+    assert_contains "$(cat "$TMP/out")" "No VM no-such-vm-d5 (see: devvm ls)"
 }
 
 test_an_invalid_vm_name() {

@@ -34,7 +34,9 @@ written by `devvm setup`) < `<project>/.devvm/config.env` < environment. The sit
 project cannot raise them; `create` refuses a larger VM. [00393ca]
 
 `devvm setup` asks, in this order: the pool directory, the public key, whether VMs are
-agent machines by default (`[y/N]`, written as `DEVVM_AGENT_DEFAULT='1'` or `'0'` under a
+agent machines by default (`[Y/n]` on a first run, where Enter means yes; on a later run
+Enter keeps what `site.env` says, also where it has no line [Werkstatt's round 141: 395,
+398]; written as `DEVVM_AGENT_DEFAULT='1'` or `'0'` under a
 comment that names `--no-agent`), and only after a yes the agent account's login
 (`DEVVM_AGENT_ACCOUNT`; letters, digits, inner hyphens; empty: no line). It asks
 nothing about `DEVVM_SSH_FORWARD_AGENT` (forwarding is discouraged, and a question
@@ -127,7 +129,8 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    project's definition (a checkout's or the stored one of `create --from`), the
    environment, or the default. At a terminal ask for each (Enter keeps it; not a whole
    number above 0, or above the site's `DEVVM_MAX_*`, is asked again) and then
-   `Make VM with ...? [y/N]`; anything but `y` makes nothing. Without a terminal take
+   `Make VM with ...? [Y/n]`; Enter or `y` makes it, any other answer and the end of the
+   input make nothing [Werkstatt's round 141: 395, 398]. Without a terminal take
    the values and say so. [uellue-bot/devvm#22: the principal, field test run 1,
    2026-12-07, "ask and confirm, like werkstatt does it now"] Then refuse a size limit
    that is exceeded. When `werkstatt create` runs `create --from`, the question comes

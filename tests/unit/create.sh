@@ -347,8 +347,23 @@ EOF
 test_create_at_a_terminal_lets_each_value_be_changed_and_asks() {
     create_in_terminal 4 "" 60 y
     assert_eq "$(cat "$TMP/rc")" "rc=0" "exit status: $(cat "$TMP/out")"
-    assert_contains "$(cat "$TMP/out")" "with 4 cores, 16384 MB memory, 60 GB disk? [y/N]"
+    assert_contains "$(cat "$TMP/out")" "with 4 cores, 16384 MB memory, 60 GB disk? [Y/n]"
     assert_contains "$(cat "$TMP/calls")" "--vcpus 4 --memory 16384"
+}
+
+# Enter makes the VM (round 141 of Werkstatt's record, items 395 and 398)
+test_create_at_a_terminal_makes_the_vm_on_enter() {
+    create_in_terminal "" "" "" ""
+    assert_eq "$(cat "$TMP/rc")" "rc=0" "exit status: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/calls")" "virt-install"
+}
+
+# The end of the input is no answer: nothing is made
+test_create_at_a_terminal_makes_nothing_at_the_end_of_the_input() {
+    create_in_terminal "" "" ""
+    assert_eq "$(cat "$TMP/rc")" "rc=1" "exit status: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "nothing was made"
+    [ ! -e "$TMP/calls" ] || fail "virt-install ran: $(cat "$TMP/calls")"
 }
 
 test_create_at_a_terminal_makes_nothing_without_yes() {

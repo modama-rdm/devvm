@@ -84,7 +84,7 @@ test_commands_on_a_missing_vm_say_so_once() {
 
 test_option_n_needs_a_value() {
     assert_fails "$DEVVM" -n
-    assert_eq "$(cat "$TMP/out")" "-n needs a VM name (see: devvm ls -a)"
+    assert_eq "$(cat "$TMP/out")" "-n needs a VM name (see: devvm ls)"
 }
 
 test_help_goes_to_stdout_with_status_0() {
