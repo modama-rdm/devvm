@@ -111,6 +111,12 @@ free to do all of that, while its mistakes must not hit the host [README].
   options, and shown by `status`, so that `werkstatt create` can name the enrolment
   without editing `site.env`. [Werkstatt's change w1-werkstatt-commands, requirements D1
   and D2; the principal, 2026-12-04: "sounds reasonable, let's try it that way!"]
+  At a terminal, a key that needs its passphrase is asked for once by `setup-dev`, not
+  refused, with no ssh-agent to start ("I'm running into this issue every time we move
+  from development to the host, and I don't want to start SSH agents left and right",
+  then "just let the user enter the passphrase"; on the risk of the open connection:
+  "That's like breaking into a prison instead of out of it. I think that's acceptable
+  for the setup." [the principal, 2026-12-15, Werkstatt's chat items 124, 125])
 - **F12 Installation and update** from a git clone, without root, also from one checked out at a tag or commit.
   [c071b47; uellue-bot/devvm#10, trial of 2026-12-01] `devvm --version` says which
   commit runs, its date, and whether it is a release or a candidate, without the
