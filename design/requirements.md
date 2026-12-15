@@ -198,8 +198,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   [uellue-bot/devvm#17, field test of 2026-12-07]
 - **N6 Fail early and loudly**: commands on a missing VM fail at once, not after
   timeouts; a network that cannot be started stops `create` with libvirt's message
-  before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; `start` starts an
-  inactive network as `create` does [modama-rdm/devvm#17]; a pool the QEMU user cannot
+  before a disk exists [uellue-bot/devvm#10, trial of 2026-12-01]; `start` and `reset` start an
+  inactive network as `create` does [modama-rdm/devvm#17; `reset`: the principal,
+  2026-12-15, "144 yes"]; a pool the QEMU user cannot
   reach stops `create` before the base image is downloaded [uellue-bot/devvm#27];
   failed provisioning
   makes `create` fail, with the end of the log; a waiting
