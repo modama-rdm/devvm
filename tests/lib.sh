@@ -40,6 +40,46 @@ assert_fails() {
 
 git_q() { git -c user.name=Test -c user.email=test@example.invalid "$@"; }
 
+# The passphrase of the tests' key: a throw-away key in the test's own folder, so no secret
+TEST_KEY_PASSPHRASE=devvm-test-passphrase
+
+# The tests' key into a fresh ssh-agent of this shell, its passphrase given by SSH_ASKPASS
+key_to_agent() {
+    eval "$(ssh-agent -s)" > /dev/null
+    printf '#!/bin/sh\necho %s\n' "$TEST_KEY_PASSPHRASE" > "$TMP/askpass"
+    chmod 700 "$TMP/askpass"
+    SSH_ASKPASS=$TMP/askpass SSH_ASKPASS_REQUIRE=force ssh-add -q "$TMP/key" < /dev/null
+}
+
+# A command at a pseudo terminal without ssh-agent, the passphrase typed whenever ssh asks:
+# its output in $TMP/pty.out, "prompts=N rc=R" in $TMP/pty.status
+at_a_terminal_without_agent() {   # SECONDS COMMAND [ARG...]
+    local limit=$1
+    shift
+    env -u SSH_AUTH_SOCK -u SSH_AGENT_PID python3 -I "$ROOT/tests/pty_drive.py" "$limit" \
+        "$TEST_KEY_PASSPHRASE" "$@" > "$TMP/pty.out" 2> "$TMP/pty.status" || true
+}
+
+# The e2e step of uellue-bot/werkstatt#114 on the current machine: a person at a terminal
+# whose key is not in an ssh-agent. Each command ends within its limit (none waits on a
+# prompt it cannot show) and asks at most once
+without_agent_at_a_terminal() {
+    local c limit status
+    echo "--- without ssh-agent, at a terminal: ssh, wait, setup-dev ask for the passphrase at most once"
+    for c in "ssh true:60:1" "wait:120:0" "setup-dev:900:1"; do
+        limit=${c#*:} limit=${limit%%:*}
+        # shellcheck disable=SC2086  # the command's words
+        at_a_terminal_without_agent "$limit" "$DEVVM" ${c%%:*}
+        status=$(tail -n 1 "$TMP/pty.status")
+        case $status in
+            "prompts=0 rc=0"|"prompts=1 rc=0") ;;
+            *) fail "${c%%:*} without ssh-agent: $status: $(tail -n 20 "$TMP/pty.out")" ;;
+        esac
+        [ "${c##*:}" = 0 ] || [ "$status" = "prompts=1 rc=0" ] ||
+            fail "${c%%:*} without ssh-agent did not ask for the passphrase: $status"
+    done
+}
+
 # A fresh HOME with site settings and a key, and a project repository on branch main
 # as the current directory; nothing of the caller's DEVVM_* settings
 setup_env() {
@@ -51,7 +91,9 @@ setup_env() {
     chmod o+x "$TMP"
     export HOME=$TMP/home
     mkdir -p "$HOME/.config/devvm" "$TMP/pool" "$TMP/repo"
-    ssh-keygen -q -t ed25519 -N '' -C test -f "$TMP/key"
+    # A key that needs a passphrase, as a person's does: a test that passes only because the
+    # key has none would miss what the prompt breaks (uellue-bot/werkstatt#114)
+    ssh-keygen -q -t ed25519 -N "$TEST_KEY_PASSPHRASE" -C test -f "$TMP/key"
     cat > "$HOME/.config/devvm/site.env" <<EOF
 DEVVM_POOL_DIR=$TMP/pool
 DEVVM_SSH_PUBKEY_FILE=$TMP/key.pub

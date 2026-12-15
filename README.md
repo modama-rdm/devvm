@@ -1079,7 +1079,10 @@ The unit tests source `devvm`, which then defines its functions and settings wit
 running a command, in a throw-away HOME and repository, and replace libvirt and SSH by
 stubs. The end-to-end tests need KVM and libvirt; they create a small VM of a throw-away
 project, with a fresh key, in your `DEVVM_POOL_DIR` (or `DEVVM_E2E_POOL_DIR`), and
-remove it afterwards. `tests/e2e/containers.sh` makes a Podman and a Docker machine and
+remove it afterwards. The key needs a passphrase, as a person's does: one step runs
+`ssh`, `wait` and `setup-dev` without ssh-agent at a pseudo terminal
+(`tests/pty_drive.py`), which types it when ssh asks. When you try devvm by hand, use
+such a key too, not loaded in ssh-agent. `tests/e2e/containers.sh` makes a Podman and a Docker machine and
 an agent machine with Podman, and needs rootless Podman and Docker (the group `docker`);
 the first run builds the image, which needs the network. The unit tests treat Podman and
 Docker as not installed unless a test stubs them, so they never reach the host's.

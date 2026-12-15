@@ -5,8 +5,9 @@
 # a branch switch, test with reset, destroy.
 #
 # Needs KVM, libvirt (member of the libvirt group), virt-install and virtiofsd. The
-# project is a small throw-away repository; the VM uses a fresh key, served by its own
-# ssh-agent, so no passphrase is asked for. Disks go to DEVVM_E2E_POOL_DIR, default the
+# project is a small throw-away repository; the VM uses a fresh key with a passphrase,
+# served by its own ssh-agent, and one step runs without the agent at a pseudo terminal,
+# typing the passphrase (uellue-bot/werkstatt#114). Disks go to DEVVM_E2E_POOL_DIR, default the
 # DEVVM_POOL_DIR of your site settings, where the base image is downloaded once. The guest:
 # DEVVM_E2E_IMAGE (a SPEC of create --image), default debian:13.
 # shellcheck disable=SC1090,SC2031  # SC2031: the runner sets HOME, TMP in a subshell
@@ -67,8 +68,7 @@ exit "${1:-0}"
 EOF
     chmod +x run.sh
 
-    eval "$(ssh-agent -s)" > /dev/null
-    ssh-add -q "$TMP/key"
+    key_to_agent
     # shellcheck disable=SC2064  # expanded now
     trap "
         \"$DEVVM\" destroy -y > /dev/null 2>&1 || true
@@ -199,6 +199,7 @@ EOF
     "$DEVVM" setup-dev > /dev/null
     assert_eq "$("$DEVVM" ssh "grep -c 'export PATH=.*devvm setup-dev' ~/.bashrc")" 1 \
         "the PATH line in .bashrc after setup-dev twice"
+    without_agent_at_a_terminal
 
     step "snapshots: create, list, refuse duplicate, update, reset, delete"
     "$DEVVM" ssh "echo v1 > ~/snapmark"
@@ -344,8 +345,7 @@ test_create_from_a_remote() {
     mkdir .devvm
     echo 'echo checkout-marker' > .devvm/commands.sh
 
-    eval "$(ssh-agent -s)" > /dev/null
-    ssh-add -q "$TMP/key"
+    key_to_agent
     # shellcheck disable=SC2064  # expanded now
     trap "
         \"$DEVVM\" -n '$name' destroy -y > /dev/null 2>&1 || true
@@ -456,8 +456,7 @@ EOF
     }"
     export -f virsh
 
-    eval "$(ssh-agent -s)" > /dev/null
-    ssh-add -q "$TMP/key"
+    key_to_agent
     # shellcheck disable=SC2064  # expanded now
     trap "
         \"$DEVVM\" -n '$name' destroy -y > /dev/null 2>&1 || true
