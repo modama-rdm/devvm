@@ -82,6 +82,21 @@ test_the_three_options_hold_against_the_users_configuration() {
     assert_contains "$out" "permitlocalcommand no"
 }
 
+# Connection sharing in the user's configuration: a connection of devvm's neither becomes
+# the shared master nor goes through one, so that create's wait for cloud-init does not
+# outlive a `devvm ssh ... tail -f` in another terminal [uellue-bot/devvm#38]
+test_no_connection_shares_a_master_of_the_users_configuration() {
+    . "$DEVVM"
+    printf 'Host *\n    ControlMaster auto\n    ControlPath %s/cm-%%C\n    ControlPersist no\n' "$TMP" > "$TMP/ssh_config"
+    # shellcheck disable=SC2086
+    out=$(ssh -F "$TMP/ssh_config" $SSH_OPTS -G x 2> /dev/null)
+    assert_contains "$out" "controlmaster false"
+    assert_not_contains "$out" "controlpath "
+    stub_connection
+    vm_ssh true > /dev/null
+    assert_contains "$(cat "$TMP/connected")" "[-o][ControlMaster=no][-o][ControlPath=none]"
+}
+
 test_the_three_options_come_first_among_the_options() {
     . "$DEVVM"
     assert_eq "${SSH_OPTS%% -o UserKnownHostsFile*}" "-o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no"

@@ -204,7 +204,11 @@ free to do all of that, while its mistakes must not hit the host [README].
   enough IMO."]
 - **N2 Verified SSH**, not trust-on-first-use; a re-created VM keeps its identity.
   [README] An agent machine does not: one made again under the same name gets a new
-  host key, so that it cannot be taken for the old one. [uellue-bot/devvm#7]
+  host key, so that it cannot be taken for the old one. [uellue-bot/devvm#7] A devvm
+  command ends independently of other SSH sessions to the VM: its connections neither
+  become nor use a shared master of the user's SSH configuration (`ControlMaster auto`),
+  only the one `setup-dev` opens itself. [uellue-bot/devvm#38, from modama-rdm/devvm#16:
+  `create` waited for cloud-init until a `devvm ssh ... tail -f` ended]
 - **N3 Reproducible VMs**: the base image is pinned to a release and checksum-verified.
   [README]
 - **N4 No root for daily use**: membership in the `libvirt` group is enough. Under

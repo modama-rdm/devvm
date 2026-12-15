@@ -397,7 +397,10 @@ upstream from the host keeps the decision about what reaches upstream with you.
 
 devvm enforces this. Every connection it makes (`ssh`, `wait`, `push`, `fetch` and the
 rest) sets `ForwardAgent=no`, `ForwardX11=no` and `PermitLocalCommand=no` first, so a
-`ForwardAgent yes` in your `~/.ssh/config` does not reach a VM. A `ForwardAgent` with a
+`ForwardAgent yes` in your `~/.ssh/config` does not reach a VM. Every connection also sets
+`ControlMaster=no` and `ControlPath=none`: connection sharing in your configuration is
+not used for the VMs, so a `devvm ssh ... tail -f` in another terminal cannot hold up
+`create`. A `ForwardAgent` with a
 socket path or a variable name there (`ForwardAgent $SSH_AUTH_SOCK`) would win over
 devvm's option, so devvm asks `ssh -G` before each connection and refuses it, naming the
 line; change it to `no` or limit it to other hosts. `devvm ssh -X`, `-Y` and

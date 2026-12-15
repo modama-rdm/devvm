@@ -1416,6 +1416,11 @@ KNOWN_HOSTS=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.known_hosts
 # [uellue-bot/devvm#4]
 SSH_OPTS="-o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no"
 SSH_OPTS="$SSH_OPTS -o UserKnownHostsFile=$KNOWN_HOSTS -o HostKeyAlias=$DEVVM_VM_NAME -o StrictHostKeyChecking=yes"
+# Connection sharing of the user's configuration (ControlMaster auto) is not used: a
+# connection of devvm's that became the master did not end while another session ran
+# through it, so create waited for cloud-init until a `devvm ssh ... tail -f` ended
+# [uellue-bot/devvm#38]. setup-dev's own master puts its options before these.
+SSH_OPTS="$SSH_OPTS -o ControlMaster=no -o ControlPath=none"
 # ssh offers only the keys of ~/.ssh and of an agent unless told: name the private key
 # that lies beside the public one, wherever it is (setup refuses whitespace in the path)
 SSH_KEY=${DEVVM_SSH_PUBKEY_FILE%.pub}
@@ -5275,12 +5280,16 @@ ssh_master_open() {
     SSH_MUX_DIR=$(as_user mktemp -d /tmp/devvm-ssh.XXXXXX) || return 1
     trap ssh_master_close EXIT
     echo "$DEVVM_VM_NAME: ssh asks for the passphrase of $SSH_KEY once, for the whole setup-dev."
-    if ! vm_ssh -o ControlMaster=yes -o "ControlPath=$SSH_MUX_DIR/master" -o ControlPersist=900 \
-            -o PreferredAuthentications=publickey -o ConnectTimeout=10 -f -N > /dev/null; then
+    # ssh takes the first value given for an option: the master's come before SSH_OPTS,
+    # whose ControlMaster=no and ControlPath=none would win otherwise [uellue-bot/devvm#38]
+    local base=$SSH_OPTS
+    SSH_OPTS="-o ControlMaster=yes -o ControlPath=$SSH_MUX_DIR/master -o ControlPersist=900 $base"
+    if ! vm_ssh -o PreferredAuthentications=publickey -o ConnectTimeout=10 -f -N > /dev/null; then
+        SSH_OPTS=$base
         echo "No connection to $DEVVM_VM_NAME with the key $SSH_KEY." >&2
         return 1
     fi
-    SSH_OPTS="$SSH_OPTS -o ControlMaster=no -o ControlPath=$SSH_MUX_DIR/master -o BatchMode=yes"
+    SSH_OPTS="-o ControlMaster=no -o ControlPath=$SSH_MUX_DIR/master -o BatchMode=yes $base"
 }
 
 ssh_master_close() {

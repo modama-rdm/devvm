@@ -453,6 +453,13 @@ decision its source; the principal's answers 74 and 76 there]
 - All connections, git's too, start with `ForwardAgent=no`, `ForwardX11=no`,
   `PermitLocalCommand=no`; with `ssh`, the first value obtained holds, so they beat
   `~/.ssh/config`. [uellue-bot/devvm#4]
+- All connections, git's too, carry `ControlMaster=no` and `ControlPath=none`, so that
+  a `ControlMaster auto` in `~/.ssh/config` neither makes one of devvm's connections the
+  shared master nor sends it through another's; an `-o Control...` given to `devvm ssh`
+  comes after them and is ignored. `setup-dev`'s own master (below) puts its options
+  before these. [uellue-bot/devvm#38: with sharing, `create`'s wait for cloud-init became
+  the master of a `devvm ssh sudo tail -f ...` in another terminal and did not end until
+  that session did; OpenSSH 10.0p2]
 - The private key beside `DEVVM_SSH_PUBKEY_FILE` (the same path without `.pub`), when it
   exists, is passed with `-i` to every connection, also git's. Without it, ssh offers
   only the keys of `~/.ssh` and of an agent, so a key elsewhere would fail with
@@ -812,8 +819,8 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   (F11, the principal, 2026-12-15): one connection without a time limit opens ssh's
   ControlMaster (`-f -N`, `ConnectTimeout=10`, `PreferredAuthentications=publickey`, so
   no password prompt follows a refused key), where ssh asks its own question; every
-  later connection of the run adds `ControlMaster=no`, that `ControlPath` and
-  `BatchMode=yes`, so it authenticates through the master and asks nothing, also under
+  later connection of the run puts `ControlMaster=no`, that `ControlPath` and
+  `BatchMode=yes` before devvm's other options, so it authenticates through the master and asks nothing, also under
   `timeout`, and fails at once should the master be gone (without BatchMode it would wait
   for an answer it cannot get until its limit; checked with ssh 10.0, review). The
   socket lies in a folder from `mktemp -d` (mode 700) in `/tmp`, not `TMPDIR`, which can
