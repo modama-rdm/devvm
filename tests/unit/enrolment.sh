@@ -481,6 +481,16 @@ test_a_key_that_needs_a_passphrase_stops_before_anything_is_sent() {
 # a time limit opens ssh's ControlMaster, every later connection of the run goes through
 # it, and the end of setup-dev closes it and removes its folder (the owner, 2026-12-15:
 # "just let the user enter the passphrase")
+# What the real ssh makes of a connection's options for sharing (ssh -G prints the
+# resolved configuration and connects nowhere): batchmode, controlmaster and controlpath,
+# which ssh leaves out for none. ssh takes the first value given for an option, so the
+# order of devvm's options decides [uellue-bot/devvm#38].
+sharing() {   # OPTION...
+    # shellcheck disable=SC2086  # SSH_OPTS: words, as vm_ssh passes them
+    command ssh -F /dev/null $SSH_OPTS "$@" -G vm 2> /dev/null |
+        awk '$1 == "batchmode" || $1 == "controlmaster" || $1 == "controlpath" { printf "%s=%s ", $1, $2 }'
+}
+
 test_a_key_that_needs_a_passphrase_is_asked_for_once_at_a_terminal() {
     make_enrolment
     enrol_site
@@ -488,16 +498,16 @@ test_a_key_that_needs_a_passphrase_is_asked_for_once_at_a_terminal() {
     load
     stdin_is_terminal() { true; }
     vm_ssh() {
-        local opts=()
+        local opts=() s
         while [ "${1:-}" = -o ]; do opts+=("$1" "$2"); shift 2; done
-        printf '%s\n' "prefix=[${SSH_PREFIX:-}] options=[${opts[*]}] sshopts=[$SSH_OPTS] $*" >> "$TMP/vm-commands"
-        case "${opts[*]} $SSH_OPTS" in
-            *ControlMaster=yes*)
-                local path="${opts[*]}"
-                path=${path##*ControlPath=}
+        s=$(sharing "${opts[@]}")
+        printf '%s\n' "prefix=[${SSH_PREFIX:-}] sharing=[$s] $*" >> "$TMP/vm-commands"
+        case $s in
+            *controlmaster=true*)
+                local path=${s##*controlpath=}
                 : > "${path%% *}"; echo "${path%% *}" > "$TMP/socket"; return 0 ;;
-            *ControlPath=*) ;;
-            *BatchMode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
+            *controlpath=*) ;;
+            *batchmode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
         esac
         [ $# -gt 0 ] || return 0
         (cd "$TMP/vmhome" && HOME=$TMP/vmhome bash -c "$*")
@@ -506,24 +516,28 @@ test_a_key_that_needs_a_passphrase_is_asked_for_once_at_a_terminal() {
     setup_dev --claude-token-file "$(token_file)"
     assert_eq "$RC" 0 "status of setup-dev: $(cat "$TMP/out")"
     assert_contains "$(cat "$TMP/out")" "once, for the whole setup-dev"
-    local master
-    master=$(grep -n 'ControlMaster=yes' "$TMP/vm-commands")
-    assert_eq "$(grep -c 'ControlMaster=yes' "$TMP/vm-commands")" 1 "masters: $master"
+    local master socket
+    master=$(grep -n 'controlmaster=true' "$TMP/vm-commands")
+    assert_eq "$(grep -c 'controlmaster=true' "$TMP/vm-commands")" 1 "masters: $master"
+    socket=$(cat "$TMP/socket")
+    assert_contains "$master" "controlpath=$socket "
     # Without a time limit, so that the question can be answered, and in the background
     assert_contains "$master" "prefix=[]"
     assert_contains "$master" "-f -N"
+    # The connections before it share nothing
+    if sed -n "1,$((${master%%:*} - 1))p" "$TMP/vm-commands" | grep -v 'controlmaster=false \]'; then
+        fail "a connection before the master that shares one"
+    fi
     # Every connection after it goes through it, also those with a time limit
     local after
     after=$(sed -n "$((${master%%:*} + 1)),\$p" "$TMP/vm-commands" | grep -v '^ssh ')
     [ -n "$after" ] || fail "no connection after the master"
     # and fails at once, without a question, should the master be gone (BatchMode)
-    if grep -v 'ControlMaster=no -o ControlPath=[^ ]* -o BatchMode=yes' <<< "$after"; then
+    if grep -vF "sharing=[batchmode=yes controlmaster=false controlpath=$socket ]" <<< "$after"; then
         fail "a connection that does not go through the master"
     fi
     grep -q 'prefix=\[timeout' <<< "$after" || fail "no connection with a time limit went through it"
     # Closed at the end, its folder gone
-    local socket
-    socket=$(cat "$TMP/socket")
     assert_contains "$(grep '^ssh ' "$TMP/vm-commands")" "ControlPath=$socket -O exit"
     [ ! -e "$(dirname "$socket")" ] || fail "the master's folder was left: $(dirname "$socket")"
     assert_contains "$(record)" "stdin=[sk-ant-oat01-MADE-UP-FOR-A-TEST-0000000000000000]"
@@ -537,14 +551,16 @@ test_a_passphrase_not_given_at_a_terminal_sends_nothing() {
     load
     stdin_is_terminal() { true; }
     vm_ssh() {
-        printf '%s\n' "sshopts=[$SSH_OPTS] $*" >> "$TMP/vm-commands"
-        case $* in
-            *ControlMaster=yes*)
-                local path="$*"
-                path=${path##*ControlPath=}
+        local opts=() s
+        while [ "${1:-}" = -o ]; do opts+=("$1" "$2"); shift 2; done
+        s=$(sharing "${opts[@]}")
+        printf '%s\n' "sharing=[$s] $*" >> "$TMP/vm-commands"
+        case $s in
+            *controlmaster=true*)
+                local path=${s##*controlpath=}
                 dirname "${path%% *}" > "$TMP/socketdir"
                 echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
-            *BatchMode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
+            *batchmode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
         esac
         return 1
     }
@@ -565,15 +581,15 @@ test_a_failing_step_after_the_passphrase_still_closes_the_connection() {
     load
     stdin_is_terminal() { true; }
     vm_ssh() {
-        local opts=()
+        local opts=() s
         while [ "${1:-}" = -o ]; do opts+=("$1" "$2"); shift 2; done
-        case "${opts[*]} $SSH_OPTS" in
-            *ControlMaster=yes*)
-                local path="${opts[*]}"
-                path=${path##*ControlPath=}
+        s=$(sharing "${opts[@]}")
+        case $s in
+            *controlmaster=true*)
+                local path=${s##*controlpath=}
                 : > "${path%% *}"; echo "${path%% *}" > "$TMP/socket"; return 0 ;;
-            *ControlPath=*) echo "the step fails" >&2; return 3 ;;
-            *BatchMode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
+            *controlpath=*) echo "the step fails" >&2; return 3 ;;
+            *batchmode=yes*) echo "egg@vm: Permission denied (publickey)." >&2; return 255 ;;
         esac
     }
     ssh() { printf '%s\n' "ssh $*" >> "$TMP/vm-commands"; }
