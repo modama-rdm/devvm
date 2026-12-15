@@ -5341,23 +5341,34 @@ declare -gA SETUP_DEV_NEEDS=([kaizen]=claude [mattpocock]=claude)
 # comma-separated and read left to right: -NAME removes, +NAME adds, and a list with a
 # NAME without a sign starts from nothing; default and all name the sets. After each list,
 # a plugin whose claude the list removed goes too, and one that lacks claude otherwise
-# brings it; a list that names a plugin and removes claude stops. Sets SETUP_DEV_SET
-# (comma-separated, in the order above) and SETUP_DEV_NOTES (lines saying what went or
-# came with claude).
+# brings it; a list that names a plugin and removes claude stops. Spaces around a name
+# are ignored; a list with a newline or another control character stops (read would take
+# its first line only). Sets SETUP_DEV_SET (comma-separated, in the order above) and
+# SETUP_DEV_NOTES (lines saying which plugins of the final set came with claude, or are
+# left out with it).
 setup_dev_parts() {   # VARIABLE_LIST OPTION_LIST
-    local -A in=() added=() removed=() gone=()
-    local list item name p need fresh items=() names=() went=() came=()
+    local -A in=() added=() removed=() gone=() left=() brought=()
+    local list item name p need fresh items=() names=() went=() came=() raw=() what
     for p in "${SETUP_DEV_ALL[@]}"; do in[$p]=1; done
     SETUP_DEV_NOTES=''
-    for list in "$1" "$2"; do
-        added=() removed=() gone=() fresh=''
-        IFS=, read -ra items <<< "$list"
+    for what in DEVVM_SETUP_DEV_PARTS --parts; do
+        if [ "$what" = --parts ]; then list=$2; else list=$1; fi
+        if [[ $list == *[[:cntrl:]]* ]]; then
+            echo "setup-dev: $what holds a newline or another control character; write the parts on one line, separated by commas. Nothing was installed." >&2
+            exit 1
+        fi
+        added=() removed=() gone=() fresh='' items=()
+        IFS=, read -ra raw <<< "$list"
+        for item in "${raw[@]}"; do
+            item=${item#"${item%%[![:space:]]*}"}
+            item=${item%"${item##*[![:space:]]}"}
+            [ -z "$item" ] || items+=("$item")
+        done
         for item in "${items[@]}"; do
-            [ -n "$item" ] || continue
             case $item in [+-]*) name=${item:1} ;; *) name=$item; fresh=1 ;; esac
             case " ${SETUP_DEV_ALL[*]} default all " in
                 *" $name "*) ;;
-                *) echo "Unknown part for setup-dev: $name (the parts: $(comma_list "${SETUP_DEV_ALL[@]}"); and default, all)" >&2
+                *) echo "Unknown part for setup-dev: \"$name\" (the parts: $(comma_list "${SETUP_DEV_ALL[@]}"); and default, all)" >&2
                    exit 1 ;;
             esac
             if [ "${item:0:1}" = - ]; then removed[$name]=1; else added[$name]=1; fi
@@ -5369,16 +5380,15 @@ setup_dev_parts() {   # VARIABLE_LIST OPTION_LIST
                 exit 1
             fi
         done
-        [ -z "$fresh" ] || in=()
+        [ -z "$fresh" ] || in=() left=() brought=()
         for item in "${items[@]}"; do
-            [ -n "$item" ] || continue
             name=${item#[+-]}
             case $name in default|all) names=("${SETUP_DEV_ALL[@]}") ;; *) names=("$name") ;; esac
             for p in "${names[@]}"; do
+                unset "left[$p]" "brought[$p]"
                 if [ "${item:0:1}" = - ]; then unset "in[$p]"; gone[$p]=1; else in[$p]=1; fi
             done
         done
-        went=() came=()
         for p in "${SETUP_DEV_ALL[@]}"; do
             need=${SETUP_DEV_NEEDS[$p]:-}
             if [ -z "$need" ] || [ -z "${in[$p]:-}" ] || [ -n "${in[$need]:-}" ]; then
@@ -5386,15 +5396,23 @@ setup_dev_parts() {   # VARIABLE_LIST OPTION_LIST
             fi
             if [ -n "${removed[$need]:-}" ]; then
                 unset "in[$p]"
-                [ -n "${gone[$p]:-}" ] || went+=("$p")
+                [ -n "${gone[$p]:-}" ] || left[$p]=1
             else
                 in[$need]=1
-                came+=("$p")
+                brought[$p]=1
             fi
         done
-        [ ${#went[@]} -eq 0 ] || SETUP_DEV_NOTES+="setup-dev: $(and_list "${went[@]}") $(needs_word ${#went[@]}) claude: left out with it."$'\n'
-        [ ${#came[@]} -eq 0 ] || SETUP_DEV_NOTES+="setup-dev: $(and_list "${came[@]}") $(needs_word ${#came[@]}) claude: installed with it."$'\n'
     done
+    # The notes of the final set: a plugin left out while claude is still out, one that
+    # brought claude while it is still in
+    for p in "${SETUP_DEV_ALL[@]}"; do
+        need=${SETUP_DEV_NEEDS[$p]:-}
+        [ -n "$need" ] || continue
+        if [ -n "${left[$p]:-}" ] && [ -z "${in[$p]:-}" ] && [ -z "${in[$need]:-}" ]; then went+=("$p"); fi
+        if [ -n "${brought[$p]:-}" ] && [ -n "${in[$p]:-}" ]; then came+=("$p"); fi
+    done
+    [ ${#went[@]} -eq 0 ] || SETUP_DEV_NOTES+="setup-dev: $(and_list "${went[@]}") $(needs_word ${#went[@]}) claude: left out with it."$'\n'
+    [ ${#came[@]} -eq 0 ] || SETUP_DEV_NOTES+="setup-dev: $(and_list "${came[@]}") $(needs_word ${#came[@]}) claude: installed with it."$'\n'
     SETUP_DEV_SET=''
     for p in "${SETUP_DEV_ALL[@]}"; do
         [ -z "${in[$p]:-}" ] || SETUP_DEV_SET+=${SETUP_DEV_SET:+,}$p
@@ -5479,6 +5497,8 @@ cmd_setup_dev() {
     email=$(as_user git ${REPO_ROOT:+-C "$REPO_ROOT"} config user.email || true)
     if [ -z "$claude" ]; then
         # The token comes with claude only
+        [ -z "${DEVVM_CLAUDE_TOKEN_FILE:-}" ] ||
+            echo "setup-dev: the token of DEVVM_CLAUDE_TOKEN_FILE is not sent: claude is not among the parts."
         vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --parts "$SETUP_DEV_SET"
     elif [ -z "${DEVVM_CLAUDE_TOKEN_FILE:-}" ]; then
         vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --parts "$SETUP_DEV_SET"

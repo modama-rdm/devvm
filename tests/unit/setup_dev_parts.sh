@@ -56,7 +56,8 @@ test_the_option_adds_claude_back_for_a_plugin() {
     . "$DEVVM"
     setup_dev_parts -claude +kaizen
     assert_eq "$SETUP_DEV_SET" "git,screenshots,claude,kaizen,openspec"
-    assert_contains "$SETUP_DEV_NOTES" "kaizen needs claude: installed with it"
+    # The notes describe the final set only (review of the branch): claude is installed
+    assert_eq "$SETUP_DEV_NOTES" "setup-dev: kaizen needs claude: installed with it."$'\n'
 }
 
 test_a_plugin_and_minus_claude_in_one_list_stop() {
@@ -70,9 +71,26 @@ test_a_plugin_and_minus_claude_in_one_list_stop() {
 test_an_unknown_name_lists_the_parts() {
     . "$DEVVM"
     assert_fails setup_dev_parts '' -screenshot
-    assert_eq "$(cat "$TMP/out")" "Unknown part for setup-dev: screenshot (the parts: git, screenshots, claude, kaizen, mattpocock, openspec; and default, all)"
+    assert_eq "$(cat "$TMP/out")" "Unknown part for setup-dev: \"screenshot\" (the parts: git, screenshots, claude, kaizen, mattpocock, openspec; and default, all)"
     assert_fails setup_dev_parts 'egg' ''
-    assert_contains "$(cat "$TMP/out")" "Unknown part for setup-dev: egg"
+    assert_contains "$(cat "$TMP/out")" "Unknown part for setup-dev: \"egg\""
+}
+
+# Review of the branch: "git, claude" failed with an invisible space before claude
+test_spaces_around_a_name_are_ignored() {
+    . "$DEVVM"
+    assert_eq "$(parts '' 'git, claude')" git,claude
+    assert_eq "$(parts ' -openspec ,' ' -claude ')" "git,screenshots"
+}
+
+# Review of the branch: read reads one line, so a newline dropped the rest of the list
+# while the printed source showed all of it
+test_a_newline_in_the_variable_is_refused() {
+    . "$DEVVM"
+    assert_fails setup_dev_parts $'-openspec\n-claude' ''
+    assert_eq "$(cat "$TMP/out")" "setup-dev: DEVVM_SETUP_DEV_PARTS holds a newline or another control character; write the parts on one line, separated by commas. Nothing was installed."
+    assert_fails setup_dev_parts '' $'git\tclaude'
+    assert_contains "$(cat "$TMP/out")" "setup-dev: --parts holds a newline or another control character"
 }
 
 test_the_option_is_read_after_the_variable() {
@@ -159,6 +177,8 @@ test_without_claude_no_token_is_sent_and_no_claude_named() {
     assert_not_contains "$out" "then: claude"
     assert_not_contains "$out" "first start of claude"
     [ ! -s "$TMP/stdin" ] || fail "sent on stdin: $(cat "$TMP/stdin")"
+    # ... and says so (review of the branch)
+    assert_contains "$out" "setup-dev: the token of DEVVM_CLAUDE_TOKEN_FILE is not sent: claude is not among the parts."
 }
 
 test_with_claude_the_token_is_sent() {
