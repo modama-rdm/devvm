@@ -63,6 +63,22 @@ test_test_without_config_points_to_init() {
     assert_contains "$(cat "$TMP/out")" "set DEVVM_TEST_COMMAND in $PROJECT_DIR/config.env, see README"
 }
 
+# ls lists every machine on the host, an agent machine named outside this project's prefix
+# too; -a is still taken and changes nothing (round 141 of Werkstatt's record, item 399)
+test_ls_lists_every_machine_with_or_without_a() {
+    . "$DEVVM"
+    VMS=$(printf '%s\n' kontor "$DEVVM_VM_NAME")
+    virsh() { [ "$1 ${2:-}" != "list --all" ] || echo "$VMS"; }
+    vm_state() { echo "shut off"; }
+    vm_ip() { :; }
+    local plain all
+    plain=$(cmd_ls 2>&1)
+    all=$(cmd_ls -a 2>&1)
+    assert_contains "$plain" "kontor"
+    assert_contains "$plain" "* $DEVVM_VM_NAME"
+    assert_eq "$plain" "$all" "ls and ls -a"
+}
+
 test_ls_says_when_this_checkout_has_no_vm() {
     . "$DEVVM"
     VMS=other-vm

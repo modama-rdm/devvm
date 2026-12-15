@@ -163,14 +163,28 @@ test_a_first_run_with_agent_machines_by_default() {
     assert_contains "$(cat "$TMP/out")" "account"
 }
 
-test_a_first_run_with_no_or_an_empty_answer() {
-    local a
-    for a in n ""; do
-        first_run "$a"
-        grep -qx "DEVVM_AGENT_DEFAULT='0'" "$(site)" || fail "answer [$a]: $(cat "$(site)")"
-        assert_not_contains "$(cat "$(site)")" DEVVM_AGENT_ACCOUNT=
-        assert_not_contains "$(cat "$TMP/out")" "account"
-    done
+test_a_first_run_with_no() {
+    first_run n
+    grep -qx "DEVVM_AGENT_DEFAULT='0'" "$(site)" || fail "answer n: $(cat "$(site)")"
+    assert_not_contains "$(cat "$(site)")" DEVVM_AGENT_ACCOUNT=
+    assert_not_contains "$(cat "$TMP/out")" "account"
+}
+
+# Enter answers yes on a first run (round 141 of Werkstatt's record, items 395 and 398)
+test_a_first_run_with_an_empty_answer_makes_agent_machines_the_default() {
+    first_run "" egg-bot
+    assert_contains "$(cat "$TMP/out")" "agent machines by default? [Y/n]"
+    grep -qx "DEVVM_AGENT_DEFAULT='1'" "$(site)" || fail "empty answer: $(cat "$(site)")"
+    grep -qx "DEVVM_AGENT_ACCOUNT='egg-bot'" "$(site)" || fail "no account line: $(cat "$(site)")"
+}
+
+# On a later run Enter keeps what site.env says, also a no
+test_a_later_run_keeps_no_on_an_empty_answer() {
+    first_run n
+    setup_with "" "" ""
+    assert_eq "$RC" 0 "status of setup: $(cat "$TMP/out")"
+    assert_contains "$(cat "$TMP/out")" "agent machines by default? [y/N]"
+    grep -qx "DEVVM_AGENT_DEFAULT='0'" "$(site)" || fail "empty answer: $(cat "$(site)")"
 }
 
 test_an_empty_login_writes_no_line() {

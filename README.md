@@ -56,7 +56,7 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
   (`apt install podman`, with entries for your user in `/etc/subuid` and `/etc/subgid`),
   or Docker (`apt install docker.io`, and membership in the group `docker`, which is as
   good as root on the host). On a host with only Podman or Docker, libvirt is not needed:
-  `devvm ls -a` says that it did not ask libvirt, and only `create --backend libvirt`
+  `devvm ls` says that it did not ask libvirt, and only `create --backend libvirt`
   names what is missing. For `create --gpu`: the NVIDIA Container Toolkit.
 
 ## Installation
@@ -166,7 +166,7 @@ To address a VM other than the one of this checkout, give its name with `-n`:
 ## Usage
 
 ```
-devvm ls          # VMs of this project, * marks the one of this checkout; -a: all on this host
+devvm ls          # every machine on this host; * marks the one of this checkout
 devvm create      # download and verify the base image, create and boot the VM, wait for
                   # cloud-init and the project's provisioning, snapshot "clean"
 devvm ssh         # log in
@@ -564,7 +564,7 @@ the project's `config.env` or the environment) makes the machine a container ins
 a VM. The backend is fixed when the machine is made: every later command finds it from
 the machine itself. Afterwards the machine is used as a VM is: `ssh`, `cp`, `push`,
 `fetch`, `wait`, `setup-dev`, `add-work`, `use`, `start`, `stop`, `destroy`, and
-`test --no-reset`. `devvm ls -a` lists the VMs and containers in one table, with the
+`test --no-reset`. `devvm ls` lists the VMs and containers in one table, with the
 column `BACKEND`:
 
 ```
@@ -574,7 +574,7 @@ column `BACKEND`:
 ```
 
 A name is unique across libvirt, Podman and Docker: `create` refuses a name that one of
-them holds, and devvm stops where two of them hold one (`ls -a` marks such a name).
+them holds, and devvm stops where two of them hold one (`ls` marks such a name).
 devvm acts only on containers it made (the label `devvm.machine=1`).
 
 When libvirt, Podman or Docker is installed but does not answer (Docker's daemon stopped,

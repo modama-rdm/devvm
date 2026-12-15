@@ -441,6 +441,10 @@ cmd_setup() {
     old_pool=$(setup_old DEVVM_POOL_DIR) old_key=$(setup_old DEVVM_SSH_PUBKEY_FILE)
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
     [ "$old_agent" = 1 ] || old_agent=0
+    # Enter answers yes on a first run (no site.env yet), and keeps what site.env says on a
+    # later one, also where it has no line (round 141 of Werkstatt's record, items 395, 398)
+    local agent_enter=$old_agent
+    [ -f "$SITE_ENV" ] || agent_enter=1
     if [ -n "$no_libvirt" ]; then
         echo "Directory for the SSH host keys and stored definitions of all projects' machines."
     else
@@ -466,12 +470,12 @@ cmd_setup() {
     fi
     echo "An agent machine shares nothing with this workstation and gets none of your keys,"
     echo "identity or shared Claude token (README, \"Agent machines\")."
-    if [ "$old_agent" = 1 ]; then prompt="[Y/n]"; else prompt="[y/N]"; fi
+    if [ "$agent_enter" = 1 ]; then prompt="[Y/n]"; else prompt="[y/N]"; fi
     answer=$(setup_ask "Make VMs agent machines by default? $prompt ")
     case $answer in
         y|Y|yes) agent=1 ;;
         n|N|no) agent=0 ;;
-        "") agent=$old_agent ;;
+        "") agent=$agent_enter ;;
         *) setup_stop "the answer about agent machines was not y or n, but: $(vm_text "$(fit "$answer")")" \
             "Run $PROG setup again and answer y or n." ;;
     esac
@@ -693,7 +697,7 @@ default_prefix() { echo "$(repo_name | tr -c 'A-Za-z0-9\n' '-')-"; }
 OPT_VM_NAME=
 while [ $# -gt 0 ]; do
     case $1 in
-        -n|--vm) [ $# -ge 2 ] || { echo "$1 needs a VM name (see: $PROG ls -a)" >&2; exit 1; }
+        -n|--vm) [ $# -ge 2 ] || { echo "$1 needs a VM name (see: $PROG ls)" >&2; exit 1; }
                  OPT_VM_NAME=$2; shift 2 ;;
         -n*) OPT_VM_NAME=${1#-n}; shift ;;
         *) break ;;
@@ -1054,7 +1058,7 @@ else
                 elif [ -n "$REPO_ROOT" ]; then
                     echo "Detached HEAD, no default VM: pass -n VM, or set one with: $PROG use VM (see: $PROG ls)" >&2
                 else
-                    echo "Not in a git repository, no default VM: pass -n VM (see: $PROG ls -a)" >&2
+                    echo "Not in a git repository, no default VM: pass -n VM (see: $PROG ls)" >&2
                 fi
                 exit 1 ;;
         esac
@@ -1426,8 +1430,8 @@ named after the branch, unless set with: $PROG use VM
   --version         print the commit devvm runs from, its date, and whether it is a
                     release (on stable of origin as the clone last fetched it)
   help | -h | --help  this text
-  ls [-a]           list the VMs of this project, with -a all VMs on this host, with their
-                    backend (libvirt, podman, docker); * marks the one of this checkout
+  ls                list every machine on this host, with its backend (libvirt, podman,
+                    docker); * marks the one of this checkout
   use [VM|--clear]  set the VM of this checkout, instead of the one named after the
                     branch (e.g. to keep a VM across branches); without VM: show it
   create [--no-wait] [--no-agent] [--image SPEC] [--backend libvirt|podman|docker] [--gpu]
@@ -1556,14 +1560,14 @@ container_refuse() {   # WHAT INSTEAD
 require_vm() {
     vm_exists && return
     case $VM_NAME_FROM in
-        option) echo "No VM $DEVVM_VM_NAME (see: $PROG ls -a)" >&2 ;;
+        option) echo "No VM $DEVVM_VM_NAME (see: $PROG ls)" >&2 ;;
         checkout) echo "No VM $DEVVM_VM_NAME, which this checkout uses (set with $PROG use). Create it with: $PROG create, or use another one: $PROG use VM" >&2 ;;
         branch) echo "No VM $DEVVM_VM_NAME for this checkout. Create it with: $PROG create, or keep using an existing VM: $PROG use VM (see: $PROG ls)" >&2 ;;
         *) echo "No VM $DEVVM_VM_NAME (from DEVVM_VM_NAME). Create it with: $PROG create (see: $PROG ls)" >&2 ;;
     esac
     # It may be a machine of a backend this run does not see (hallway test, bug 7)
     if [ -n "$LIBVIRT_OFF" ] && [ -z "$LIBVIRT_SILENT" ]; then
-        echo "libvirt was not asked: its prerequisites are missing (see: $PROG ls -a)" >&2
+        echo "libvirt was not asked: its prerequisites are missing (see: $PROG ls)" >&2
     fi
     backends_unseen seen | grep -v '^libvirt: not asked' >&2 || true
     libvirt_down_hint
@@ -1641,8 +1645,14 @@ create_size() {
     done
     local disk=", $DEVVM_DISK_GB GB disk"
     [[ " $SIZE_ITEMS " == *" DISK_GB "* ]] || disk=''
-    read -rp "Make $DEVVM_VM_NAME with $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory$disk? [y/N] " answer || answer=
-    [ "$answer" = y ] || { echo "Nothing was made." >&2; exit 1; }
+    # Enter makes it (round 141 of Werkstatt's record, items 395 and 398); the end of the
+    # input is no answer
+    read -rp "Make $DEVVM_VM_NAME with $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory$disk? [Y/n] " answer ||
+        { echo; echo "No answer; nothing was made." >&2; exit 1; }
+    case $answer in
+        ""|y|Y|yes) ;;
+        *) echo "Nothing was made." >&2; exit 1 ;;
+    esac
 }
 
 create_size_words() {   # ITEM: sets label and unit of create_size
@@ -4346,20 +4356,14 @@ cmd_use() {
 }
 
 cmd_ls() {
-    local filter name names state ip size snaps mark
+    local name names state ip size snaps mark
+    # Every machine on the host, as -a did, which is still taken and changes nothing: agent
+    # machines are named outside a project's prefix (round 141 of Werkstatt's record, item 399)
     case "${1:-}" in
         ""|-a) ;;
-        *) echo "Unknown option for ls: $1 (only -a)" >&2; exit 1 ;;
+        *) echo "Unknown option for ls: $1 (ls lists every machine; -a changes nothing)" >&2; exit 1 ;;
     esac
-    [ $# -le 1 ] || { echo "ls takes at most -a, got: $*" >&2; exit 1; }
-    if [ "${1:-}" = -a ]; then
-        filter=.
-    elif [ -n "${DEVVM_VM_PREFIX:-}" ]; then
-        filter="^$DEVVM_VM_PREFIX"
-    else
-        echo "Not in a git repository, listing all VMs" >&2
-        filter=.
-    fi
+    [ $# -le 1 ] || { echo "ls takes no arguments, got: $*" >&2; exit 1; }
     # The machines of all backends in one table, sorted by name (decision 2); each row
     # first as "NAME<tab>BACKEND<tab>ROW" for the sort and the mark of a name held twice
     local rows=() t names notes=() rc vms=''
@@ -4383,7 +4387,7 @@ cmd_ls() {
             snaps=$(virsh snapshot-list "$name" --name | grep . | paste -sd, - | sed 's/,/, /g' || true)
             mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
             rows+=("$name"$'\t'libvirt$'\t'"$(printf '%s %-28s %-8s %-10s %-16s %6s  %s' "$mark" "$name" libvirt "$state" "${ip:--}" "${size:--}" "$snaps")")
-        done < <(grep "$filter" <<< "$vms")
+        done <<< "$vms"
     fi
     mapfile -t notes < <(backends_unseen listed)
     local tools=("${CONTAINER_TOOLS[@]}")
@@ -4404,7 +4408,7 @@ cmd_ls() {
             state=$(container_state "$t" "$name" || echo unknown)
             ip=$(container_addr "$t" "$name")
             rows+=("$name"$'\t'"$t"$'\t'"$(printf '%s %-28s %-8s %-10s %-16s %6s  %s' "$mark" "$name" "$t" "$state" "${ip:--}" - -)")
-        done < <(grep "$filter" <<< "$names" || true)
+        done <<< "$names"
     done
     for t in "${CONTAINER_TOOLS_LEFT_OUT[@]}"; do
         notes+=("$(tool_word "$t"): left out by DEVVM_CONTAINER_TOOLS ($CONTAINER_TOOLS_ORIGIN), not asked")

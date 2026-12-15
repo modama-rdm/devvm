@@ -154,7 +154,7 @@ free to do all of that, while its mistakes must not hit the host [README].
 - **F16 Machines in containers.** `create --backend podman|docker` (or `DEVVM_BACKEND`)
   makes the machine a container; libvirt stays the default, and the backend is fixed for
   the machine's life. Afterwards the same commands work ("A switch specified in `create`
-  for werkstatt and devvm, and after that it works the same"); `ls -a` lists all machines
+  for werkstatt and devvm, and after that it works the same"); `ls` lists all machines
   with their backend; a name is unique across the three, and `create` refuses while an
   installed backend does not answer, naming a setting (`DEVVM_CONTAINER_TOOLS`) that
   leaves a container tool out on purpose [the hallway test of 2026-12-12, bug 1; the
@@ -167,6 +167,18 @@ free to do all of that, while its mistakes must not hit the host [README].
   the principal, 2026-12-14); not yet for VMs. [the principal in Werkstatt's
   decision record, round 136, items 361 to 365 (leans 76, 77, 79), and round 137, items
   366 and 367 ("yes I'd say so"); Werkstatt's change `containers`; uellue-bot/devvm#29]
+  `ls` lists every machine on the host, those of other projects and agent machines too;
+  `-a` is still taken and changes nothing. [the principal, 2026-12-15: "I've been using
+  `devvm ls -a` pretty much exclusively now with agent machines. I think we can just make
+  that behavior the default"; Werkstatt's round 141, item 399]
+
+- **F17 Questions that confirm a step default to yes.** The questions of `setup` and
+  `create` that confirm a step the person started take Enter as yes (`[Y/n]`); the end of
+  the input is no answer and makes nothing. On a later `setup`, Enter keeps what
+  `site.env` says. Questions that guard data or the host (`destroy`, `reset`, trusting a
+  remote definition) stay `[y/N]`. [uellue-bot/werkstatt#114, the principal: "Many
+  questions during setup should default to y and not n"; Werkstatt's round 141, items 395
+  and 398]
 
 ## Non-functional requirements
 
