@@ -784,8 +784,19 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   ends with status 124 and a message; a 300 s step that reaches its limit says so too,
   with a hint to `ssh-add` for a key that left the agent after the probe).
   Under `timeout` ssh cannot ask a question: before the first connection, `wait`'s probe
-  in batch mode (each try within `timeout 20`) checks that the key works without one; a
-  key that needs its passphrase stops `setup-dev` before anything is sent, with "load
+  in batch mode (each try within `timeout 20`) checks that the key works without one. A
+  key that needs its passphrase is asked for once when standard input is a terminal
+  (F11, the principal, 2026-12-15): one connection without a time limit opens ssh's
+  ControlMaster (`-f -N`, `ConnectTimeout=10`), where ssh asks its own question; every
+  later connection of the run adds `ControlMaster=no` and that `ControlPath`, so it
+  authenticates through the master and asks nothing, also under `timeout`. The socket
+  lies in a folder from `mktemp -d` (mode 700) under `TMPDIR` or `/tmp`, short enough for
+  a socket's path; an EXIT trap closes the master (`ssh -O exit`) and removes the folder.
+  While it is open, any process of the user may use it without the passphrase: accepted
+  for the setup ("like breaking into a prison instead of out of it"). The pinned options
+  (no agent, no X11, no local command) hold on the master and on each connection through
+  it. Not answered, or wrong three times: "Nothing was sent". Without a terminal, such a
+  key stops `setup-dev` before anything is sent, with "load
   the key first (ssh-add KEY)", the key by its path; without a private key beside the
   public one, the probe's own message says where ssh looks; no answer after three tries
   stops it as well, with the last error. At the
