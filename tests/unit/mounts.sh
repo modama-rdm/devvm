@@ -30,19 +30,27 @@ test_no_share() {
     assert_eq "$GUEST_WS" /home/dev/repo
 }
 
+# A linked worktree is shared at its host path, next to the main repository's git
+# directory, which its .git file names by absolute path [uellue-bot/devvm#42]
 test_linked_worktree_shares_git_dir() {
     git_q worktree add -q -b other ../wt
     cd ../wt
     . "$DEVVM"
     plan_mounts
     assert_eq "${FS_TAG[*]}" "devvm-ws devvm-git"
+    assert_eq "${FS_SRC[0]}" "$TMP/wt"
+    assert_eq "${FS_TGT[0]}" "$TMP/wt"
+    assert_eq "$GUEST_WS" "$TMP/wt"
     assert_eq "${FS_SRC[1]}" "$TMP/repo/.git"
     assert_eq "${FS_TGT[1]}" "$TMP/repo/.git"
 }
 
-# Issue #8. The VM's view of a linked worktree with a submodule, without a VM: the
-# checkout at GUEST_WS (moved there instead of shared), the git directory at its host
-# path, and the symlinks that guest_git_links makes, as setup.sh would
+# Issues #8 and uellue-bot/devvm#42. The VM's view of a linked worktree with a submodule,
+# without a VM: the checkout and the git directory at their host paths, and the link
+# from DEVVM_WORKSPACE_ROOT/<folder> that guest_git_links makes, as setup.sh would. git
+# run there leaves the submodule's core.worktree as the host has it: before #42, the
+# checkout was at /workspaces/<folder>, and git submodule update in the VM wrote a path
+# that broke git on the host.
 test_linked_worktree_with_submodules_in_vm() {
     git_q init -q -b main ../sub
     git_q -C ../sub commit -q --allow-empty -m sub
@@ -51,26 +59,39 @@ test_linked_worktree_with_submodules_in_vm() {
     git_q worktree add -q -b other ../wt
     cd ../wt
     git_q -c protocol.file.allow=always submodule update -q --init
+    local config=$TMP/repo/.git/worktrees/wt/modules/deploy/sub/config before
+    before=$(git config -f "$config" core.worktree)
     . "$DEVVM"
     DEVVM_WORKSPACE_ROOT=$TMP/workspaces
     plan_mounts
-    assert_eq "$GUEST_WS" "$TMP/workspaces/wt"
-    cd "$TMP"
-    mkdir workspaces
-    mv wt workspaces/
+    assert_eq "$GUEST_WS" "$TMP/wt"
     mkpoint() { mkdir -p "$1"; }
     eval "$(guest_git_links)"
-    cd "$GUEST_WS"
+    assert_eq "$(readlink "$TMP/workspaces/wt")" "$TMP/wt" "the link at the documented place"
+    # As a user who changes to /workspaces/wt in the VM
+    cd "$TMP/workspaces/wt"
     git status --short > "$TMP/out" 2>&1 || fail "git status: $(cat "$TMP/out")"
     assert_eq "$(cat "$TMP/out")" ""
+    git -c protocol.file.allow=always submodule update -q --init > "$TMP/out" 2>&1 ||
+        fail "git submodule update: $(cat "$TMP/out")"
+    git -c protocol.file.allow=always checkout -q --recurse-submodules other
+    assert_eq "$(git config -f "$config" core.worktree)" "$before" "the submodule's core.worktree"
     assert_contains "$(git submodule status)" " deploy/sub "
-    # The submodule's working tree is the checkout in the VM
-    assert_eq "$(git -C deploy/sub rev-parse --show-toplevel)" "$GUEST_WS/deploy/sub"
     echo change > deploy/sub/file
-    assert_contains "$(git status --short)" "? deploy/sub"
-    assert_eq "$GIT_MIRROR" "$TMP/workspaces/repo/.git"
-    # A second run of setup.sh leaves the links alone
+    # On the host
+    assert_contains "$(git -C "$TMP/wt" status --short)" "? deploy/sub"
+    git -C "$TMP/wt/deploy/sub" status > "$TMP/out" 2>&1 || fail "git status in the submodule on the host: $(cat "$TMP/out")"
+    # A second run of setup.sh leaves the link alone
     eval "$(guest_git_links)"
+    assert_eq "$(readlink "$TMP/workspaces/wt")" "$TMP/wt"
+}
+
+# A main checkout stays at DEVVM_WORKSPACE_ROOT/<folder>, with a link from its host path
+test_main_checkout_links_its_host_path() {
+    . "$DEVVM"
+    plan_mounts
+    assert_eq "$GUEST_WS" /workspaces/repo
+    assert_contains "$(guest_git_links)" "ln -s /workspaces/repo $TMP/repo"
 }
 
 test_missing_mount_source_says_where_it_is_set() {

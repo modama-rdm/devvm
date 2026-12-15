@@ -229,12 +229,10 @@ repository's git directory by its absolute path on the host, for example
 `create` also shares the main repository's git directory with the VM, under the same
 absolute path: `/home/me/src/project/.git` in the VM too.
 
-The worktree's submodules name that directory by a relative path instead: for a
-worktree `wt` next to `project` with a submodule `lib`, `lib/.git` says
-`gitdir: ../../project/.git/worktrees/wt/modules/lib`, which in the VM starts from
-`/workspaces/wt/lib`. So `create` also puts a symlink where that relative path leads in
-the VM (`/workspaces/project/.git` for a worktree next to the main checkout), pointing
-to the shared directory; it creates nothing where something exists already. git in the VM is
+The worktree itself is shared at its host path as well (`/home/me/src/wt` in the VM),
+and `/workspaces/wt` is a symlink to it; `devvm ssh` starts at the host path. git in
+the VM then sees the same paths as on the host, so that commands that write paths, such
+as `git submodule update`, leave the submodules working on the host. git in the VM is
 set up not to prune the other worktrees of the repository, whose folders it does not
 see (`gc.worktreePruneExpire=never`); avoid `git worktree prune` in the VM.
 
@@ -455,6 +453,8 @@ as well, and devvm then names `devvm fetch`: fetch the VM's commits, merge or re
 push again. `push --force` overwrites the VM's branch instead, as `git push --force`
 does; commits that were only there stay in the reflog of the VM's checkout
 (`git reflog BRANCH` in the VM). `fetch` before the first push says that the VM has no checkout yet.
+`push` and `fetch` carry the commits of the repository they run in, not those of its
+submodules; with submodules, the shared checkout is the simpler way.
 
 SSH to the VM is verified, not trust-on-first-use: `create` generates an ed25519 host
 key in `DEVVM_POOL_DIR` and hands it to cloud-init, and all connections check against it

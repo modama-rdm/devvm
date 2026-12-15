@@ -1947,9 +1947,9 @@ render() {
 FS_TAG=() FS_SRC=() FS_TGT=() FS_RO=() VOL_NAME=() VOL_TGT=()
 # The checkout as seen in the VM ("containerWorkspaceFolder")
 GUEST_WS=
-# For a linked worktree: the main repository's git directory and where it would lie in
-# the VM by its position relative to the checkout on the host (see guest_git_links)
-GIT_COMMON='' GIT_MIRROR=''
+# For a linked worktree, shared at its host path: DEVVM_WORKSPACE_ROOT/<folder>, a link
+# to it in the VM (see guest_git_links)
+WS_LINK=''
 
 # Paths end up in fstab, libvirt XML and option strings: keep them simple
 check_path() {
@@ -1992,17 +1992,21 @@ plan_mounts() {
     if [ "$DEVVM_SHARE_WORKSPACE" = 1 ]; then
         require_repo
         GUEST_WS=$DEVVM_WORKSPACE_ROOT/$(basename "$REPO_ROOT")
-        add_fs devvm-ws "$REPO_ROOT" "$GUEST_WS" ""
+        WS_LINK=''
         # A linked worktree's .git file points to the main repository's git directory by
-        # absolute host path; share that at the same path, so that git finds it
+        # absolute host path; share that at the same path, so that git finds it. The
+        # checkout, too, is shared at its host path, with a link at the usual place: git
+        # in the VM then writes the same relative paths between the two as on the host
+        # (submodules' core.worktree) [uellue-bot/devvm#42]
         common=$(as_user git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)
         case "$common/" in
             "$REPO_ROOT"/*) ;;
             *)
-                add_fs devvm-git "$common" "$common" ""
-                GIT_COMMON=$common
-                GIT_MIRROR=$(realpath -m "$GUEST_WS/$(realpath -m --relative-to="$REPO_ROOT" "$common")") ;;
+                WS_LINK=$GUEST_WS
+                GUEST_WS=$REPO_ROOT ;;
         esac
+        add_fs devvm-ws "$REPO_ROOT" "$GUEST_WS" ""
+        [ -z "$WS_LINK" ] || add_fs devvm-git "$common" "$common" ""
     fi
     read -rd '' -a specs <<< "$DEVVM_MOUNTS" || true
     for spec in "${specs[@]}"; do
@@ -3044,20 +3048,19 @@ EOS
     echo "if command -v git > /dev/null; then su - \"\$U\" -c $(printf %q "${cmd}true"); fi"
 }
 
-# Commands for setup.sh that make the git metadata of a shared checkout resolve in the VM,
-# where the checkout is at GUEST_WS instead of its host path; each creates a symlink
-# unless something is at its path already
+# Commands for setup.sh that link the checkout's other path in the VM to where it is
+# shared; each creates a symlink unless something is at its path already
 guest_git_links() {
-    [ "$DEVVM_SHARE_WORKSPACE" = 1 ] && [ "$GUEST_WS" != "$REPO_ROOT" ] || return 0
-    # The repository records a linked worktree by its host path; without that path,
-    # git in the VM considers the worktree prunable
-    link_cmd "$GUEST_WS" "$REPO_ROOT"
-    # Submodules of a linked worktree (and the worktree itself with git's
-    # extensions.relativeWorktrees) point to the main repository's git directory by a
-    # relative path, which only resolves if it lies in the same place relative to the
-    # checkout as on the host
-    if [ -n "$GIT_MIRROR" ] && [ "$GIT_MIRROR" != "$GIT_COMMON" ]; then
-        link_cmd "$GIT_COMMON" "$GIT_MIRROR"
+    [ "$DEVVM_SHARE_WORKSPACE" = 1 ] || return 0
+    if [ -n "$WS_LINK" ]; then
+        # A linked worktree at its host path: DEVVM_WORKSPACE_ROOT/<folder> leads there
+        # [uellue-bot/devvm#42]
+        link_cmd "$GUEST_WS" "$WS_LINK"
+    elif [ "$GUEST_WS" != "$REPO_ROOT" ]; then
+        # A main checkout: its host path leads to it. Made for linked worktrees until
+        # #42, which the repository records by host path (#8); git does not need it
+        # for a main checkout
+        link_cmd "$GUEST_WS" "$REPO_ROOT"
     fi
 }
 link_cmd() {   # TARGET LINK
@@ -5638,8 +5641,9 @@ cmd_push() {
     b=$(printf %q "$branch"); r=$(printf %q "$DEVVM_VM_REPO")
     # Pushing to the checked-out branch updates the VM's working tree if it is clean.
     # "new" as long as the VM repository has no commit, so that an interrupted first
-    # push still gets its submodules on the next one.
-    new=$(vm_ssh "{ test -d $r/.git || { git init -q -b $b $r &&
+    # push still gets its submodules on the next one. A submodule's .git is a file
+    # [uellue-bot/devvm#42].
+    new=$(vm_ssh "{ test -e $r/.git || { git init -q -b $b $r &&
         git -C $r config receive.denyCurrentBranch updateInstead; }; } &&
         { git -C $r rev-parse -q --verify HEAD > /dev/null || echo new; }")
     vm_git push "${force[@]}" "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "$ref:refs/heads/$branch" || {
@@ -5661,13 +5665,16 @@ cmd_fetch() {
     require_repo
     ip=$(require_ip)
     # Exit 1 is the test's answer; any other (ssh's 255) is a connection problem, already shown
-    vm_ssh "test -d $(printf %q "$DEVVM_VM_REPO")/.git" || rc=$?
+    # A submodule's .git is a file [uellue-bot/devvm#42]
+    vm_ssh "test -e $(printf %q "$DEVVM_VM_REPO")/.git" || rc=$?
     if [ "$rc" = 1 ]; then
         echo "No checkout ~/$DEVVM_VM_REPO in $DEVVM_VM_NAME yet; nothing to fetch. Make it with: $(prog_for_vm) push" >&2
         exit 1
     fi
     [ "$rc" = 0 ] || exit "$rc"
-    vm_git fetch "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "+refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
+    # Not the submodules from their own remotes: those lack the VM's commits, and the
+    # failure made fetch exit 1 although the branches had arrived [uellue-bot/devvm#42]
+    vm_git fetch --no-recurse-submodules "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "+refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
 }
 
 # cp: one file or folder between the workstation and a VM, by the rules of docker cp

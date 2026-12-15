@@ -412,14 +412,16 @@ decision its source; the principal's answers 74 and 76 there]
   points are created as the VM user where possible, so that those inside a share belong
   to the host user. A volume inside the workspace thus leaves an empty folder in the
   host checkout. [c3df199, HT]
-- For a shared linked worktree (git links, `guest_git_links`; only where nothing exists
-  yet):
-  - a symlink from the checkout's host path to `/workspaces/<folder>`, since the
-    repository records the worktree by its host path; without it git considers the
-    worktree prunable;
-  - a symlink to the main repository's git directory where its relative path from the
-    checkout leads (e.g. `/workspaces/<main>/.git`), since submodules of a worktree
-    link to their module directories by relative paths [#8, PR #9].
+- A symlink to the shared checkout from its other path (git links, `guest_git_links`;
+  only where nothing exists yet): for a linked worktree, which is shared at its host
+  path (see "Shared folders and mounts"), from `/workspaces/<folder>`, so that the
+  documented place still leads to it [uellue-bot/devvm#42]; for a main checkout, from its
+  host path to `/workspaces/<folder>`, as made since #8 (git does not need this one).
+  Until #42 a linked worktree was shared at `/workspaces/<folder>` and got the host-path
+  link and a link to the main repository's git directory where its relative path from
+  the checkout led [#8, PR #9]; git in the VM could read the host's relative paths, but
+  `git submodule update` wrote its own (`core.worktree` of the submodule), and git on
+  the host then failed in the submodule.
 - `gc.worktreePruneExpire=never` for the VM user: the VM does not see the host's other
   worktrees, and `git gc` would prune them from the shared repository.
 - The host's git `user.name` and `user.email`; login shells `cd` into the workspace,
@@ -438,6 +440,16 @@ decision its source; the principal's answers 74 and 76 there]
 - `DEVVM_SHARE_WORKSPACE=1` (default): the checkout at `DEVVM_WORKSPACE_ROOT/<folder
   name>`. A linked worktree also gets the main repository's git directory shared at its
   host path, because the worktree's `.git` file names it by absolute path. [c3df199]
+- A linked worktree itself is shared at its host path too, with a symlink from
+  `DEVVM_WORKSPACE_ROOT/<folder name>` (see "setup.sh"); the workspace in the VM
+  (`containerWorkspaceFolder`, where `devvm ssh` starts, relative `DEVVM_MOUNTS` targets)
+  is then the host path. git in the VM then computes and writes the same relative paths
+  between checkout and git directory as on the host, so that `git submodule update` in
+  the VM leaves the submodules working on the host. The same for a container, whose
+  bind mounts take the same targets. A host path under `/home/<host user>` becomes a
+  mount point under `/home` in the VM, created as root where the VM user cannot.
+  [uellue-bot/devvm#42; the principal, 2026-12-15: "176 sounds good!"; the reference was
+  the workaround `DEVVM_WORKSPACE_ROOT=<parent folder of the worktree>`]
 - `DEVVM_MOUNTS`: devcontainer `mounts` syntax (`source`, `target`, `type=bind|volume`,
   `readonly`; `consistency` ignored), separated by whitespace. Relative sources are
   relative to the checkout, relative targets to the workspace in the VM;
@@ -822,13 +834,17 @@ checkout `~/<repository name>`. [uellue-bot/devvm#3]
   checkout `~/<VM_REPO>` is created with `receive.denyCurrentBranch=updateInstead`;
   until it has a commit it counts as new, and the push that gives it one also
   initialises the submodules from their URLs, so an interrupted first push is
-  completed by the next. [4ba05da]
+  completed by the next. [4ba05da] A checkout whose `.git` is a file (a submodule,
+  `DEVVM_VM_REPO=proj/sub`) counts as existing: no `git init` on it. [uellue-bot/devvm#42]
 - `push --force [REF]` passes `--force` to git's push, so that the VM's branch can be
   updated after an amend or rebase on the host [modama-rdm/devvm#21]. No question: the
   option is the person's choice, as in git; the VM's checkout keeps the old commit in
   its reflog, and `updateInstead` still refuses a checked-out branch whose working tree
   is not clean. A rejected push without it names `--force` beside `fetch`.
-- `fetch`: the VM's branches into `refs/remotes/<vm>/*` on the host.
+- `fetch`: the VM's branches into `refs/remotes/<vm>/*` on the host, with
+  `--no-recurse-submodules`: git would otherwise fetch the submodules from their own
+  remotes, which lack the VM's commits, and fail although the branches arrived. Neither
+  command carries submodule commits. [uellue-bot/devvm#42]
 - Commits travel through the host repository, so the VM never holds upstream
   credentials. Both refuse on a shared VM, and on a VM made with `create --from`, which
   clones and pushes by itself. [uellue-bot/devvm#3]

@@ -71,7 +71,31 @@ test_fetch_with_a_checkout_in_the_vm_fetches() {
     stub_vm
     vm_ssh() { :; }
     vm_git() { echo "git $*"; }
-    assert_contains "$(cmd_fetch)" "git fetch dev@192.0.2.1:repo +refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
+    # Without --no-recurse-submodules, git on the host also fetched the submodules from
+    # their own remotes, which lack the VM's commits, and fetch exited 1 although the
+    # branch had arrived [uellue-bot/devvm#42, failure 3]
+    assert_contains "$(cmd_fetch)" "git fetch --no-recurse-submodules dev@192.0.2.1:repo +refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
+}
+
+# A submodule in the VM, whose .git is a file: DEVVM_VM_REPO=proj/sub. push did not see
+# the checkout and ran git init on the module's repository; fetch said there was no
+# checkout [uellue-bot/devvm#42, failure 4]
+test_push_and_fetch_into_a_submodule_in_the_vm() {
+    local vm=$TMP/vmhome
+    git_q init -q -b main "$TMP/sub"
+    git_q -C "$TMP/sub" commit -q --allow-empty -m sub
+    git_q init -q -b main "$vm/proj"
+    git_q -C "$vm/proj" -c protocol.file.allow=always submodule add -q "$TMP/sub" sub
+    [ -f "$vm/proj/sub/.git" ] || fail "the submodule's .git is no file"
+    . "$DEVVM"
+    stub_vm
+    DEVVM_VM_REPO=proj/sub
+    vm_ssh() { (cd "$vm" && bash -c "$*"); }
+    vm_git() { echo "git $*"; }
+    cmd_push > "$TMP/out" 2>&1 || fail "push: $(cat "$TMP/out")"
+    assert_not_contains "$(cat "$TMP/out")" "re-init"
+    assert_eq "$(git -C "$vm/proj/sub" config receive.denyCurrentBranch || true)" "" "receive.denyCurrentBranch in the module"
+    assert_contains "$(cmd_fetch 2>&1)" "git fetch --no-recurse-submodules dev@192.0.2.1:proj/sub "
 }
 
 # libvirt 10.0 (Ubuntu 24.04) fails to read metadata a VM does not have, where 11.3 prints
