@@ -261,6 +261,18 @@ free to do all of that, while its mistakes must not hit the host [README].
   override?", and on the bot's fork: "Warn, say what is what, but no refusal." A
   checkout's `.devvm/` runs as before. [owner, 2026-12-02 and 2026-12-03, quoted in
   Werkstatt's change d3-create-from-remote]
+- **N10 Root in a container machine leaves no file of root's on the host.** A file that
+  root in a machine writes into a shared folder is not owned by root on the host and is
+  not setuid or setgid to root. Rootless Podman maps root of the machine to a
+  subordinate id of the user (`--userns=keep-id`). Docker runs root of a container as
+  root of the host and cannot map the ids of one container; there, a writable shared
+  folder is refused at `create`, and a machine made with one earlier is not started,
+  unless the daemon maps the ids of all its containers (rootless, or `userns-remap`).
+  [probe of 2026-12-15: root in a Docker 26.1.5 container made a `-rwsr-xr-x root:root`
+  copy of `/bin/sh` in a bind mount, the same in rootless Podman 5.4.2 a
+  `-rwsr-xr-x 100000:100000` one; the principal, 2026-12-15: "Yes let's fix that here",
+  and on containers: "162 probably should also be implemented for docker and podman,
+  as far as that is possible?"]
 
 ## Ways of working
 

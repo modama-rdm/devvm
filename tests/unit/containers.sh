@@ -40,6 +40,7 @@ ctr() {
             case $f in
                 '{{.State.Status}}') cat "$c/state" ;;
                 *Config.Labels*) k=${f#*\"}; k=${k%%\"*}; sed -n "s/^$k=//p" "$c/labels" ;;
+                *.RW*) cat "$c/rw-binds" ;;
                 *Mounts*) cat "$c/binds" ;;
                 *NanoCpus*) cat "$c/size" ;;
                 *Config.Image*) cat "$c/image" ;;
@@ -58,11 +59,13 @@ ctr() {
             c=$d/c/$n
             mkdir -p "$c"
             printf '%s\n' "$*" > "$c/args"
-            : > "$c/labels"; : > "$c/binds"
+            : > "$c/labels"; : > "$c/binds"; : > "$c/rw-binds"
             for ((i = 0; i < ${#args[@]}; i++)); do
                 case ${args[i]} in
                     --label) echo "${args[i + 1]}" >> "$c/labels" ;;
-                    -v) a=${args[i + 1]}; [[ ${a%%:*} != /* ]] || echo "devvm ${a%%:*}" >> "$c/binds" ;;
+                    -v) a=${args[i + 1]}
+                        [[ ${a%%:*} != /* ]] || echo "devvm ${a%%:*}" >> "$c/binds"
+                        [[ ${a%%:*} != /* ]] || [[ $a == *:ro ]] || echo "devvm ${a%%:*}" >> "$c/rw-binds" ;;
                 esac
             done
             echo "${args[-1]}" > "$c/image"
@@ -85,7 +88,13 @@ ctr() {
                for a; do [ "$k" != -t ] || echo "$a" >> "$d/images"; k=$a; done ;;
         images) cat "$d/images" ;;
         rmi) grep -vxF -- "$2" "$d/images" > "$d/images.new" || true; mv "$d/images.new" "$d/images" ;;
-        info) cat "$d/runtimes" 2> /dev/null || echo '{"runc":{}}' ;;
+        # "security": Docker's security options, those of a daemon without user namespace
+        # unless the file says otherwise
+        info) if [[ $* == *SecurityOptions* ]]; then
+                  cat "$d/security" 2> /dev/null || echo '["name=apparmor","name=seccomp,profile=builtin","name=cgroupns"]'
+              else
+                  cat "$d/runtimes" 2> /dev/null || echo '{"runc":{}}'
+              fi ;;
         # What the built image's /etc/os-release says: "ID ID_LIKE"
         run) cat "$d/os-release" 2> /dev/null || echo "debian" ;;
     esac
@@ -108,6 +117,7 @@ container() {   # TOOL NAME [LABEL...]
     echo localhost/devvm-debian-13:x > "$c/image"
     echo "2000000000 2147483648" > "$c/size"
     : > "$c/binds"
+    : > "$c/rw-binds"
 }
 
 # libvirt: the VMs in $TMP/vms, no metadata; with the prerequisites of a host that has
@@ -365,6 +375,74 @@ test_create_makes_a_docker_container_without_extra_privileges() {
     for a in --cap-add --security-opt --privileged --cgroupns --device --gpus SYS_ADMIN apparmor; do
         assert_not_contains "$args" "$a"
     done
+}
+
+# N10: Docker runs root of the machine as root of the host and cannot map the ids of one
+# container, so root in it could leave setuid-root files in a writable shared folder
+# (probe of 2026-12-15): such a folder is refused, a read-only one is shared
+test_docker_refuses_a_writable_shared_folder() {
+    ctr_stub docker
+    libvirt_stub
+    mkdir "$TMP/data"
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_SHARE_WORKSPACE=1
+    assert_fails cmd_create --backend docker
+    for a in "Cannot share $TMP/repo writable: Docker cannot map the ids of one container: its root is root of this host." \
+        "root in the machine could create files owned by root there, setuid ones too" \
+        "Nothing was made" "DEVVM_SHARE_WORKSPACE=0" "--backend podman"; do
+        assert_contains "$(cat "$TMP/out")" "$a"
+    done
+    # Before the size is asked
+    assert_not_contains "$(cat "$TMP/out")" "Size of"
+    [ ! -e "$TMP/ctr/docker/c/$VM" ] || fail "a container was made"
+    # A further folder: the way on is readonly
+    DEVVM_SHARE_WORKSPACE=0 DEVVM_MOUNTS="source=$TMP/data,target=/data"
+    assert_fails cmd_create --backend docker
+    assert_contains "$(cat "$TMP/out")" "Cannot share $TMP/data writable"
+    assert_contains "$(cat "$TMP/out")" ") readonly, or remove it"
+    [ ! -e "$TMP/ctr/docker/c/$VM" ] || fail "a container was made"
+    DEVVM_MOUNTS="source=$TMP/data,target=/data,readonly"
+    out=$(cmd_create --backend docker 2>&1) || fail "create with a read-only folder failed: $out"
+    assert_contains "$(cat "$TMP/ctr/docker/c/$VM/args")" "-v $TMP/data:/data:ro"
+}
+
+# A Docker that maps ids itself (rootless, or userns-remap) and Podman get writable folders
+test_a_writable_shared_folder_where_root_is_mapped() {
+    ctr_stub docker podman
+    libvirt_stub
+    mkdir "$TMP/data"
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_MOUNTS="source=$TMP/data,target=/data"
+    out=$(cmd_create --backend podman 2>&1) || fail "podman: $out"
+    assert_contains "$(cat "$TMP/ctr/podman/c/$VM/args")" "-v $TMP/data:/data "
+    rm -rf "$TMP/ctr/podman/c/$VM"
+    for s in '["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]' '["name=apparmor","name=userns"]'; do
+        echo "$s" > "$TMP/ctr/docker/security"
+        rm -rf "$TMP/ctr/docker/c/$VM"
+        out=$(cmd_create --backend docker 2>&1) || fail "docker with $s: $out"
+    done
+}
+
+# A Docker machine made before N10 with a writable folder: start refuses, status says why
+test_a_docker_machine_with_a_writable_folder_is_not_started() {
+    ctr_stub docker
+    libvirt_stub
+    container docker $VM
+    echo "devvm $TMP/repo" > "$TMP/ctr/docker/c/$VM/rw-binds"
+    echo exited > "$TMP/ctr/docker/c/$VM/state"
+    . "$DEVVM" -n $VM
+    probe_ssh() { echo ok; }
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "Cannot start $VM: it shares $TMP/repo writable, and Docker cannot map"
+    assert_contains "$(cat "$TMP/out")" "$PROG -n $VM destroy"
+    assert_eq "$(cat "$TMP/ctr/docker/c/$VM/state")" exited "state after the refused start"
+    assert_contains "$(cmd_status 2>&1)" "Unsafe:     $TMP/repo is shared writable, and Docker cannot map"
+    # Read-only: it starts
+    : > "$TMP/ctr/docker/c/$VM/rw-binds"
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$(cmd_status 2>&1)" "Unsafe:"
 }
 
 test_the_image_is_reused() {

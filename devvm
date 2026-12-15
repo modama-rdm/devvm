@@ -2110,6 +2110,7 @@ missing_shares() {
 # an orphaned virtiofsd that blocks every later start. So check first, and say what to do.
 check_shares() {   # WHAT (start, reset, ...)
     local tag src missing
+    check_share_ids "$1"
     missing=$(missing_shares)
     [ -n "$missing" ] || return 0
     while read -r tag src; do
@@ -2122,6 +2123,54 @@ check_shares() {   # WHAT (start, reset, ...)
     done <<< "$missing"
     echo "Restore it, or remove the VM ($PROG -n $DEVVM_VM_NAME destroy): shared folders are" >&2
     echo "fixed when a VM is created; to drop a mount, re-create the VM without it." >&2
+    exit 1
+}
+
+# Root in a machine must not create files owned by root, or setuid to root, on the host
+# (N10 in design/requirements.md; probe of 2026-12-15). Docker runs root of a container as
+# root of the host, unless the daemon maps the ids of all its containers (rootless Docker,
+# or userns-remap); it cannot map those of one container (Docker's docs, "Isolate
+# containers with a user namespace"). Rootless Podman maps root to a subordinate id of
+# the user (--userns=keep-id).
+DOCKER_NO_MAP="Docker cannot map the ids of one container: its root is root of this host."
+docker_maps_ids() {
+    local opts
+    opts=$(ctool docker info --format '{{json .SecurityOptions}}' 2> /dev/null) || opts=''
+    [[ $opts == *name=rootless* || $opts == *name=userns* ]]
+}
+# A Docker machine's writable bind mounts while Docker maps no ids, "TAG SOURCE" per line
+unmapped_shares() {
+    [ "$(backend)" = docker ] || return 0
+    docker_maps_ids && return 0
+    ctool docker inspect --format '{{range .Mounts}}{{if and (eq .Type "bind") .RW}}devvm {{.Source}}{{println}}{{end}}{{end}}' "$DEVVM_VM_NAME" |
+        grep -v '^$' || true
+}
+# create's refusal of a writable shared folder of a Docker machine, with the ways on
+refuse_unmapped_share() {   # TAG SOURCE
+    echo "Cannot share $2 writable: $DOCKER_NO_MAP" >&2
+    echo "So root in the machine could create files owned by root there, setuid ones too. Nothing was made." >&2
+    case $1 in
+        devvm-ws|devvm-git)
+            echo "Make it without the shared checkout (DEVVM_SHARE_WORKSPACE=0: push and fetch, and $PROG cp)," >&2
+            echo "or with --backend podman (README, \"Shared folders\")." >&2 ;;
+        *)
+            echo "Make this entry of DEVVM_MOUNTS (set in $(setting_origin DEVVM_MOUNTS)) readonly, or remove it" >&2
+            echo "and copy files with $PROG cp, or use --backend podman (README, \"Shared folders\")." >&2 ;;
+    esac
+    exit 1
+}
+# The refusal to start a machine made with such a folder before N10
+check_share_ids() {   # WHAT (start, ...)
+    local tag src unmapped
+    unmapped=$(unmapped_shares)
+    [ -n "$unmapped" ] || return 0
+    while read -r tag src; do
+        echo "Cannot $1 $DEVVM_VM_NAME: it shares $src writable, and $DOCKER_NO_MAP" >&2
+    done <<< "$unmapped"
+    echo "Root in it could create files owned by root there, setuid ones too, which run as root on" >&2
+    echo "this host. Copy out what you need (docker cp $DEVVM_VM_NAME:PATH . works while it is stopped)," >&2
+    echo "then re-create it: $PROG -n $DEVVM_VM_NAME destroy, and create with --backend podman, or with" >&2
+    echo "the folder readonly (README, \"Shared folders\")." >&2
     exit 1
 }
 
@@ -3332,6 +3381,12 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
                 exit 1 ;;
         esac
     done
+    # N10: no writable shared folder where root of the machine is root of the host
+    if [ "$tool" = docker ] && [ ${#FS_TAG[@]} -gt 0 ] && ! docker_maps_ids; then
+        for i in "${!FS_TAG[@]}"; do
+            [ -n "${FS_RO[i]}" ] || refuse_unmapped_share "${FS_TAG[i]}" "${FS_SRC[i]}"
+        done
+    fi
     for p in "${VOL_TGT[@]}"; do
         case $p in
             *:*|*,*)
@@ -4230,6 +4285,9 @@ cmd_status() {
     while read -r tag src; do
         [ -z "$src" ] || echo "Missing:    $src is shared but no longer exists (start and reset will refuse)"
     done < <(missing_shares)
+    while read -r tag src; do
+        [ -z "$src" ] || echo "Unsafe:     $src is shared writable, and $DOCKER_NO_MAP (start will refuse; re-create it)"
+    done < <(unmapped_shares)
     if [ -n "$tool" ]; then
         echo "Snapshots:  not offered for containers"
         # -v: a summary of the tool's inspect, not its whole JSON (hallway test)
