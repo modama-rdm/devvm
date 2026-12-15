@@ -112,10 +112,14 @@ jobs:
         # sudo to oneself: the groups libvirt and docker added above, which this shell does not
         # have yet. Not sg: it makes libvirt the primary group, and rootless Podman's newuidmap
         # then refuses ("Target process is owned by a different user"). Without SUDO_*, which
-        # devvm would read as being run with sudo. The unit tests in the libvirt group (none
-        # skipped) once, with the default guest; the guest does not change them
+        # devvm would read as being run with sudo. The DEVVM_E2E_* settings are passed by name:
+        # sudo -E did not keep them on the runner, and lifecycle.sh skipped without its pool.
+        # The unit tests in the libvirt group (none skipped) once, with the default guest; the
+        # guest does not change them
         run: |
           sudo -E -u "$USER" env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u SUDO_HOME \
+              DEVVM_E2E_POOL_DIR="$DEVVM_E2E_POOL_DIR" DEVVM_E2E_REQUIRED="$DEVVM_E2E_REQUIRED" \
+              DEVVM_E2E_IMAGE="$DEVVM_E2E_IMAGE" \
               tests/run.sh ${{ matrix.image == 'debian:13' && 'unit ' || '' }}e2e
       - name: Diagnostics on failure
         if: failure()
