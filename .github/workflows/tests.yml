@@ -62,7 +62,9 @@ jobs:
     # (migration support of vhost-user); ubuntu-24.04's are too old. One guest of each
     # family (Werkstatt's change "distros", decision 16).
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # 45: tests/e2e/containers.sh builds devvm's image with Podman and Docker and runs
+    # setup-dev in a container, beside the VMs of lifecycle.sh
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -89,6 +91,16 @@ jobs:
           virsh --version
           sudo systemctl start libvirtd
           sudo virsh net-start default || true
+      - name: Podman and Docker for tests/e2e/containers.sh
+        # Rootless Podman needs subordinate ids; Docker's daemon answers the group docker.
+        # The runner image may bring either; what is missing is installed
+        run: |
+          command -v podman > /dev/null || sudo apt-get install -y podman uidmap
+          command -v docker > /dev/null || { sudo apt-get install -y docker.io && sudo systemctl start docker; }
+          grep -q "^$USER:" /etc/subuid || sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
+          sudo usermod -aG docker "$USER"
+          podman --version
+          docker --version
       - name: Pool for the VM disks
         run: |
           sudo install -d -o "$USER" -g "$(id -gn)" -m 0751 /var/lib/libvirt/images/devvm
@@ -97,7 +109,8 @@ jobs:
           DEVVM_E2E_POOL_DIR: /var/lib/libvirt/images/devvm
           DEVVM_E2E_REQUIRED: "1"   # missing prerequisites fail the test instead of skipping
           DEVVM_E2E_IMAGE: ${{ matrix.image }}
-        # sg: the new group membership, which this shell does not have yet. The unit tests in
+        # sg: the new group membership, which this shell does not have yet (whether the
+        # group docker added above reaches the tests this way is not tried yet). The unit tests in
         # the libvirt group (none skipped) once, with the default guest; the guest does not
         # change them
         run: sg libvirt -c "tests/run.sh ${{ matrix.image == 'debian:13' && 'unit ' || '' }}e2e"
