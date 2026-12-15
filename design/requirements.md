@@ -102,7 +102,10 @@ free to do all of that, while its mistakes must not hit the host [README].
   machines, an agent machine above all, to a key of its choice. [modama-rdm/devvm#24,
   sk1p: "I copy (or let Claude copy) my own ssh pubkey, as I want to connect directly
   ... So if I could put my pubkey into the devvm config instead, that would work without
-  additional friction."; the principal, 2026-12-15: "171 yes, go ahead"]
+  additional friction."; the principal, 2026-12-15: "171 yes, go ahead"] The same holds
+  for `DEVVM_SSH_PUBKEY_FILE`, the main key, which a project could otherwise swap for
+  another key file on the host. [uellue-bot/devvm#41, found in the review of
+  modama-rdm/devvm#24; the principal, 2026-12-15: "175 yes file it"]
 - **F11 Development setup**: `setup-dev` copies the host's git identity, installs Claude
   Code, and optionally passes a Claude Code token so that new VMs need no login. It also
   installs the kaizen plugin, the owner's "personal collection" of skills, by default,

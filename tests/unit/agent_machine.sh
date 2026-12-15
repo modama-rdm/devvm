@@ -250,6 +250,16 @@ test_the_stored_definition_of_an_agent_machine_cannot_add_login_keys() {
     assert_not_contains "$out" "lets log in as well"
 }
 
+# Nor choose its main key (uellue-bot/devvm#41)
+test_the_stored_definition_of_an_agent_machine_cannot_choose_the_main_key() {
+    ssh-keygen -q -t ed25519 -N '' -C stranger -f "$TMP/stranger"
+    agent_child "DEVVM_SSH_PUBKEY_FILE=$TMP/stranger.pub"
+    assert_eq "$DEVVM_SSH_PUBKEY_FILE" "$TMP/key.pub"
+    assert_not_contains "$(render "$ROOT/cloud-init/user-data.tmpl")" stranger
+    out=$(cmd_create 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "devvm ignored DEVVM_SSH_PUBKEY_FILE from $TMP/pool/$VM.definition/.devvm/config.env"
+}
+
 test_an_agent_machine_gets_no_git_identity_at_create() {
     agent_child
     CREATE_AGENT=1

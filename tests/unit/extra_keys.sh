@@ -76,7 +76,62 @@ test_a_projects_config_env_cannot_add_keys() {
     . "$DEVVM"
     assert_eq "$DEVVM_SSH_EXTRA_PUBKEYS" ""
     assert_not_contains "$(render "$ROOT/cloud-init/user-data.tmpl")" stranger
-    assert_contains "$EXTRA_PUBKEYS_IGNORED" "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS from $TMP/repo/.devvm/config.env"
+    assert_contains "$LOGIN_KEYS_IGNORED" "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS from $TMP/repo/.devvm/config.env"
+}
+
+# Nor the main key, whose first key goes into the machine and whose private key ssh
+# uses (uellue-bot/devvm#41)
+test_a_projects_config_env_cannot_choose_the_main_key() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    make_key "$TMP/stranger" stranger
+    mkdir .devvm
+    echo "DEVVM_SSH_PUBKEY_FILE=$TMP/stranger.pub" > .devvm/config.env
+    . "$DEVVM"
+    assert_eq "$DEVVM_SSH_PUBKEY_FILE" "$TMP/key.pub"
+    assert_contains "$SSH_OPTS " "-i $TMP/key "
+    make_user_data
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/key.pub")"
+    assert_contains "$LOGIN_KEYS_IGNORED" "devvm ignored DEVVM_SSH_PUBKEY_FILE from $TMP/repo/.devvm/config.env"
+}
+
+test_the_main_key_from_the_environment_counts() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    make_key "$TMP/other" other
+    export DEVVM_SSH_PUBKEY_FILE=$TMP/other.pub
+    . "$DEVVM"
+    make_user_data
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/other.pub")"
+    assert_eq "$LOGIN_KEYS_IGNORED" ""
+}
+
+test_a_private_key_as_the_main_key_is_refused() {
+    make_key "$TMP/plain" plain
+    set_site "DEVVM_SSH_PUBKEY_FILE=$TMP/plain"
+    . "$DEVVM"
+    assert_fails read_login_keys
+    assert_contains "$(cat "$TMP/out")" "$TMP/plain holds a private key"
+    assert_contains "$(cat "$TMP/out")" "DEVVM_SSH_PUBKEY_FILE"
+    assert_not_contains "$(cat "$TMP/out")" "$(sed -n 2p "$TMP/plain")"
+}
+
+# A failing read of the keys makes render fail, so that no user-data without the user's
+# keys is written
+test_render_fails_without_the_keys() {
+    set_site "DEVVM_SSH_PUBKEY_FILE=$TMP/missing.pub"
+    . "$DEVVM"
+    assert_fails render "$ROOT/cloud-init/user-data.tmpl"
+    assert_fails container_user_data
+}
+
+# The value may span lines: every word is a file
+test_paths_on_several_lines_are_all_read() {
+    python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
+    make_key "$TMP/a" a
+    make_key "$TMP/b" b
+    printf 'DEVVM_SSH_EXTRA_PUBKEYS="%s\n%s"\n' "$TMP/a.pub" "$TMP/b.pub" >> "$HOME/.config/devvm/site.env"
+    . "$DEVVM"
+    make_user_data
+    assert_eq "$(authorized_keys)" "$(cat "$TMP/key.pub" "$TMP/a.pub" "$TMP/b.pub")"
 }
 
 test_a_projects_config_env_cannot_replace_the_sites_keys() {
@@ -106,9 +161,9 @@ test_create_lists_nothing_without_the_setting() {
 }
 
 # Each refusal names the file and where the setting is; it never prints a private key
-refused() {   # TEXT: extra_pubkeys fails and says TEXT
+refused() {   # TEXT: read_login_keys fails and says TEXT
     . "$DEVVM"
-    assert_fails extra_pubkeys
+    assert_fails read_login_keys
     assert_contains "$(cat "$TMP/out")" "$1"
     assert_contains "$(cat "$TMP/out")" "DEVVM_SSH_EXTRA_PUBKEYS"
 }
@@ -138,6 +193,41 @@ test_a_line_with_options_is_refused() {
     echo "command=\"true\" $(cat "$TMP/laptop.pub")" > "$TMP/opts.pub"
     set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/opts.pub"
     refused "$TMP/opts.pub, line 1, is not a public key"
+}
+
+# A control character in the comment (here ESC) would make the user-data invalid YAML,
+# and cloud-init would then make no user at all
+test_a_control_character_in_a_key_is_refused() {
+    make_key "$TMP/laptop" laptop
+    printf '%s\033[31m\n' "$(cat "$TMP/laptop.pub")" > "$TMP/esc.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/esc.pub"
+    refused "$TMP/esc.pub, line 1, holds a control character"
+}
+
+test_a_delete_character_in_a_key_is_refused() {
+    make_key "$TMP/laptop" laptop
+    printf '%s\177\n' "$(cat "$TMP/laptop.pub")" > "$TMP/del.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/del.pub"
+    refused "$TMP/del.pub, line 1, holds a control character"
+}
+
+# A FIFO would block the read, /dev/zero never end
+test_a_fifo_is_refused() {
+    mkfifo "$TMP/fifo.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/fifo.pub"
+    refused "$TMP/fifo.pub is not a regular file"
+}
+
+test_a_device_is_refused() {
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=/dev/zero"
+    refused "/dev/zero is not a regular file"
+}
+
+test_a_file_larger_than_64_kib_is_refused() {
+    make_key "$TMP/laptop" laptop
+    { cat "$TMP/laptop.pub"; head -c 70000 /dev/zero | tr '\0' '#'; echo; } > "$TMP/big.pub"
+    set_site "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/big.pub"
+    refused "$TMP/big.pub is larger than 64 KiB"
 }
 
 test_an_empty_file_is_refused() {
