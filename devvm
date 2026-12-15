@@ -415,10 +415,13 @@ setup_old() {   # NAME
 # One question of setup: the prompt also without a terminal (read -p shows it only at
 # one), so that a run with the answers on standard input shows what was offered. No
 # answer at all (end of input) is an empty one.
-setup_ask() {   # PROMPT: the answer on stdout
+setup_ask() {   # PROMPT [eof]: the answer on stdout; with eof, the end of the input fails
     local a=''
     printf '%s' "$1" >&2
-    IFS= read -r a || true
+    if ! IFS= read -r a && [ -z "$a" ] && [ "${2:-}" = eof ]; then
+        echo >&2
+        return 1
+    fi
     [ -t 0 ] || echo >&2
     printf '%s' "$a"
 }
@@ -493,7 +496,10 @@ cmd_setup() {
     echo "An agent machine shares nothing with this workstation and gets none of your keys,"
     echo "identity or shared Claude token (README, \"Agent machines\")."
     if [ "$agent_enter" = 1 ]; then prompt="[Y/n]"; else prompt="[y/N]"; fi
-    answer=$(setup_ask "Make VMs agent machines by default? $prompt ")
+    # Enter is an answer, the end of the input is none (F17)
+    answer=$(setup_ask "Make VMs agent machines by default? $prompt " eof) ||
+        setup_stop "the input ended at the question about agent machines" \
+            "Run $PROG setup again and answer y or n, or press Enter for the default."
     case $answer in
         y|Y|yes) agent=1 ;;
         n|N|no) agent=0 ;;
@@ -4411,7 +4417,8 @@ cmd_ls() {
             size=$(du -h "$DEVVM_POOL_DIR/$name.qcow2" 2>/dev/null | cut -f1 || true)
             snaps=$(virsh snapshot-list "$name" --name | grep . | paste -sd, - | sed 's/,/, /g' || true)
             mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
-            rows+=("$name"$'\t'libvirt$'\t'"$mark"$'\t'"$state"$'\t'"${ip:--}"$'\t'"${size:--}"$'\t'"$snaps")
+            # No field empty but the last: read with IFS=tab merges empty fields
+            rows+=("$name"$'\t'libvirt$'\t'"$mark"$'\t'"${state:--}"$'\t'"${ip:--}"$'\t'"${size:--}"$'\t'"$snaps")
         done <<< "$vms"
     fi
     mapfile -t notes < <(backends_unseen listed)
@@ -4432,7 +4439,7 @@ cmd_ls() {
             mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
             state=$(container_state "$t" "$name" || echo unknown)
             ip=$(container_addr "$t" "$name")
-            rows+=("$name"$'\t'"$t"$'\t'"$mark"$'\t'"$state"$'\t'"${ip:--}"$'\t'-$'\t'-)
+            rows+=("$name"$'\t'"$t"$'\t'"$mark"$'\t'"${state:--}"$'\t'"${ip:--}"$'\t'-$'\t'-)
         done <<< "$names"
     done
     for t in "${CONTAINER_TOOLS_LEFT_OUT[@]}"; do
