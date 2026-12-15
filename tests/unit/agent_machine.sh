@@ -503,8 +503,10 @@ test_libvirts_message_for_no_element_is_an_ordinary_vm() {
     assert_contains "$(cat "$TMP/connected")" "-A"
 }
 
-# A list that fails is not "no VMs": the marked VM is not taken for one that does not
-# exist. The list fails once, at the read of the mark; libvirt answers again after it.
+# A list that fails is not "no VMs": the marked VM is never taken for an ordinary one.
+# The list fails once, at start-up; libvirt answers again after it. Since the hallway
+# test of 2026-12-12 (bug 2), devvm then leaves libvirt out for the run, as it does a
+# container tool: its VMs are not seen, and the command stops on "no VM".
 test_libvirt_that_cannot_list_stops_the_command() {
     set_site DEVVM_SSH_FORWARD_AGENT=1
     libvirt_stub
@@ -513,9 +515,62 @@ test_libvirt_that_cannot_list_stops_the_command() {
     : > "$TMP/libvirt/fail-list-once"
     run_devvm -n $VM ssh -A true
     [ "$RC" -ne 0 ] || fail "ssh went on"
-    assert_contains "$(cat "$TMP/out")" "Cannot ask libvirt"
+    assert_contains "$(cat "$TMP/out")" "did not answer, so its VMs are not seen"
     assert_contains "$(cat "$TMP/out")" "failed to connect to the hypervisor"
     [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
+}
+# libvirt answers at start-up, and its list fails at the read of the mark: devvm stops
+# (decision 8d; review 3 of the change, M2)
+test_libvirt_that_fails_after_start_up_stops_the_command() {
+    set_site DEVVM_SSH_FORWARD_AGENT=1
+    libvirt_stub
+    ssh_stub
+    mark_vm $VM
+    eval "virsh_stub() $(declare -f virsh | tail -n +2)"
+    echo 0 > "$TMP/list-count"
+    virsh() {
+        local a n
+        for a; do
+            [ "$a" = list ] || continue
+            n=$(( $(cat "$TMP/list-count") + 1 )); echo "$n" > "$TMP/list-count"
+            [ "$n" != 2 ] || { echo "error: failed to connect to the hypervisor" >&2; return 1; }
+        done
+        virsh_stub "$@"
+    }
+    export -f virsh virsh_stub
+    run_devvm -n $VM ssh -A true
+    [ "$RC" -ne 0 ] || fail "ssh went on"
+    assert_contains "$(cat "$TMP/out")" "Cannot ask libvirt"
+    [ ! -e "$TMP/connected" ] || fail "connected: $(cat "$TMP/connected")"
+}
+# libvirt silent at start-up hides the mark, so a machine it does not show may be an agent
+# machine: one named without a project file reads no current folder's .devvm/, and no
+# project command runs, also where the checkout's own settings name the machine (review 4
+# of the change, finding 4: an agent machine whose stored definition was lost)
+test_a_silent_libvirt_reads_no_checkout_and_runs_no_project_command() {
+    hostile_checkout
+    printf '%s\n' "project_cmd_egg() { touch $TMP/ran; }" "project_cmd_test() { touch $TMP/ran; }" >> .devvm/commands.sh
+    libvirt_stub
+    ssh_stub
+    mark_vm $VM
+    : > "$TMP/libvirt/fail-list"
+    local c
+    for c in egg test status "ssh true"; do
+        # shellcheck disable=SC2086
+        run_devvm -n $VM $c
+        [ "$RC" -ne 0 ] || fail "$c went on: $(cat "$TMP/out")"
+        [ ! -e "$TMP/checkout-read" ] || fail "$c: the checkout's .devvm/ was sourced: $(cat "$TMP/out")"
+        [ ! -e "$TMP/ran" ] || fail "$c: a project command ran"
+        [ ! -e "$TMP/connected" ] || fail "$c connected"
+    done
+    echo "DEVVM_VM_NAME=$VM" >> .devvm/config.env
+    for c in egg test; do
+        run_devvm $c
+        [ "$RC" -ne 0 ] || fail "$c went on: $(cat "$TMP/out")"
+        assert_contains "$(cat "$TMP/out")" "runs no project command"
+        assert_contains "$(cat "$TMP/out")" "failed to connect to the hypervisor"
+        [ ! -e "$TMP/ran" ] || fail "$c: a project command ran"
+    done
 }
 
 test_the_environment_cannot_unmark_a_vm() {

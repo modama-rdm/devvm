@@ -151,7 +151,7 @@ test_status_and_ls_show_saved() {
     virsh() {
         if [ "$1 ${2:-}" = "list --all" ]; then echo "$DEVVM_VM_NAME"; else stub_virsh "$@"; fi
     }
-    cmd_ls -a | grep -q "$DEVVM_VM_NAME *saved " || fail "ls: $(cmd_ls -a)"
+    cmd_ls -a | grep -q "$DEVVM_VM_NAME *libvirt *saved " || fail "ls: $(cmd_ls -a)"
 }
 
 run_tests

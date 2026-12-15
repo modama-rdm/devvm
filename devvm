@@ -162,7 +162,7 @@ if [[ $(declare -p META_URI 2> /dev/null) != "declare -r"* ]]; then
     readonly META_URI
 fi
 # Also virsh's own variable for its libvirt, which beats LIBVIRT_DEFAULT_URI
-unset VM_MARK VM_MARK_OF VIRSH_DEFAULT_CONNECT_URI
+unset VM_MARK VM_MARK_OF MACHINE_BACKEND VIRSH_DEFAULT_CONNECT_URI
 # Prints "agent", "ordinary" (metadata read, no mark) or "none" (no such VM). Whatever
 # libvirt cannot answer stops devvm: a read that fails is not "ordinary" (decision 8d).
 vm_mark() {   # VM URI
@@ -194,6 +194,159 @@ vm_mark() {   # VM URI
     echo "Cannot read whether $1 is an agent machine (from libvirt's metadata of the VM); nothing was done. libvirt said:" >&2
     printf '%s\n' "${out:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
     exit 1
+}
+
+# Machines in containers (Werkstatt's change "containers"): Podman and Docker beside
+# libvirt, chosen at create and fixed for the machine's life (decision 1). One name space:
+# devvm asks each tool for the name (decision 2). devvm's containers carry the label
+# devvm.machine=1, and devvm acts on no other container. A tool that is not installed
+# (exit 127, the shell's for a missing command) is skipped; one that is installed but does
+# not answer (Docker without the group docker) is skipped and named by ls.
+CONTAINER_TOOLS=(podman docker)
+# Set at start-up where libvirt's prerequisites are missing but a container tool is
+# installed: libvirt is then not asked, and a command that needs it says what is missing
+LIBVIRT_OFF=''
+tool_word() { case $1 in podman) echo Podman ;; docker) echo Docker ;; *) echo "$1" ;; esac; }
+# The tools run as the invoking user: under sudo, Podman's containers are still the user's
+ctool() { as_user "$@"; }
+# The names of devvm's containers of TOOL, one per line. Fails with 127 for a tool that is
+# not installed, with 1 and the tool's words on stderr for one that does not answer.
+container_names() {   # TOOL
+    local out rc=0
+    out=$(LC_ALL=C ctool "$1" ps -a --filter label=devvm.machine=1 --format '{{.Names}}' 2>&1) || rc=$?
+    [ "$rc" != 127 ] || return 127
+    if [ "$rc" != 0 ]; then
+        printf '%s\n' "${out:0:300}" | LC_ALL=C tr -c '\012\040-\176' '?' | head -n 3 >&2
+        return 1
+    fi
+    printf '%s\n' "$out" | grep -v '^$' || true
+}
+# The tools that answered when devvm started (container_tools_probe). One that is installed
+# but did not answer then is left out for the whole run, so that no later lookup finds a
+# machine whose mark start-up did not read (review 1 of the change, finding 1); one that
+# answered then and fails later stops devvm. Unset where devvm is sourced without a
+# command: then every tool is asked, as before.
+CONTAINER_TOOLS_ON=()
+CONTAINER_TOOLS_SILENT=()
+CONTAINER_TOOLS_PROBED=''
+# The first line a tool that did not answer said, per tool
+declare -A CONTAINER_TOOL_WORDS=()
+container_tools_probe() {
+    local t rc out
+    CONTAINER_TOOLS_ON=() CONTAINER_TOOLS_SILENT=() CONTAINER_TOOL_WORDS=()
+    for t in "${CONTAINER_TOOLS[@]}"; do
+        rc=0
+        out=$(container_names "$t" 2>&1 > /dev/null) || rc=$?
+        case $rc in
+            0) CONTAINER_TOOLS_ON+=("$t") ;;
+            127) ;;
+            *) CONTAINER_TOOLS_SILENT+=("$t") CONTAINER_TOOL_WORDS[$t]=$(head -n 1 <<< "$out") ;;
+        esac
+    done
+    CONTAINER_TOOLS_PROBED=1
+}
+# libvirt as asked at start-up, before the mark of the machine is read: one that does not
+# answer (its daemon down, no virsh) is left out for the whole run, as a container tool
+# is, so that its VMs are not seen and no later call finds one whose mark start-up did not
+# read (the hallway test of 2026-12-12, bug 2; review 1 of the change, finding 1). Its
+# words are kept for the messages; LIBVIRT_DOWN where they say libvirt is installed but not
+# running (libvirt_not_running), so that every message names how to start it
+# (libvirt_down_hint), as a failure after start-up does. Where it answers, a later failure
+# stops devvm as before.
+LIBVIRT_SILENT='' LIBVIRT_DOWN=''
+libvirt_probe() {   # URI
+    local out
+    if ! out=$(LC_ALL=C virsh -c "$1" list --all --name 2>&1 > /dev/null); then
+        LIBVIRT_OFF=1
+        LIBVIRT_SILENT=$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | head -n 1 | LC_ALL=C tr -c '\012\040-\176' '?')
+        LIBVIRT_SILENT=${LIBVIRT_SILENT:-no answer}
+        if libvirt_not_running "$out"; then LIBVIRT_DOWN=1; fi
+    fi
+}
+libvirt_down_hint() {
+    [ -z "$LIBVIRT_DOWN" ] || libvirt_start_hint "$MARK_URI"
+}
+# What this run does not see, one line per backend left out or not answering, for the
+# messages of ls ("listed") and of a machine not found ("seen")
+backends_unseen() {   # VERB
+    local t
+    if [ -n "$LIBVIRT_SILENT" ]; then
+        echo "libvirt ($MARK_URI) did not answer, so its VMs are not $1: $LIBVIRT_SILENT"
+    elif [ -n "$LIBVIRT_OFF" ]; then
+        echo "libvirt: not asked, its prerequisites are missing ($PROG create --backend libvirt says which)"
+    fi
+    for t in "${CONTAINER_TOOLS_SILENT[@]}"; do
+        echo "$(tool_word "$t") did not answer, so its machines are not $1: ${CONTAINER_TOOL_WORDS[$t]:-}"
+    done
+}
+# The tool whose devvm container is named NAME, or nothing; a name that both tools hold
+# stops devvm, and so does a tool that answered at start-up and fails now
+container_backend() {   # NAME
+    local t names found=() tools=("${CONTAINER_TOOLS[@]}") rc
+    [ -z "$CONTAINER_TOOLS_PROBED" ] || tools=("${CONTAINER_TOOLS_ON[@]}")
+    for t in "${tools[@]}"; do
+        rc=0
+        names=$(container_names "$t" 2>&1) || rc=$?
+        case $rc in
+            0) ;;
+            127) continue ;;
+            *)
+                [ -n "$CONTAINER_TOOLS_PROBED" ] || continue
+                echo "$(tool_word "$t") answered when devvm started and failed now; devvm cannot tell where $1 is, and did nothing. It said:" >&2
+                printf '%s\n' "$names" | head -n 3 >&2
+                exit 1 ;;
+        esac
+        ! grep -qxF -- "$1" <<< "$names" || found+=("$t")
+    done
+    if [ ${#found[@]} -gt 1 ]; then
+        echo "$1 is a container of both Podman and Docker; devvm cannot tell which is meant, and did nothing." >&2
+        echo "Remove the one that is not wanted: podman rm $1, or docker rm $1" >&2
+        exit 1
+    fi
+    echo "${found[0]:-}"
+}
+container_label() {   # TOOL NAME KEY: the label's value, empty if it has none
+    ctool "$1" inspect --format "{{index .Config.Labels \"$3\"}}" "$2"
+}
+# "agent" or "ordinary", from the label devvm.agent that create sets; a container's labels
+# cannot be changed after create. A read that fails stops devvm, as for libvirt's mark.
+container_mark() {   # TOOL NAME
+    local out
+    if ! out=$(LC_ALL=C container_label "$1" "$2" devvm.agent 2>&1); then
+        echo "Cannot read whether $2 is an agent machine (from the labels of its $(tool_word "$1") container); nothing was done. $(tool_word "$1") said:" >&2
+        printf '%s\n' "${out:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
+        exit 1
+    fi
+    if [ "$out" = 1 ]; then echo agent; else echo ordinary; fi
+}
+# Where NAME is and whether it is an agent machine: "MARK BACKEND", or "none -" where no
+# backend holds it. A name that libvirt and a container tool both hold stops devvm.
+machine_find() {   # NAME URI
+    local cb mark=none
+    cb=$(container_backend "$1") || exit 1
+    if [ -z "$LIBVIRT_OFF" ]; then mark=$(vm_mark "$1" "$2") || exit 1; fi
+    if [ -n "$cb" ]; then
+        if [ "$mark" != none ]; then
+            echo "$1 is both a libvirt VM (in $2) and a $(tool_word "$cb") container; devvm cannot tell which is meant, and did nothing. Remove one of them." >&2
+            exit 1
+        fi
+        mark=$(container_mark "$cb" "$1") || exit 1
+        echo "$mark $cb"
+    elif [ "$mark" = none ]; then
+        echo "none -"
+    else
+        echo "$mark libvirt"
+    fi
+}
+# Whether Podman or Docker is installed (to run devvm without libvirt)
+container_tool_installed() {
+    local t rc
+    for t in "${CONTAINER_TOOLS[@]}"; do
+        rc=0
+        ctool "$t" --version > /dev/null 2>&1 || rc=$?
+        [ "$rc" = 127 ] || return 0
+    done
+    return 1
 }
 
 # Text from the VM reaches the terminal: printable ASCII only, every other byte shown as
@@ -271,18 +424,31 @@ cmd_setup() {
     fi
     # The packages first, as every command checks them: without libvirt the default pool's
     # folder does not exist, and setup failed there after every question (hallway test of
-    # 2026-12-12, bug 5)
+    # 2026-12-12, bug 5). On a host with Podman or Docker it goes on: machines in containers
+    # need site.env but no libvirt (Werkstatt's change containers).
+    # Without libvirt, nothing of it is offered or asked: no pool in its folders, no QEMU
+    # user, no virsh, no group libvirt (review 4 of the change, finding 2)
+    local no_libvirt='' default_pool=/var/lib/libvirt/images/devvm
     if [ -n "$(missing_packages)" ]; then
-        prerequisites_hint 2>&1 | grep -v "$PROG setup" >&2 || true
-        setup_stop "libvirt, virt-install or qemu-img is missing" "Install them as above, then run: $PROG setup"
+        if container_tool_installed; then
+            echo "libvirt, virt-install or qemu-img is missing ($(missing_packages)); they are needed only for VMs, not for machines in containers."
+            no_libvirt=1 default_pool=$USER_HOME/.local/state/devvm
+        else
+            prerequisites_hint 2>&1 | grep -v "$PROG setup" >&2 || true
+            setup_stop "libvirt, virt-install or qemu-img is missing" "Install them as above, then run: $PROG setup"
+        fi
     fi
     old_pool=$(setup_old DEVVM_POOL_DIR) old_key=$(setup_old DEVVM_SSH_PUBKEY_FILE)
     old_agent=$(setup_old DEVVM_AGENT_DEFAULT) old_account=$(setup_old DEVVM_AGENT_ACCOUNT)
     [ "$old_agent" = 1 ] || old_agent=0
-    echo "Directory for base images, VM disks and SSH host keys of all projects. Needs"
-    echo "~100 GB per VM and must be traversable (x) by the $(qemu_user) user."
-    pool=$(setup_ask "DEVVM_POOL_DIR [${old_pool:-/var/lib/libvirt/images/devvm}]: ")
-    pool=${pool:-${old_pool:-/var/lib/libvirt/images/devvm}}
+    if [ -n "$no_libvirt" ]; then
+        echo "Directory for the SSH host keys and stored definitions of all projects' machines."
+    else
+        echo "Directory for base images, VM disks and SSH host keys of all projects. Needs"
+        echo "~100 GB per VM and must be traversable (x) by the $(qemu_user) user."
+    fi
+    pool=$(setup_ask "DEVVM_POOL_DIR [${old_pool:-$default_pool}]: ")
+    pool=${pool:-${old_pool:-$default_pool}}
     default_key=$old_key
     for f in "$USER_HOME"/.ssh/id_*.pub; do
         [ -z "$default_key" ] && [ -e "$f" ] && { default_key=$f; break; }
@@ -342,23 +508,25 @@ cmd_setup() {
             "Create it, writable for that user, then run: $PROG setup" \
             "    sudo install -d -o $USER_NAME $pool"
     fi
-    chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
-    # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
-    # the first one others cannot search
-    local dir='' parts
-    IFS=/ read -ra parts <<< "$pool"
-    for f in "${parts[@]}"; do
-        [ -n "$f" ] || continue
-        dir=$dir/$f
-        [ "$dir" = "$pool" ] && break
-        if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
-            echo "Warning: $(qemu_user) cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
-            echo "Either run: chmod o+x $dir" >&2
-            echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
-            break
-        fi
-    done
-    selinux_pool_hint "$pool"
+    if [ -z "$no_libvirt" ]; then
+        chmod o+x "$pool" 2>/dev/null || true   # QEMU's user must be able to traverse it
+        # ... and every folder above it, e.g. a home folder of mode 0700: from / downwards,
+        # the first one others cannot search
+        local dir='' parts
+        IFS=/ read -ra parts <<< "$pool"
+        for f in "${parts[@]}"; do
+            [ -n "$f" ] || continue
+            dir=$dir/$f
+            [ "$dir" = "$pool" ] && break
+            if [ $(( 0$(stat -c %a "$dir") & 1 )) -eq 0 ]; then
+                echo "Warning: $(qemu_user) cannot reach $pool: others cannot search $dir (mode $(stat -c %a "$dir"))." >&2
+                echo "Either run: chmod o+x $dir" >&2
+                echo "or put the pool outside the home folder, e.g. /var/lib/libvirt/images/devvm." >&2
+                break
+            fi
+        done
+        selinux_pool_hint "$pool"
+    fi
     as_user mkdir -p "$(dirname "$SITE_ENV")"
     if [ -f "$SITE_ENV" ]; then
         setup_update "$pool" "$pubkey" "$agent" "$account" "$old_pool" "$old_key" "$old_agent" "$old_account"
@@ -366,6 +534,7 @@ cmd_setup() {
         setup_write "$pool" "$pubkey" "$agent" "$account"
         echo "Wrote $SITE_ENV"
     fi
+    [ -z "$no_libvirt" ] || return 0
     local said
     if ! said=$(LC_ALL=C virsh -c qemu:///system uri 2>&1) && libvirt_not_running "$said"; then
         libvirt_start_hint qemu:///system
@@ -616,9 +785,30 @@ NO_COMMAND=
 if [ $# -eq 0 ] || [[ ${1:-} =~ ^(-h|--help|help)$ ]]; then
     NO_COMMAND=1   # only the usage text follows, which needs no libvirt or site config
 elif prerequisites_missing; then
-    prerequisites_hint
-    exit 1
+    # With Podman or Docker, devvm works without libvirt; what needs libvirt says what is
+    # missing (libvirt_required)
+    if container_tool_installed; then
+        LIBVIRT_OFF=1
+    else
+        prerequisites_hint
+        exit 1
+    fi
 fi
+# Stops a command that needs libvirt where its prerequisites are missing, or where libvirt
+# did not answer at start-up (libvirt_probe)
+libvirt_required() {
+    [ -z "$LIBVIRT_OFF" ] || { libvirt_off_words >&2; exit 1; }
+}
+# Why libvirt is not asked in this run: its prerequisites are missing (the install line),
+# or it did not answer at start-up (its words)
+libvirt_off_words() {
+    if [ -n "$LIBVIRT_SILENT" ]; then
+        echo "libvirt ($MARK_URI) did not answer when devvm started, and devvm needs it for VMs. It said: $LIBVIRT_SILENT"
+        libvirt_down_hint 2>&1
+    else
+        prerequisites_hint 2>&1
+    fi
+}
 
 # Exported variables are overrides from the environment; re-apply them after sourcing
 saved_env=$(export -p)
@@ -628,6 +818,15 @@ if [ -n "${DEVVM_VM_NAME:-}" ] && [[ ${DEVVM_VM_NAME@a} == *x* ]]; then ENV_VM_N
 # project's file
 ENV_LIBVIRT_URI=
 if [ -n "${DEVVM_LIBVIRT_URI:-}" ] && [[ ${DEVVM_LIBVIRT_URI@a} == *x* ]]; then ENV_LIBVIRT_URI=$DEVVM_LIBVIRT_URI; fi
+# And the pool, where start-up looks for a stored definition (hallway test of 2026-12-12,
+# bug 3: a pool from the environment had its definition overlooked)
+ENV_POOL_DIR=
+if [ -n "${DEVVM_POOL_DIR:-}" ] && [[ ${DEVVM_POOL_DIR@a} == *x* ]]; then ENV_POOL_DIR=$DEVVM_POOL_DIR; fi
+# And the container tools devvm asks, which may be empty
+ENV_CONTAINER_TOOLS='' ENV_CONTAINER_TOOLS_SET=''
+if [ -n "${DEVVM_CONTAINER_TOOLS+x}" ] && [[ ${DEVVM_CONTAINER_TOOLS@a} == *x* ]]; then
+    ENV_CONTAINER_TOOLS=$DEVVM_CONTAINER_TOOLS ENV_CONTAINER_TOOLS_SET=1
+fi
 # shellcheck source=defaults.env
 source "$HERE/defaults.env"
 if [ -f "$SITE_ENV" ]; then
@@ -638,6 +837,34 @@ elif [ -n "$NO_COMMAND" ]; then
 else
     echo "Missing $SITE_ENV, run: $PROG setup" >&2
     exit 1
+fi
+# The container tools devvm asks (DEVVM_CONTAINER_TOOLS, from site.env or the environment;
+# a project's file is read later and does not change it): a tool left out on purpose is
+# neither asked nor listed, so that create does not refuse for a tool this user cannot
+# reach (the hallway test of 2026-12-12, bug 1, on the lean of item 98)
+[ -z "$ENV_CONTAINER_TOOLS_SET" ] || DEVVM_CONTAINER_TOOLS=$ENV_CONTAINER_TOOLS
+# Where the value came from, for messages: a project's file does not count (review 3, L3)
+if [ -n "$ENV_CONTAINER_TOOLS_SET" ]; then CONTAINER_TOOLS_ORIGIN="the environment"
+elif [ -f "$SITE_ENV" ] && grep -Eq "^[[:space:]]*(export[[:space:]]+)?DEVVM_CONTAINER_TOOLS=" "$SITE_ENV"; then CONTAINER_TOOLS_ORIGIN=$SITE_ENV
+else CONTAINER_TOOLS_ORIGIN=$HERE/defaults.env; fi
+CONTAINER_TOOLS=() CONTAINER_TOOLS_LEFT_OUT=()
+for a in ${DEVVM_CONTAINER_TOOLS:-}; do
+    case $a in
+        podman|docker) [[ " ${CONTAINER_TOOLS[*]} " == *" $a "* ]] || CONTAINER_TOOLS+=("$a") ;;
+        *)
+            [ -n "$NO_COMMAND" ] || {
+                echo "DEVVM_CONTAINER_TOOLS (set in $([ -n "$ENV_CONTAINER_TOOLS_SET" ] && echo "the environment" || echo "$SITE_ENV")) takes podman and docker, not: $(vm_text "$(fit "$a")")" >&2
+                exit 1
+            } ;;
+    esac
+done
+for a in podman docker; do
+    [[ " ${CONTAINER_TOOLS[*]} " == *" $a "* ]] || CONTAINER_TOOLS_LEFT_OUT+=("$a")
+done
+unset a
+[ -n "$NO_COMMAND" ] || container_tools_probe
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    readonly CONTAINER_TOOLS CONTAINER_TOOLS_ORIGIN CONTAINER_TOOLS_LEFT_OUT CONTAINER_TOOLS_ON CONTAINER_TOOLS_SILENT CONTAINER_TOOLS_PROBED CONTAINER_TOOL_WORDS
 fi
 
 # Where a setting comes from, for messages: the last of the sources that sets it.
@@ -679,8 +906,8 @@ definition_field() {   # KEY: its value in the file "source" of DEF_DIR, empty i
 DEF_DIR=
 early_vm_name=${OPT_VM_NAME:-$ENV_VM_NAME}
 [ -n "$early_vm_name" ] || early_vm_name=$(used_vm || true)
-if [[ $early_vm_name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [ -e "$DEVVM_POOL_DIR/$early_vm_name.definition" ]; then
-    DEF_DIR=$DEVVM_POOL_DIR/$early_vm_name.definition
+if [[ $early_vm_name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [ -e "${ENV_POOL_DIR:-$DEVVM_POOL_DIR}/$early_vm_name.definition" ]; then
+    DEF_DIR=${ENV_POOL_DIR:-$DEVVM_POOL_DIR}/$early_vm_name.definition
 fi
 FROM_CREATE=
 if [ "${1:-}" = create ]; then
@@ -689,18 +916,24 @@ fi
 # The mark of the VM named without a project file, read before any project file: a
 # marked VM never reads the current folder's .devvm/, only its stored definition
 # (Werkstatt's change d7-devvm-agent-machine, decision 8b)
-VM_MARK='' VM_MARK_OF='' MARK_READ_EARLY='' EARLY_MARK=''
+VM_MARK='' VM_MARK_OF='' MARK_READ_EARLY='' EARLY_MARK='' EARLY_BACKEND=''
+# The backend of the machine acted on, found with its mark (machine_find): libvirt,
+# podman, docker, or - for none; empty where start-up read no mark (see backend)
+MACHINE_BACKEND=''
 MARK_URI=${ENV_LIBVIRT_URI:-$DEVVM_LIBVIRT_URI}
+[ -n "$NO_COMMAND" ] || [ -n "$LIBVIRT_OFF" ] || libvirt_probe "$MARK_URI"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly LIBVIRT_OFF LIBVIRT_SILENT LIBVIRT_DOWN; fi
 if [ -z "$NO_COMMAND" ] && [[ $early_vm_name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
-    EARLY_MARK=$(vm_mark "$early_vm_name" "$MARK_URI") || exit 1
-    VM_MARK=$EARLY_MARK VM_MARK_OF=$early_vm_name MARK_READ_EARLY=1
+    found=$(machine_find "$early_vm_name" "$MARK_URI") || exit 1
+    EARLY_MARK=${found% *} EARLY_BACKEND=${found#* }
+    VM_MARK=$EARLY_MARK VM_MARK_OF=$early_vm_name MARK_READ_EARLY=1 MACHINE_BACKEND=$EARLY_BACKEND
 fi
 # Read-only from here when devvm runs as a command (in the unit tests, devvm is sourced
 # more than once in one shell): an assignment in a project's file stops devvm with bash's
 # error. VM_MARK is set again from EARLY_MARK after the project's file, and once more
 # where that file names another libvirt; it is read-only from then on.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-    readonly NO_COMMAND MARK_URI MARK_READ_EARLY early_vm_name EARLY_MARK
+    readonly NO_COMMAND MARK_URI MARK_READ_EARLY early_vm_name EARLY_MARK EARLY_BACKEND
     [ -z "$MARK_READ_EARLY" ] || readonly VM_MARK_OF
 fi
 if [ -n "$FROM_CREATE" ]; then
@@ -710,6 +943,11 @@ elif [ -n "$DEF_DIR" ]; then
 elif [ "$VM_MARK" = agent ]; then
     # Its definition is gone: then no project at all
     REPO_ROOT='' PROJECT_DIR=''
+elif [ -n "$LIBVIRT_SILENT" ] && [ "$VM_MARK" = none ]; then
+    # libvirt did not answer, so a machine named without a project file and not seen may
+    # be an agent machine whose definition is gone: the current folder's .devvm/ is not
+    # read (review 4 of the change, finding 4)
+    PROJECT_DIR=''
 fi
 # Whether a file of the current folder's .devvm/ was sourced; create --from refuses then
 CWD_PROJECT_READ=
@@ -724,7 +962,7 @@ fi
 eval "$site_limits"
 eval "$saved_env"
 # The mark as read above, whatever the project's file assigned
-VM_MARK=$EARLY_MARK
+VM_MARK=$EARLY_MARK MACHINE_BACKEND=$EARLY_BACKEND
 [ -n "$MARK_READ_EARLY" ] || VM_MARK_OF=''
 # Runs in front of ssh in vm_ssh (e.g. "timeout 30"); set by the code per call, never
 # taken from the environment or the project's file
@@ -850,7 +1088,8 @@ if [ -z "$NO_COMMAND" ] && [ -n "$MARK_READ_EARLY" ] && [ -n "$DEVVM_VM_NAME" ] 
     { [ "$DEVVM_VM_NAME" != "$early_vm_name" ] || [ "$DEVVM_LIBVIRT_URI" != "$MARK_URI" ]; }; then
     # The project's file read above was chosen by the first mark: where only one of the
     # two says agent, devvm cannot tell which files it should have read
-    other_mark=$(vm_mark "$DEVVM_VM_NAME" "$DEVVM_LIBVIRT_URI") || exit 1
+    found=$(machine_find "$DEVVM_VM_NAME" "$DEVVM_LIBVIRT_URI") || exit 1
+    other_mark=${found% *}
     if [ "$DEVVM_VM_NAME" != "$early_vm_name" ] ||
         { [ "$other_mark" != "$VM_MARK" ] && { [ "$other_mark" = agent ] || [ "$VM_MARK" = agent ]; }; }; then
         echo "Cannot tell whether $DEVVM_VM_NAME is an agent machine: in $MARK_URI it is $VM_MARK, in $DEVVM_LIBVIRT_URI" >&2
@@ -859,10 +1098,11 @@ if [ -z "$NO_COMMAND" ] && [ -n "$MARK_READ_EARLY" ] && [ -n "$DEVVM_VM_NAME" ] 
     fi
     # The mark that counts is that of the libvirt acted on (review of 2026-12-03: a VM
     # absent from the first libvirt and unmarked in the second was no unmarked agent)
-    VM_MARK=$other_mark
+    VM_MARK=$other_mark MACHINE_BACKEND=${found#* }
     unset other_mark
 elif [ -z "$NO_COMMAND" ] && [ -z "$MARK_READ_EARLY" ] && [ -n "$DEVVM_VM_NAME" ]; then
-    VM_MARK=$(vm_mark "$DEVVM_VM_NAME" "$DEVVM_LIBVIRT_URI") || exit 1
+    found=$(machine_find "$DEVVM_VM_NAME" "$DEVVM_LIBVIRT_URI") || exit 1
+    VM_MARK=${found% *} MACHINE_BACKEND=${found#* }
     VM_MARK_OF=$DEVVM_VM_NAME
     [ "$VM_MARK" != agent ] || DEVVM_SHARE_WORKSPACE=0
     if [ "$VM_MARK" = agent ] && [ -n "$CWD_PROJECT_READ$REPO_ROOT" ]; then
@@ -877,7 +1117,8 @@ elif [ -z "$NO_COMMAND" ] && [ -z "$MARK_READ_EARLY" ] && [ -n "$DEVVM_VM_NAME" 
 fi
 # Not changed by a file sourced later (commands.sh); in the unit tests, devvm is sourced
 # more than once in one shell
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly VM_MARK VM_MARK_OF; fi
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly VM_MARK VM_MARK_OF MACHINE_BACKEND; fi
+unset found
 # A VM that its stored definition makes an agent machine (agent=1, written before
 # virt-install) but that runs without the mark: create was stopped between virt-install
 # and the mark, or could not remove the VM. It is not used as an ordinary VM: status shows
@@ -943,7 +1184,7 @@ image_entry() {   # SPEC
     IMAGE_URL='' IMAGE_SHA256='' IMAGE_FAMILY='' IMAGE_OSINFO='' IMAGE_EOL='' BASE_IMAGE=''
     case $(image_spec "$spec") in
         oci)
-            echo "$(vm_text "$(fit "$spec")") is an OCI image reference (it contains /), which a VM cannot use; a VM's image is a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2
+            echo "$(vm_text "$(fit "$spec")") is an OCI image reference (it contains /), which needs --backend podman or docker; a VM's image is a short name such as ubuntu:24.04, or $IMAGE_FORM" >&2
             return 1 ;;
         url)
             if ! [[ $spec =~ ^https://[^#[:space:][:cntrl:]\"\'\\]+#[^[:space:][:cntrl:]]+$ ]]; then
@@ -1146,7 +1387,24 @@ fi
 # Project commands: .devvm/commands.sh defines project_cmd_<name> functions (with -
 # in <name> written as _) and may append lines to PROJECT_USAGE
 PROJECT_USAGE=
-if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/commands.sh" ]; then
+# Where libvirt did not answer at start-up and the machine is not seen, it may be an agent
+# machine whose mark could not be read: no commands.sh is read and no project command runs
+# (review 4 of the change, finding 4). The file not read, for the message.
+PROJECT_CMDS_WITHHELD=''
+if [ -n "$LIBVIRT_SILENT" ] && [ "$VM_MARK" = none ]; then
+    for withheld_dir in "$PROJECT_DIR" "${REPO_ROOT:+$REPO_ROOT/.devvm}"; do
+        [ -z "$withheld_dir" ] || [ ! -f "$withheld_dir/commands.sh" ] || PROJECT_CMDS_WITHHELD=$withheld_dir/commands.sh
+    done
+    unset withheld_dir
+fi
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then readonly PROJECT_CMDS_WITHHELD; fi
+# Stops devvm in place of a project command (PROJECT_CMDS_WITHHELD)
+project_commands_withheld() {   # COMMAND
+    echo "libvirt ($MARK_URI) did not answer when devvm started, so devvm cannot tell whether $DEVVM_VM_NAME is an agent machine, and runs no project command ($1 of $PROJECT_CMDS_WITHHELD); nothing was done. It said: $LIBVIRT_SILENT" >&2
+    libvirt_down_hint
+    exit 1
+}
+if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/commands.sh" ] && [ -z "$PROJECT_CMDS_WITHHELD" ]; then
     [ -n "$DEF_DIR" ] || CWD_PROJECT_READ=1
     # shellcheck source=/dev/null
     source "$PROJECT_DIR/commands.sh"
@@ -1168,19 +1426,22 @@ named after the branch, unless set with: $PROG use VM
   --version         print the commit devvm runs from, its date, and whether it is a
                     release (on stable of origin as the clone last fetched it)
   help | -h | --help  this text
-  ls [-a]           list the VMs of this project, with -a all VMs on this host;
-                    * marks the one of this checkout
+  ls [-a]           list the VMs of this project, with -a all VMs on this host, with their
+                    backend (libvirt, podman, docker); * marks the one of this checkout
   use [VM|--clear]  set the VM of this checkout, instead of the one named after the
                     branch (e.g. to keep a VM across branches); without VM: show it
-  create [--no-wait] [--no-agent] [--image SPEC]
+  create [--no-wait] [--no-agent] [--image SPEC] [--backend libvirt|podman|docker] [--gpu]
                     download base image, create and start the VM; shares this checkout
                     at $DEVVM_WORKSPACE_ROOT/<folder> unless DEVVM_SHARE_WORKSPACE=0, and DEVVM_MOUNTS;
                     then waits for it (as wait) and takes snapshot "clean", unless --no-wait.
                     --image SPEC names the guest (default: DEVVM_IMAGE, $DEVVM_IMAGE): a
                     short name of $HERE/images, or a cloud image's URL
                     $IMAGE_FORM
+                    --backend podman or docker (or DEVVM_BACKEND) makes a container instead:
+                    no snapshots, reset or save; --gpu gives it the host's NVIDIA GPUs
+                    (README, "Machines in containers")
   create --from REMOTE [--commit REV] [--work REMOTE] [--branch BRANCH] [-y]
-         [--trust-unread-definition] [--agent|--no-agent] [--image SPEC]
+         [--trust-unread-definition] [--agent|--no-agent] [--image SPEC] [--backend B] [--gpu]
                     with -n VM: a VM from a Git remote, without a checkout here. Asks once
                     whether you trust the remote's .devvm/ (it runs on this workstation),
                     again when it changed; the work repository (default: REMOTE) is
@@ -1199,8 +1460,9 @@ named after the branch, unless set with: $PROG use VM
                     (SRC/. for a folder's contents; :PATH for this checkout's VM); a
                     relative path in the VM is relative to the VM user's home folder.
                     Out of a VM, it stops at a link in the destination (README)
-  ip                print the VM's IP address
+  ip                print the VM's IP address (Podman: 127.0.0.1:PORT, Docker: ADDRESS:22)
   status [-v]       show VM state, size, workspace and snapshots; -v adds virsh's details
+                    (for a container, a summary of the tool's inspect)
   start             boot the VM, restore a saved one, or continue a paused one; wait
                     for SSH
   stop              shut the VM down and wait until it is off
@@ -1225,7 +1487,8 @@ named after the branch, unless set with: $PROG use VM
   images [SPEC]     list the short names of $HERE/images, or check SPEC
                     as create would and say what it names; makes and downloads nothing
   prune             delete base images that no VM disk and no current setting uses, and
-                    that were not downloaded or used in the last 7 days
+                    that were not downloaded or used in the last 7 days; and devvm's
+                    container images that no container uses
   setup-dev         copy the host's git identity and install Claude Code in the VM, with
                     the kaizen plugin (uellue/skills), its companions Matt Pocock's skills
                     and OpenSpec (with Node.js), and the tools for terminal screenshots
@@ -1260,7 +1523,33 @@ require_repo() {
 
 # The VM must exist: one message instead of libvirt's "failed to get domain"
 vm_exists() {
+    local cb
+    cb=$(container_backend "${1:-$DEVVM_VM_NAME}") || exit 1
+    [ -z "$cb" ] || return 0
+    [ -z "$LIBVIRT_OFF" ] || return 1
     virsh list --all --name | grep -xF -- "${1:-$DEVVM_VM_NAME}" > /dev/null
+}
+
+# The backend of DEVVM_VM_NAME: as start-up found it, else asked now (devvm sourced, or a
+# machine made since start-up); a name that no container tool holds is libvirt's, whose
+# own lookup (require_vm) says whether it exists
+backend() {
+    case $MACHINE_BACKEND in
+        libvirt|podman|docker) echo "$MACHINE_BACKEND"; return ;;
+    esac
+    local cb
+    cb=$(container_backend "$DEVVM_VM_NAME") || exit 1
+    echo "${cb:-libvirt}"
+}
+is_container() { [ "$(backend)" != libvirt ]; }
+# A refusal of what containers do not offer (decision 10): one line naming the machine,
+# its backend and what to do instead
+# A VM cannot take the container's name, which is unique across the backends (hallway
+# test of 2026-12-12, bug 5)
+MAKE_A_VM="make a VM of another name: $PROG -n NAME create --backend libvirt"
+container_refuse() {   # WHAT INSTEAD
+    echo "$DEVVM_VM_NAME is a $(tool_word "$(backend)") container: $1. $2" >&2
+    exit 1
 }
 
 # One line, which depends on where the name came from (VM_NAME_FROM)
@@ -1272,13 +1561,21 @@ require_vm() {
         branch) echo "No VM $DEVVM_VM_NAME for this checkout. Create it with: $PROG create, or keep using an existing VM: $PROG use VM (see: $PROG ls)" >&2 ;;
         *) echo "No VM $DEVVM_VM_NAME (from DEVVM_VM_NAME). Create it with: $PROG create (see: $PROG ls)" >&2 ;;
     esac
+    # It may be a machine of a backend this run does not see (hallway test, bug 7)
+    if [ -n "$LIBVIRT_OFF" ] && [ -z "$LIBVIRT_SILENT" ]; then
+        echo "libvirt was not asked: its prerequisites are missing (see: $PROG ls -a)" >&2
+    fi
+    backends_unseen seen | grep -v '^libvirt: not asked' >&2 || true
+    libvirt_down_hint
     exit 1
 }
 
+# What create sizes: a container has no disk of its own (decision 8)
+SIZE_ITEMS="VCPUS RAM_MB DISK_GB"
 # Refuse a VM larger than the site's limits (DEVVM_MAX_*, from site.env or the environment)
 check_limits() {
     local item var limit value
-    for item in VCPUS RAM_MB DISK_GB; do
+    for item in $SIZE_ITEMS; do
         var=DEVVM_$item
         limit=DEVVM_MAX_$item
         value=${!var}
@@ -1300,13 +1597,13 @@ check_limits() {
 create_size() {
     local item var limit origin answer label unit
     # A limit that is no number stops before the question, not after the yes
-    for item in VCPUS RAM_MB DISK_GB; do
+    for item in $SIZE_ITEMS; do
         limit=DEVVM_MAX_$item
         [ -z "${!limit}" ] || [[ ${!limit} =~ ^[0-9]+$ ]] ||
             { echo "$limit must be a number, got: $(vm_text "$(fit "${!limit}")")" >&2; exit 1; }
     done
     echo "Size of $DEVVM_VM_NAME:"
-    for item in VCPUS RAM_MB DISK_GB; do
+    for item in $SIZE_ITEMS; do
         var=DEVVM_$item
         create_size_words "$item"
         origin=$(setting_origin "$var")
@@ -1319,11 +1616,14 @@ create_size() {
         echo "  $label: ${!var}${unit:+ $unit} ($origin)"
     done
     if [ ! -t 0 ]; then
-        echo "No terminal to ask: taken as shown (DEVVM_VCPUS, DEVVM_RAM_MB, DEVVM_DISK_GB in the environment change them)."
+        local vars
+        # shellcheck disable=SC2086  # one word per item
+        vars=$(printf 'DEVVM_%s, ' $SIZE_ITEMS)
+        echo "No terminal to ask: taken as shown (${vars%, } in the environment change them)."
         return
     fi
     echo "Enter keeps a value; type a number to change it."
-    for item in VCPUS RAM_MB DISK_GB; do
+    for item in $SIZE_ITEMS; do
         var=DEVVM_$item limit=DEVVM_MAX_$item
         create_size_words "$item"
         while :; do
@@ -1339,7 +1639,9 @@ create_size() {
             fi
         done
     done
-    read -rp "Make $DEVVM_VM_NAME with $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory, $DEVVM_DISK_GB GB disk? [y/N] " answer || answer=
+    local disk=", $DEVVM_DISK_GB GB disk"
+    [[ " $SIZE_ITEMS " == *" DISK_GB "* ]] || disk=''
+    read -rp "Make $DEVVM_VM_NAME with $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory$disk? [y/N] " answer || answer=
     [ "$answer" = y ] || { echo "Nothing was made." >&2; exit 1; }
 }
 
@@ -1354,6 +1656,7 @@ create_size_words() {   # ITEM: sets label and unit of create_size
 # Empty if the VM has no lease (yet) or is not running; never fails, so that
 # callers under set -e get to report why
 vm_ip() {
+    if [ -z "${1:-}" ] && is_container; then container_addr "$(backend)" "$DEVVM_VM_NAME"; return; fi
     virsh domifaddr "${1:-$DEVVM_VM_NAME}" --source lease 2>/dev/null |
         awk '/ipv4/ {sub("/.*", "", $4); print $4; exit}' || true
 }
@@ -1370,6 +1673,7 @@ has_managed_save() {   # [VM]
 # the next start restores. Fails for a missing VM.
 vm_state() {   # [VM]
     local state
+    if [ -z "${1:-}" ] && is_container; then container_state "$(backend)" "$DEVVM_VM_NAME"; return; fi
     state=$(virsh domstate "${1:-$DEVVM_VM_NAME}" 2>/dev/null) || return 1
     if [ "$state" = "shut off" ] && has_managed_save "${1:-}"; then
         state=saved
@@ -1379,6 +1683,10 @@ vm_state() {   # [VM]
 
 require_ip() {
     local ip state
+    if is_container; then
+        container_require_addr
+        return
+    fi
     for _ in $(seq 60); do
         if ! state=$(vm_state); then
             echo "No VM $DEVVM_VM_NAME, see: $PROG ls" >&2
@@ -1444,7 +1752,13 @@ ws_profile_line() {   # WORKSPACE
 vm_is_agent_machine() {   # VM
     local mark=$VM_MARK
     if [ -z "$mark" ] || [ "$1" != "$VM_MARK_OF" ]; then
-        mark=$(vm_mark "$1" "$DEVVM_LIBVIRT_URI") || exit 1
+        local cb
+        cb=$(container_backend "$1") || exit 1
+        if [ -n "$cb" ]; then
+            mark=$(container_mark "$cb" "$1") || exit 1
+        else
+            mark=$(vm_mark "$1" "$DEVVM_LIBVIRT_URI") || exit 1
+        fi
     fi
     [ "$mark" = agent ]
 }
@@ -1464,8 +1778,8 @@ ssh_check_forwarding() {   # IP [ARGS of ssh after the host]
     shift
     key="$ip $*"
     [ -z "${SSH_CHECKED[$key]:-}" ] || return 0
-    # shellcheck disable=SC2086
-    if ! cfg=$(as_user ssh $SSH_OPTS -G "$DEVVM_VM_USER@$ip" "$@" 2>&1); then
+    # shellcheck disable=SC2086,SC2046  # ssh_port: none, or -p and the port
+    if ! cfg=$(as_user ssh $SSH_OPTS $(ssh_port "$ip") -G "$DEVVM_VM_USER@${ip%%:*}" "$@" 2>&1); then
         echo "$cfg" >&2
         echo "$PROG ssh: ssh does not accept these arguments, nothing was connected." >&2
         exit 1
@@ -1492,7 +1806,14 @@ ssh_check_forwarding() {   # IP [ARGS of ssh after the host]
         elif [ "$DEVVM_SSH_FORWARD_AGENT" != 1 ]; then
             echo "$PROG ssh -A is refused: agent forwarding into a VM is off. To allow it on this workstation, add DEVVM_SSH_FORWARD_AGENT=1 to $SITE_ENV." >&2
             echo "While such a session is open, every process in the VM can use your keys." >&2
-            echo "Instead, move commits with $PROG push and $PROG fetch from the host: your keys stay there." >&2
+            # push and fetch refuse a shared checkout (hallway test of 2026-12-12)
+            local shared
+            shared=$(vm_workspace_host)
+            if [ -n "$shared" ]; then
+                echo "Instead, commit in the VM and push from the host: $DEVVM_VM_NAME shares the checkout $shared, and your keys stay on the host." >&2
+            else
+                echo "Instead, move commits with $(prog_for_vm) push and $(prog_for_vm) fetch from the host: your keys stay there." >&2
+            fi
             refused=1
         else
             echo "$PROG ssh -A: warning: while such a session is open, every process in the VM can use your keys." >&2
@@ -1510,8 +1831,14 @@ vm_ssh() {
     ip=$(require_ip)
     [ -f "$KNOWN_HOSTS" ] || write_known_hosts
     ssh_check_forwarding "$ip" "$@"
-    # shellcheck disable=SC2086
-    as_user ${SSH_PREFIX:-} ssh $SSH_OPTS "$DEVVM_VM_USER@$ip" "$@"
+    # shellcheck disable=SC2086,SC2046  # ssh_port: none, or -p and the port
+    as_user ${SSH_PREFIX:-} ssh $SSH_OPTS $(ssh_port "$ip") "$DEVVM_VM_USER@${ip%%:*}" "$@"
+}
+
+# A container's address is 127.0.0.1:PORT, its sshd's port published on the host
+# (decision 3): ssh's option for the port, nothing for a VM's address
+ssh_port() {   # ADDRESS
+    case $1 in *:*) echo "-p ${1##*:}" ;; esac
 }
 
 # Run a local script in the VM with arguments. The script travels as an argument of
@@ -1536,7 +1863,9 @@ vm_git() {
     for cmd in git-upload-pack git-receive-pack; do
         ssh_check_forwarding "$ip" "$cmd '$DEVVM_VM_REPO'"
     done
-    as_user env GIT_SSH_COMMAND="ssh $SSH_OPTS" \
+    local port
+    port=$(ssh_port "$ip")
+    as_user env GIT_SSH_COMMAND="ssh $SSH_OPTS${port:+ $port}" \
         git -C "$REPO_ROOT" "$@"
 }
 
@@ -1692,12 +2021,20 @@ print_shares() {
     done
     [ ${#FS_TAG[@]} -gt 0 ] || echo "  shares no folder with the host${CREATE_AGENT:+, since it is an agent machine}"
     for i in "${!VOL_NAME[@]}"; do
-        echo "  volume ${VOL_NAME[i]} at ${VOL_TGT[i]}, on the VM's disk"
+        if [ -n "$CREATE_CONTAINER" ]; then
+            echo "  volume ${VOL_NAME[i]} at ${VOL_TGT[i]}, $(tool_word "$CREATE_CONTAINER")'s volume $DEVVM_VM_NAME-${VOL_NAME[i]}"
+        else
+            echo "  volume ${VOL_NAME[i]} at ${VOL_TGT[i]}, on the VM's disk"
+        fi
     done
 }
 
 # The shared folders in the VM's definition, "TAG SOURCE" per line
 vm_shares() {
+    if is_container; then
+        ctool "$(backend)" inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}devvm {{.Source}}{{println}}{{end}}{{end}}' "$DEVVM_VM_NAME"
+        return
+    fi
     virsh dumpxml --inactive "$DEVVM_VM_NAME" | awk -F"'" '
         /<filesystem/ { fs = 1; tag = ""; src = "" }
         fs && /<source dir=/ { src = $2 }
@@ -1724,6 +2061,7 @@ check_shares() {   # WHAT (start, reset, ...)
         case $tag in
             devvm-ws) echo "Cannot $1 $DEVVM_VM_NAME: its shared checkout $src no longer exists." >&2 ;;
             devvm-git) echo "Cannot $1 $DEVVM_VM_NAME: the shared git directory $src no longer exists." >&2 ;;
+            devvm) echo "Cannot $1 $DEVVM_VM_NAME: its shared folder $src no longer exists." >&2 ;;
             *) echo "Cannot $1 $DEVVM_VM_NAME: the folder $src of its DEVVM_MOUNTS no longer exists." >&2 ;;
         esac
     done <<< "$missing"
@@ -1755,14 +2093,24 @@ mount_vol() {  # NAME TARGET
     mount "$2"
 }
 EOS
-    for i in "${!FS_TAG[@]}"; do
-        echo "mount_fs $(printf '%q ' "${FS_TAG[i]}" "${FS_TGT[i]}") ${FS_RO[i]:+ro}"
-    done
-    for i in "${!VOL_NAME[@]}"; do
-        echo "mount_vol $(printf '%q ' "${VOL_NAME[i]}" "${VOL_TGT[i]}")"
-    done
+    if [ -n "$CREATE_CONTAINER" ]; then
+        # The container tool mounts the shares and volumes; a new volume belongs to root
+        # shellcheck disable=SC2016  # expanded in the machine
+        echo 'own_vol() { chown "$U:$(id -g "$U")" "$1"; }'
+        for i in "${!VOL_NAME[@]}"; do
+            echo "own_vol $(printf '%q' "${VOL_TGT[i]}")"
+        done
+    else
+        for i in "${!FS_TAG[@]}"; do
+            echo "mount_fs $(printf '%q ' "${FS_TAG[i]}" "${FS_TGT[i]}") ${FS_RO[i]:+ro}"
+        done
+        for i in "${!VOL_NAME[@]}"; do
+            echo "mount_vol $(printf '%q ' "${VOL_NAME[i]}" "${VOL_TGT[i]}")"
+        done
+    fi
     guest_git_links
-    echo "systemctl daemon-reload"
+    # A container has no systemd (Werkstatt's change "containers", round 137)
+    [ -n "$CREATE_CONTAINER" ] || echo "systemctl daemon-reload"
     # Login shells start in the workspace, like a devcontainer terminal
     echo "echo $(printf %q "$(ws_profile_line "$GUEST_WS")") > $WS_PROFILE"
     # The host's git identity, as devcontainers copy .gitconfig; none for an agent machine
@@ -1834,7 +2182,9 @@ user_data_extra() {
     fi
     echo "runcmd:"
     echo "  - [/usr/local/lib/devvm/setup.sh]"
-    if [ "$IMAGE_FAMILY" = el ]; then
+    if [ -n "$CREATE_CONTAINER" ]; then
+        :   # no systemd and no Docker in a container (decision 10 of "containers")
+    elif [ "$IMAGE_FAMILY" = el ]; then
         # Rocky 10 (probe P1 of Werkstatt's change "distros"): Docker CE pulls the modules of a newer
         # kernel than the image runs, and starts only in it; create restarts such a VM once.
         # Without needs-restarting, a Docker that does not start is an error of cloud-init.
@@ -1875,11 +2225,13 @@ user_data_extra() {
 # The workspace in the VM if create shared the checkout; empty for a VM that gets
 # commits by push
 vm_workspace() {
+    if is_container; then container_label "$(backend)" "$DEVVM_VM_NAME" devvm.workspace.guest 2> /dev/null || true; return; fi
     local m
     m=$(vm_metadata) || exit 1
     sed -n 's/.* guest="\([^"]*\)".*/\1/p' <<< "$m"
 }
 vm_workspace_host() {
+    if is_container; then container_label "$(backend)" "$DEVVM_VM_NAME" devvm.workspace.host 2> /dev/null || true; return; fi
     local m
     m=$(vm_metadata) || exit 1
     sed -n 's/.* host="\([^"]*\)".*/\1/p' <<< "$m"
@@ -1901,12 +2253,14 @@ vm_metadata() {
 
 # What to do with a new VM, for the two uses: interactive development and test runs
 next_steps() {
-    local ws=$GUEST_WS p
+    local ws=$GUEST_WS p ready
+    ready="is ready, $(clean_said)."
     p=$(prog_for_vm)
+    [ -z "$CREATE_CONTAINER" ] || ready="is ready, a $(tool_word "$CREATE_CONTAINER") container (no snapshots)."
     echo
     if [ -n "$CREATE_AGENT" ]; then
         # No hint names claude: what comes next is the enrolment's to say (d7-6, row I5)
-        echo "$DEVVM_VM_NAME is ready, with snapshot \"clean\" to return to. It is an agent machine: it shares"
+        echo "$DEVVM_VM_NAME $ready It is an agent machine: it shares"
         if [ "${DEVVM_NEXT_HINTS:-1}" = 0 ]; then
             echo "no folder with the host, and no git identity and no Claude token were placed in it."
             return
@@ -1917,19 +2271,24 @@ next_steps() {
         echo "    $p ssh                log in"
         return
     fi
-    echo "$DEVVM_VM_NAME is ready, $(clean_said). Next, depending on the use:"
+    echo "$DEVVM_VM_NAME $ready Next, depending on the use:"
     echo "  Interactive development:"
     # Outside a repository there is no branch to push, and no DEVVM_VM_REPO
     if [ "$DEVVM_SHARE_WORKSPACE" != 1 ] && [ -z "$DEF_DIR" ] && [ -n "$REPO_ROOT" ]; then
         echo "    $p push               the branch checked out here, to ~/$DEVVM_VM_REPO in the VM"
     fi
     echo "    $p setup-dev          git identity from the host, install Claude Code"
-    echo "    $p snapshot dev       optional: a baseline that keeps Claude Code ($p reset dev)"
+    [ -n "$CREATE_CONTAINER" ] ||
+        echo "    $p snapshot dev       optional: a baseline that keeps Claude Code ($p reset dev)"
     echo "    $p ssh                log in, then: claude"
     echo "  Test runs:"
-    if [ -n "$DEF_DIR" ]; then
+    if [ -n "$DEF_DIR" ] || [ -n "$CREATE_CONTAINER" ]; then
         echo "    $p test --no-reset [ARGS...]"
-        echo "                         run the tests in ~/$DEVVM_VM_REPO as it is (reset first by hand if wanted)"
+        if [ -n "$CREATE_CONTAINER" ]; then
+            echo "                         run the tests in the checkout as it is (a container cannot be reset)"
+        else
+            echo "                         run the tests in ~/$DEVVM_VM_REPO as it is (reset first by hand if wanted)"
+        fi
     elif [ -n "${DEVVM_TEST_COMMAND:-}" ]; then
         echo "    $p test [ARGS...]     reset to \"clean\" and run: $DEVVM_TEST_COMMAND [ARGS...]"
     else
@@ -2159,10 +2518,22 @@ from_cleanup() {
     [ -z "$FROM_TMP_REF" ] || defs_git update-ref -d "$FROM_TMP_REF" 2> /dev/null || true
     [ -z "$FROM_TMP_DIR" ] || as_user rm -rf -- "${FROM_TMP_DIR:?}"
     # The definition stays with a VM that exists, and also when libvirt cannot say: a VM
-    # without its definition would read the current folder's .devvm/
-    local names
-    if [ -n "$FROM_DEF_MADE" ] && names=$(virsh list --all --name 2> /dev/null) &&
-        ! grep -qxF -- "$DEVVM_VM_NAME" <<< "$names"; then
+    # without its definition would read the current folder's .devvm/. Every container tool
+    # is asked again, also one that did not answer at start-up, and any failure keeps it
+    # (review 2, finding 4b)
+    local names cb='' t rc
+    for t in "${CONTAINER_TOOLS[@]}"; do
+        rc=0
+        names=$(container_names "$t" 2> /dev/null) || rc=$?
+        case $rc in
+            0) ! grep -qxF -- "$DEVVM_VM_NAME" <<< "$names" || cb=$t ;;
+            127) ;;
+            *) cb=unknown ;;
+        esac
+    done
+    if [ -n "$FROM_DEF_MADE" ] && [ -z "$cb" ] &&
+        { [ -n "$LIBVIRT_OFF" ] || { names=$(virsh list --all --name 2> /dev/null) &&
+        ! grep -qxF -- "$DEVVM_VM_NAME" <<< "$names"; }; }; then
         as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.definition"
     fi
 }
@@ -2174,15 +2545,17 @@ create_vm_from_definition() {
 }
 
 create_from_remote() {
-    local from='' rev='' work='' branch='' yes='' unread='' kind='' image='' args=("$@") hint=() a
+    local from='' rev='' work='' branch='' yes='' unread='' kind='' image='' args=("$@") hint=() a backend_opt='' gpu=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --from|--commit|--work|--branch|--image)
+            --from|--commit|--work|--branch|--image|--backend)
                 [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 1; } ;;
         esac
         case $1 in
             --from) from=$2; shift 2 ;;
             --image) image=$2; shift 2 ;;
+            --backend) backend_opt=$2; shift 2 ;;
+            --gpu) gpu=1; shift ;;
             --commit) rev=$2; shift 2 ;;
             --work) work=$2; shift 2 ;;
             --branch) branch=$2; shift 2 ;;
@@ -2199,9 +2572,6 @@ create_from_remote() {
         echo "create --from needs the VM's name: $PROG -n VM create --from REMOTE" >&2
         exit 1
     fi
-    # The image is checked before anything is fetched, and kept with the definition; the
-    # definition's DEVVM_IMAGE applies without it
-    [ -z "$image" ] || image_entry "$image" || exit 1
     # Start-up reads no .devvm/ of the current folder for create --from; never go on if it did
     [ -z "$CWD_PROJECT_READ" ] || { echo "Internal error: the current folder's .devvm/ was read" >&2; exit 1; }
     # The kind, from the options and site.env alone, recorded for the create of the
@@ -2211,6 +2581,23 @@ create_from_remote() {
         --agent) agent=1 ;;
         "") [ "$DEVVM_AGENT_DEFAULT" != 1 ] || agent=1 ;;
     esac
+    # The backend, from the option or DEVVM_BACKEND as start-up read it (no file of the
+    # remote's definition), recorded for the create of the stored definition: a remote's
+    # .devvm/ does not choose where its machine runs
+    local backend_chosen
+    backend_chosen=$(create_backend "$backend_opt") || exit 1
+    # The image is checked for that backend before anything is fetched, and kept with the
+    # definition; the definition's DEVVM_IMAGE applies without it
+    if [ -n "$image" ]; then
+        if [ "$backend_chosen" = libvirt ]; then image_entry "$image" || exit 1
+        else container_image_entry "$image" || exit 1; fi
+    fi
+    # The GPU, for Podman and Docker (the principal, 2026-12-14, items 111, 115, 116): the
+    # host's prerequisite is checked before anything is fetched, and the choice recorded
+    if [ -n "$gpu" ]; then
+        [ "$backend_chosen" != libvirt ] || gpu_refused_for_libvirt
+        container_gpu_args "$backend_chosen" > /dev/null
+    fi
     check_remote --from "$from"
     work=${work:-$from}
     check_remote --work "$work"
@@ -2231,10 +2618,8 @@ create_from_remote() {
     fi
     local repo
     repo=$(work_repo_name "$work")
-    if virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
-        echo "VM $DEVVM_VM_NAME already exists" >&2
-        exit 1
-    fi
+    create_name_free
+    [ "$backend_chosen" != libvirt ] || libvirt_required
     local def=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.definition
     if [ -e "$def" ]; then
         echo "$def exists, from a create --from that did not finish; remove it first: rm -r $def" >&2
@@ -2340,7 +2725,7 @@ create_from_remote() {
     as_user mkdir "$FROM_TMP_DIR/.devvm" || exit 1
     [ -z "$tree" ] || definition_write "$entries" "$FROM_TMP_DIR/.devvm" || exit 1
     printf '%s\n' "# Where devvm create --from took the definition of $DEVVM_VM_NAME. Read by devvm, never sourced." \
-        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "agent=$agent" "image=$image" "date=$(date -Is)" |
+        "remote=$from" "commit=$commit" "tree=$tree" "work=$work" "branch=$branch" "repo=$repo" "agent=$agent" "image=$image" "backend=$backend_chosen" "gpu=$gpu" "date=$(date -Is)" |
         as_user tee "$FROM_TMP_DIR/source" > /dev/null || exit 1
     if [ -n "$how" ]; then
         defs_lock
@@ -2567,6 +2952,473 @@ remove_unmarked_vm() {
     fi
 }
 
+# --- Machines in containers: create, address, destroy, prune (Werkstatt's change
+# "containers"; the principal, round 137: no systemd, no added capability)
+
+# The backend create uses: the option, else DEVVM_BACKEND; libvirt by default (decision 1)
+create_backend() {   # OPTION (may be empty)
+    local b=${1:-${DEVVM_BACKEND:-libvirt}}
+    case $b in
+        libvirt|podman|docker) echo "$b" ;;
+        *)
+            if [ -n "${1:-}" ]; then
+                echo "--backend takes libvirt, podman or docker, not: $(vm_text "$(fit "$b")"); nothing was made" >&2
+            else
+                echo "DEVVM_BACKEND (set in $(setting_origin DEVVM_BACKEND)) takes libvirt, podman or docker, not: $(vm_text "$(fit "$b")"); nothing was made" >&2
+            fi
+            exit 1 ;;
+    esac
+}
+# A new machine's name must be free in every backend (decision 2, E94)
+create_name_free() {
+    local cb where
+    cb=$(container_backend "$DEVVM_VM_NAME") || exit 1
+    if [ -n "$cb" ]; then
+        where="a $(tool_word "$cb") container"
+    elif [ -z "$LIBVIRT_OFF" ] && virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
+        where="a libvirt VM"
+    else
+        # A backend that did not answer may hold the name: refused, as a second machine of
+        # one name stops every later command on it (the hallway test of 2026-12-12, bug 1;
+        # the lean of item 98, after review 2's finding 4a). The way on for a tool the
+        # user cannot reach is to leave it out on purpose.
+        local t rest
+        if [ -n "$LIBVIRT_SILENT" ]; then
+            echo "libvirt ($MARK_URI) did not answer, so devvm cannot check that it has no machine named $DEVVM_VM_NAME; nothing was made. It said: $LIBVIRT_SILENT" >&2
+            libvirt_down_hint
+            exit 1
+        fi
+        [ ${#CONTAINER_TOOLS_SILENT[@]} -gt 0 ] || return 0
+        local words=()
+        for t in "${CONTAINER_TOOLS_SILENT[@]}"; do
+            echo "$(tool_word "$t") did not answer, so devvm cannot check that it has no machine named $DEVVM_VM_NAME; nothing was made. It said: ${CONTAINER_TOOL_WORDS[$t]:-}" >&2
+            container_tool_remedy "$t"
+            words+=("$(tool_word "$t")")
+        done
+        # The tools that answered: every silent one left out (review 3, L2)
+        rest=$(printf '%s\n' "${CONTAINER_TOOLS_ON[@]}" | paste -sd' ')
+        echo "Or leave ${words[*]} out of devvm on purpose, which then neither lists their machines nor checks their names:" >&2
+        if [ -n "$ENV_CONTAINER_TOOLS_SET" ]; then
+            echo "    DEVVM_CONTAINER_TOOLS=${rest:-\"\"} in the environment, which sets it now" >&2
+        else
+            echo "    DEVVM_CONTAINER_TOOLS=${rest:-\"\"} in $SITE_ENV (or the environment)" >&2
+        fi
+        exit 1
+    fi
+    echo "$DEVVM_VM_NAME exists already, as $where; nothing was made. Another name: $PROG -n NAME create" >&2
+    exit 1
+}
+# How to make TOOL answer: for Docker, by the user's groups (bug 6 of the hallway test:
+# a member of the group was told to join it); for Podman, its own words say it
+container_tool_remedy() {   # TOOL
+    [ "$1" = docker ] || return 0
+    if [ "$(id -u)" = 0 ]; then
+        echo "To make Docker answer: root needs no group, so Docker's daemon itself does not answer${DOCKER_HOST:+ (DOCKER_HOST=$DOCKER_HOST)}; check it: sudo systemctl status docker" >&2
+    elif ! id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx docker; then
+        echo "To make Docker answer: its daemon answers root and the members of the group docker, which is as good as root on this host:" >&2
+        echo "    sudo usermod -aG docker $USER_NAME   (then log in again)" >&2
+    elif ! { if [ -n "${SUDO_USER:-}" ]; then id -nG "$USER_NAME"; else id -nG; fi; } | tr ' ' '\n' | grep -qx docker; then
+        echo "To make Docker answer: $USER_NAME is in the group docker, but this session is not yet; log in again (or start a shell with: newgrp docker)." >&2
+    else
+        echo "To make Docker answer: $USER_NAME and this session are in the group docker; Docker's daemon itself does not answer${DOCKER_HOST:+ (DOCKER_HOST=$DOCKER_HOST)}; check it: sudo systemctl status docker" >&2
+    fi
+}
+# A container's state in devvm's words: running, paused, or shut off (created, exited,
+# stopped); fails for a container that does not exist
+container_state() {   # TOOL NAME
+    local s
+    s=$(ctool "$1" inspect --format '{{.State.Status}}' "$2" 2> /dev/null) || return 1
+    case $s in
+        running|paused) echo "$s" ;;
+        *) echo "shut off" ;;
+    esac
+}
+# Where the host reaches the container's sshd, empty when it is not running: for Podman
+# 127.0.0.1:PORT, where it publishes port 22; for Docker the container's address on its
+# own network. Read every time.
+container_addr() {   # TOOL NAME
+    local ip
+    if [ "$1" = docker ]; then
+        # Docker: the machine's address on its own network, port 22, as the host reaches
+        # it; nothing is published (review 1, finding 2, the principal's item 90)
+        ip=$(ctool docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$2" 2> /dev/null || true)
+        [[ ! $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || echo "$ip:22"
+        return 0
+    fi
+    ctool "$1" port "$2" 22/tcp 2> /dev/null | grep -m 1 '^127\.0\.0\.1:[0-9]*$' || true
+}
+# require_ip for a container: its address, or why there is none
+container_require_addr() {
+    local state addr
+    if ! state=$(vm_state); then
+        echo "No machine $DEVVM_VM_NAME, see: $PROG ls" >&2
+        exit 1
+    fi
+    case $state in
+        "shut off") echo "$DEVVM_VM_NAME is shut off, see: $PROG start" >&2; exit 1 ;;
+        paused) echo "$DEVVM_VM_NAME is paused, see: $PROG start" >&2; exit 1 ;;
+    esac
+    addr=$(container_addr "$(backend)" "$DEVVM_VM_NAME")
+    if [ -z "$addr" ]; then
+        if [ "$(backend)" = docker ]; then
+            echo "No address of $DEVVM_VM_NAME on its network devvm-$DEVVM_VM_NAME (docker network inspect devvm-$DEVVM_VM_NAME)" >&2
+        else
+            echo "No published SSH port for $DEVVM_VM_NAME (podman port $DEVVM_VM_NAME)" >&2
+        fi
+        exit 1
+    fi
+    echo "$addr"
+}
+# The tool must be installed and answer before create makes anything (task 2.7)
+container_tool_check() {   # TOOL
+    local rc=0 out
+    if [[ " ${CONTAINER_TOOLS_LEFT_OUT[*]} " == *" $1 "* ]]; then
+        echo "$(tool_word "$1") is left out by DEVVM_CONTAINER_TOOLS (set in $CONTAINER_TOOLS_ORIGIN), so devvm does not use it; nothing was made." >&2
+        exit 1
+    fi
+    out=$(container_names "$1" 2>&1) || rc=$?
+    case $rc in
+        0) return 0 ;;
+        127)
+            echo "$(tool_word "$1") is not installed, which --backend $1 needs (Debian: sudo apt install $([ "$1" = docker ] && echo docker.io || echo podman)). Nothing was made." >&2 ;;
+        *)
+            echo "$(tool_word "$1") does not answer, which --backend $1 needs; nothing was made. It said:" >&2
+            printf '%s\n' "$out" >&2
+            container_tool_remedy "$1" ;;
+    esac
+    exit 1
+}
+# The image of a machine: devvm's Containerfile on the distribution's image, built once per
+# version of the Containerfile, the start script and the base (decision 5). The base is
+# the key oci of a short name in IMAGES_FILE, or an OCI image reference given as SPEC.
+CONTAINER_BASE='' CONTAINER_IMAGE_STEM=''
+# Sets CONTAINER_BASE, CONTAINER_IMAGE_STEM and IMAGE_FAMILY (empty for an OCI reference:
+# the built image's /etc/os-release says it); fails with a message for a SPEC a container
+# cannot use. Builds and downloads nothing.
+container_image_entry() {   # SPEC
+    local spec=$1 line kv
+    CONTAINER_BASE='' CONTAINER_IMAGE_STEM='' IMAGE_FAMILY=''
+    case $(image_spec "$spec") in
+        url)
+            echo "A cloud image's URL is for the libvirt backend only; a container takes a short name ($(image_names | paste -sd ' ' -)) or an OCI image reference such as docker.io/library/debian:13" >&2
+            return 1 ;;
+        oci)
+            # The tools' grammar of references, in plain characters (no option, no space)
+            if ! [[ $spec =~ ^[a-z0-9][a-z0-9._-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$ ]]; then
+                echo "Not an OCI image reference: $(vm_text "$(fit "$spec")"); the form is REGISTRY/PATH[:TAG][@sha256:HEX], e.g. docker.io/library/debian:13" >&2
+                return 1
+            fi
+            CONTAINER_BASE=$spec CONTAINER_IMAGE_STEM=localhost/devvm-oci ;;
+        name)
+            line=$(awk -v n="$spec" '$1 == n {print; exit}' "$IMAGES_FILE")
+            if [ -z "$line" ]; then
+                echo "Unknown image $(vm_text "$(fit "$spec")"); the short names are: $(image_names | paste -sd ' ' -)" >&2
+                echo "or name an OCI image reference, such as docker.io/library/debian:13" >&2
+                return 1
+            fi
+            for kv in $line; do
+                case $kv in
+                    oci=*) CONTAINER_BASE=${kv#oci=} ;;
+                    family=*) IMAGE_FAMILY=${kv#family=} ;;
+                esac
+            done
+            if [ -z "$CONTAINER_BASE" ]; then
+                echo "$spec has no image for the container backends in $IMAGES_FILE" >&2
+                return 1
+            fi
+            CONTAINER_IMAGE_STEM=localhost/devvm-${spec/:/-} ;;
+    esac
+}
+container_image_tag() {
+    echo "$CONTAINER_IMAGE_STEM:$({ cat "$HERE/container/Containerfile" "$HERE/container/devvm-start"; echo "$CONTAINER_BASE"; } | sha256sum | cut -c1-12)"
+}
+# The family of a built image, from its /etc/os-release, for an OCI reference
+container_family() {   # TOOL TAG
+    local ids
+    # shellcheck disable=SC2016  # expanded in the container
+    ids=$(ctool "$1" run --rm --entrypoint /bin/sh "$2" -c '. /etc/os-release; echo "$ID $ID_LIKE"' 2> /dev/null) || ids=''
+    case " $ids " in
+        *" debian "*) [[ " $ids " == *" ubuntu "* ]] && echo ubuntu || echo debian ;;
+        *" rhel "*|*" fedora "*|*" centos "*) echo el ;;
+        *)
+            echo "The image $CONTAINER_BASE is of the family \"$(vm_text "$(fit "${ids:-unknown}")")\" (its /etc/os-release); devvm makes machines from Debian, Ubuntu or Rocky images. Nothing was made." >&2
+            return 1 ;;
+    esac
+}
+container_image() {   # TOOL: the image's tag on stdout, the build's words on stderr
+    local tag
+    tag=$(container_image_tag)
+    if ! ctool "$1" image inspect "$tag" > /dev/null 2>&1; then
+        echo "Building the image $tag from $CONTAINER_BASE with $(tool_word "$1") (once per version of devvm's Containerfile) ..." >&2
+        ctool "$1" build -q --label devvm.image=1 --build-arg "BASE=$CONTAINER_BASE" \
+            -f "$HERE/container/Containerfile" -t "$tag" "$HERE/container" > /dev/null ||
+            { echo "The build of $tag failed; nothing was made" >&2; exit 1; }
+    fi
+    echo "$tag"
+}
+# The seed's user-data for a container: no hostname (the tool sets it; cloud-init cannot,
+# probe P-B4, and tries unless told to preserve it, P-B7), and a first step that removes the user Podman writes into /etc/passwd for
+# --userns=keep-id (home /, no groups; podman create has no --passwd=false), so that
+# cloud-init makes the user as in a VM (probe P-B7). Found by the user's uid, not by name:
+# the entry has the host's login name, which is the guest user's only where both are
+# DEVVM_VM_USER (GPU runbook of 2026-12-14: host user weber, "UID 20335 is not unique")
+container_user_data() {
+    render "$HERE/cloud-init/user-data.tmpl" | awk -v id="$VM_UID" '
+        /^hostname:/ { print "preserve_hostname: true"; next }
+        { print }
+        /^bootcmd:/ { print "  - [sh, -c, '\''e=$(getent passwd " id "); case \"$e\" in *:/:*) userdel \"${e%%:*}\" ;; esac'\'']" }'
+    user_data_extra
+}
+# The GPU (decision 12): the host's prerequisite first, then the tool's option
+container_gpu_args() {   # TOOL: the options, one per line
+    local out install="Install the NVIDIA Container Toolkit, then, once, as root:" rc=0
+    # With the toolkit installed, only the step that is missing (hallway test, bug 6)
+    nvidia-ctk --version > /dev/null 2>&1 || rc=$?
+    [ "$rc" = 127 ] || install="The NVIDIA Container Toolkit is installed; once, as root:"
+    if [ "$1" = docker ]; then
+        out=$(ctool docker info --format '{{json .Runtimes}}' 2> /dev/null || true)
+        if [[ $out != *'"nvidia"'* ]]; then
+            echo "create --gpu: Docker has no runtime nvidia. $install" >&2
+            echo "    nvidia-ctk runtime configure --runtime=docker && systemctl restart docker" >&2
+            echo "(the restart stops running containers). Nothing was made." >&2
+            exit 1
+        fi
+        printf '%s\n' --gpus all
+    else
+        out=$(nvidia-ctk cdi list 2> /dev/null || true)
+        if ! grep -qx 'nvidia.com/gpu=all' <<< "$out"; then
+            echo "create --gpu: no CDI specification names nvidia.com/gpu=all. $install" >&2
+            echo "    nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml" >&2
+            echo "Nothing was made." >&2
+            exit 1
+        fi
+        printf '%s\n' --device nvidia.com/gpu=all
+    fi
+}
+# The EXIT trap of a container's create: the seed folder, and the container until it has
+# started (so that create can run again); not one this run did not make
+container_create_cleanup() {   # SEED_DIR
+    rm -rf -- "${1:?}"
+    if [ -n "$CONTAINER_MADE" ]; then
+        ctool "$CREATE_CONTAINER" rm -f "$DEVVM_VM_NAME" > /dev/null 2>&1 || true
+        echo "Removed the container $DEVVM_VM_NAME that this run made: no machine was left behind." >&2
+    fi
+    if [ -n "$NETWORK_MADE" ]; then
+        ctool docker network rm "devvm-$DEVVM_VM_NAME" > /dev/null 2>&1 || true
+    fi
+}
+CONTAINER_MADE='' NETWORK_MADE=''
+container_create_interrupted() {
+    local p
+    p=$(prog_for_vm)
+    echo >&2
+    echo "create of $DEVVM_VM_NAME was interrupted while it provisions; the container is started and goes on." >&2
+    echo "To finish: $p wait; to remove it: $p destroy" >&2
+    exit 130
+}
+
+# Before a Docker machine: the host's FORWARD policy. Unless it is DROP, a host of the LAN
+# that routes to this host reaches every port of the machine; with DROP, libvirt's VMs on
+# a NAT network and rootless Podman's containers still do (review 2, finding 1). Said,
+# not refused (the main session's brief of phase 4); read only where devvm runs as root.
+docker_forward_check() {
+    local policy
+    policy=$(PATH=$PATH:/usr/sbin:/sbin iptables -S FORWARD 2> /dev/null | sed -n 's/^-P FORWARD //p') || policy=''
+    case $policy in
+        DROP) ;;
+        "") echo "Note: devvm cannot read this host's FORWARD policy without root. Unless it is DROP, hosts of the LAN that route to this host reach every port of a Docker machine; check with: sudo iptables -S FORWARD (README, \"Machines in containers\")" >&2 ;;
+        *) echo "Warning: this host's FORWARD policy is $policy, not DROP: hosts of the LAN that route to this host reach every port of a Docker machine. To close that: sudo iptables -P FORWARD DROP (README, \"Machines in containers\")" >&2 ;;
+    esac
+}
+
+# create for --backend podman|docker (decisions 2 to 8, 10 to 12)
+container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
+    local tool=$1 no_wait=$2 gpu=$3 image args=() pkg kept=() dropped=() i ci_dir vols=()
+    CREATE_CONTAINER=$tool
+    container_image_entry "$4" || exit 1
+    container_tool_check "$tool"
+    local gpu_args=() out
+    if [ -n "$gpu" ]; then
+        out=$(container_gpu_args "$tool") || exit 1
+        mapfile -t gpu_args <<< "$out"
+    fi
+    create_lock
+    create_name_free
+    [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
+    plan_mounts
+    # -v SRC:DST[:ro] splits at ':', and a target ending in :U or :z would be read as the
+    # tool's options (Podman's U chowns the source on the host): such paths are refused
+    # (review 1, finding 5), before the size is asked, with the way on (hallway test)
+    local p
+    for i in "${!FS_TAG[@]}"; do
+        case ${FS_SRC[i]}${FS_TGT[i]} in
+            *:*|*,*)
+                echo "$(vm_text "$(fit "${FS_SRC[i]} at ${FS_TGT[i]}")") cannot be shared into a container: a path holds ':' or ','. Nothing was made." >&2
+                if [ "${FS_TAG[i]}" = devvm-ws ] || [ "${FS_TAG[i]}" = devvm-git ]; then
+                    echo "To make it without the shared checkout (push and fetch instead): DEVVM_SHARE_WORKSPACE=0 $(prog_for_vm) create" >&2
+                else
+                    echo "Change or remove this entry of DEVVM_MOUNTS (set in $(setting_origin DEVVM_MOUNTS))." >&2
+                fi
+                exit 1 ;;
+        esac
+    done
+    for p in "${VOL_TGT[@]}"; do
+        case $p in
+            *:*|*,*)
+                echo "$(vm_text "$(fit "$p")") cannot be a volume's target in a container: its path holds ':' or ','. Nothing was made." >&2
+                echo "Change or remove this entry of DEVVM_MOUNTS (set in $(setting_origin DEVVM_MOUNTS))." >&2
+                exit 1 ;;
+        esac
+    done
+    SIZE_ITEMS="VCPUS RAM_MB"
+    create_size
+    check_limits
+    echo "Creating $DEVVM_VM_NAME as a $(tool_word "$tool") container: $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory (no disk size: its files live in $(tool_word "$tool")'s storage)"
+    print_shares
+    # No Docker inside a container (decision 10)
+    for pkg in $DEVVM_PACKAGES; do
+        case $pkg in
+            @docker|docker.io|docker-compose|docker-compose-v2|docker-buildx) dropped+=("$pkg") ;;
+            *) kept+=("$pkg") ;;
+        esac
+    done
+    if [ ${#dropped[@]} -gt 0 ]; then
+        echo "  left out ${dropped[*]} of DEVVM_PACKAGES: Docker inside a container is not offered"
+        DEVVM_PACKAGES=${kept[*]}
+    fi
+    image=$(container_image "$tool")
+    [ -n "$IMAGE_FAMILY" ] || IMAGE_FAMILY=$(container_family "$tool" "$image") || exit 1
+    args=(--name "$DEVVM_VM_NAME" --hostname "$DEVVM_VM_NAME"
+        --cpus "$DEVVM_VCPUS" --memory "${DEVVM_RAM_MB}m" --label devvm.machine=1)
+    # Podman (rootless) publishes sshd on 127.0.0.1 only. Docker would open a published
+    # port to every interface that routes to its bridge, whatever address it is bound to
+    # (its DOCKER chain): instead the machine gets a network of its own, without traffic
+    # between containers, and no published port; the host reaches it at its address, the
+    # LAN and libvirt's VMs do not (probe of review 1, finding 2; the principal's item 90)
+    if [ "$tool" = docker ]; then
+        args+=(--network "devvm-$DEVVM_VM_NAME")
+    else
+        args+=(-p 127.0.0.1::22)
+    fi
+    # Rootless Podman: the host user's uid is the same number inside, root is the
+    # container's own (probe P-B1); Docker has no user namespace, the uids are the host's
+    [ "$tool" != podman ] || args+=(--userns=keep-id --user 0:0)
+    [ -z "$CREATE_AGENT" ] || args+=(--label devvm.agent=1)
+    [ -z "$gpu" ] || args+=(--label devvm.gpu=all "${gpu_args[@]}")
+    if [ "$DEVVM_SHARE_WORKSPACE" = 1 ]; then
+        args+=(--label "devvm.workspace.host=$REPO_ROOT" --label "devvm.workspace.guest=$GUEST_WS")
+    fi
+    for i in "${!FS_TAG[@]}"; do
+        args+=(-v "${FS_SRC[i]}:${FS_TGT[i]}${FS_RO[i]:+:ro}")
+    done
+    for i in "${!VOL_NAME[@]}"; do
+        args+=(-v "$DEVVM_VM_NAME-${VOL_NAME[i]}:${VOL_TGT[i]}")
+        vols+=("$DEVVM_VM_NAME-${VOL_NAME[i]}")
+    done
+    [ ${#vols[@]} -eq 0 ] || args+=(--label "devvm.volumes=$(IFS=,; echo "${vols[*]}")")
+
+    # The seed holds the machine's private host key: made in a folder of its own, copied
+    # into the container before its first start, and removed (decision 6)
+    # The user's, also under sudo: the tool's cp runs as the user (review 1, finding 4)
+    ci_dir=$(as_user mktemp -d)
+    # shellcheck disable=SC2064  # expanded now: ci_dir is local
+    trap "container_create_cleanup '$ci_dir'" EXIT
+    # Ctrl-C: the clean-up runs (hallway test of 2026-12-12)
+    trap 'exit 130' INT TERM HUP
+    if [ -n "$CREATE_AGENT" ]; then
+        # An agent machine gets a host key of its own (issue 7)
+        as_user rm -f -- "${HOSTKEY:?}" "$HOSTKEY.pub" "${KNOWN_HOSTS:?}"
+    fi
+    if [ ! -f "$HOSTKEY" ]; then
+        as_user ssh-keygen -q -t ed25519 -N '' -C "$DEVVM_VM_NAME host key" -f "$HOSTKEY"
+    fi
+    # Readable by its owner only, here and once copied into the container (review 2,
+    # finding 3): the tools' cp keeps the mode
+    if ! as_user touch "$ci_dir/user-data" || ! as_user chmod 600 "$ci_dir/user-data"; then
+        echo "Cannot write the seed in $ci_dir; nothing was made" >&2
+        exit 1
+    fi
+    container_user_data | as_user tee "$ci_dir/user-data" > /dev/null
+    render "$HERE/cloud-init/meta-data.tmpl" | grep -v '^local-hostname:' | as_user tee "$ci_dir/meta-data" > /dev/null
+    write_known_hosts
+
+    if [ "$tool" = docker ]; then
+        docker_forward_check
+        NETWORK_MADE=1
+        ctool docker network create -o com.docker.network.bridge.enable_icc=false --label devvm.machine=1 \
+            "devvm-$DEVVM_VM_NAME" > /dev/null ||
+            { NETWORK_MADE=''; echo "Docker could not make the network devvm-$DEVVM_VM_NAME; nothing was made" >&2; exit 1; }
+    fi
+    CONTAINER_MADE=1
+    ctool "$tool" create "${args[@]}" "$image" > /dev/null ||
+        { CONTAINER_MADE=''; echo "$(tool_word "$tool") could not make the container; nothing was made" >&2; exit 1; }
+    ctool "$tool" cp "$ci_dir/." "$DEVVM_VM_NAME:/var/lib/cloud/seed/nocloud/" ||
+        { echo "Cannot copy the seed into $DEVVM_VM_NAME" >&2; exit 1; }
+    rm -rf -- "${ci_dir:?}"
+    ctool "$tool" start "$DEVVM_VM_NAME" > /dev/null ||
+        { echo "$(tool_word "$tool") could not start $DEVVM_VM_NAME" >&2; exit 1; }
+    CONTAINER_MADE='' NETWORK_MADE=''
+    # Started, the machine provisions on by itself: an interruption from here leaves it,
+    # and says how to go on (hallway test of 2026-12-12)
+    trap container_create_interrupted INT TERM HUP
+
+    local addr
+    addr=$(require_ip)
+    echo "$DEVVM_VM_NAME is at $addr"
+    if [ -n "$no_wait" ]; then
+        echo "Next: $(prog_for_vm) wait"
+        return
+    fi
+    cmd_wait
+    create_finish
+}
+
+container_destroy() {   # [-y]
+    local tool agent='' vols v
+    tool=$(backend)
+    if [ "${1:-}" != -y ]; then
+        confirm "Remove the $(tool_word "$tool") container $DEVVM_VM_NAME with its volumes?" "use destroy -y"
+    fi
+    if [ -n "$UNMARKED_AGENT" ] || vm_is_agent_machine "$DEVVM_VM_NAME"; then agent=1; fi
+    vols=$(container_label "$tool" "$DEVVM_VM_NAME" devvm.volumes 2> /dev/null || true)
+    # Its own check, also where errexit is off: without it the host key and the stored
+    # definition would go while the container stays
+    if ! ctool "$tool" rm -f "$DEVVM_VM_NAME" > /dev/null; then
+        echo "Cannot remove the container $DEVVM_VM_NAME; its host key and stored definition are kept. Try destroy again." >&2
+        exit 1
+    fi
+    for v in ${vols//,/ }; do
+        ctool "$tool" volume rm "$v" > /dev/null || echo "Cannot remove the volume $v of $DEVVM_VM_NAME: $tool volume rm $v" >&2
+    done
+    if [ "$tool" = docker ]; then
+        ctool docker network rm "devvm-$DEVVM_VM_NAME" > /dev/null 2>&1 ||
+            echo "Cannot remove the network devvm-$DEVVM_VM_NAME: docker network rm devvm-$DEVVM_VM_NAME" >&2
+    fi
+    rm -f "$KNOWN_HOSTS"
+    [ -z "$agent" ] || as_user rm -f -- "${HOSTKEY:?}" "$HOSTKEY.pub"
+    [ -z "$DEF_DIR" ] || as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.definition"
+    echo "Destroyed $DEVVM_VM_NAME: the container${vols:+ and its volumes} removed${agent:+, and the host key of this agent machine}"
+}
+
+# devvm's images that no devvm container uses, of every tool that answers; the image of
+# the current Containerfile stays, as cmd_prune keeps the current base image
+container_prune() {
+    local t used img current=''
+    ! container_image_entry "$DEVVM_IMAGE" 2> /dev/null || current=$(container_image_tag)
+    for t in "${CONTAINER_TOOLS[@]}"; do
+        used=$(ctool "$t" ps -a --filter label=devvm.machine=1 --format '{{.Image}}' 2> /dev/null) || continue
+        while read -r img; do
+            [ -n "$img" ] || continue
+            if [ "$img" = "$current" ] || grep -qxF -- "$img" <<< "$used"; then
+                echo "keep   $t image $img"
+            else
+                echo "delete $t image $img"
+                ctool "$t" rmi "$img" > /dev/null || echo "Cannot remove $img: $t rmi $img" >&2
+            fi
+        done < <(ctool "$t" images --filter label=devvm.image=1 --format '{{.Repository}}:{{.Tag}}' 2> /dev/null || true)
+    done
+}
+
 # The kind of VM an option gives, after the options so far; both stop create
 create_kind() {   # SO_FAR OPTION
     if [ -n "$1" ] && [ "$1" != "$2" ]; then
@@ -2591,13 +3443,22 @@ image_old_settings() {
 
 # Set by cmd_create for an agent machine; not from the environment
 CREATE_AGENT=''
+# Set by cmd_create to the tool that makes a container (podman, docker); not from the
+# environment
+CREATE_CONTAINER=''
 # Set by cmd_create once its own virt-install has returned with success
 CREATE_DEFINED=''
 # While set, create has made parts of an agent machine that has no mark yet
 MARK_PENDING=''
 
+# No GPU for libvirt (the principal, 2026-12-14, Q4: VFIO is not built for now)
+gpu_refused_for_libvirt() {
+    echo "create --gpu is not offered for libvirt machines yet; for a GPU, make a container: $PROG create --backend podman --gpu (or docker). Nothing was made." >&2
+    exit 1
+}
+
 cmd_create() {
-    local no_wait='' kind='' a image=$DEVVM_IMAGE image_from=setting
+    local no_wait='' kind='' a image=$DEVVM_IMAGE image_from=setting backend_opt='' gpu=''
     for a; do
         [ "$a" != --from ] || { create_from_remote "$@"; return; }
     done
@@ -2611,6 +3472,9 @@ cmd_create() {
                 image=$2 image_from=option
                 shift ;;
             --agent|--no-agent) kind=$(create_kind "$kind" "$1") || exit 1 ;;
+            --backend) [ $# -ge 2 ] || { echo "--backend needs a value: libvirt, podman or docker" >&2; exit 1; }
+                       backend_opt=$2; shift ;;
+            --gpu) gpu=1 ;;
             -n|--vm) echo "Unknown option for create: $1; -n goes before the command: $PROG -n ${2:-NAME} create" >&2; exit 1 ;;
             *) echo "Unknown option for create: $1" >&2; exit 1 ;;
         esac
@@ -2639,12 +3503,28 @@ cmd_create() {
     # The image of create --from --image, kept with the stored definition
     [ -z "$DEF_DIR" ] || [ -z "$(definition_field image)" ] || { image=$(definition_field image); image_from=definition; }
     image_old_settings
+    # The backend (decision 1): the option, else DEVVM_BACKEND; for a machine made from a
+    # remote, what create --from recorded
+    local chosen
+    if [ -n "$DEF_DIR" ]; then
+        chosen=$(definition_field backend)
+        backend_opt=${chosen:-libvirt}
+        gpu=$(definition_field gpu)
+    fi
+    chosen=$(create_backend "$backend_opt") || exit 1
+    if [ "$chosen" != libvirt ]; then
+        container_create "$chosen" "$no_wait" "$gpu" "$image"
+        return
+    fi
+    [ -z "$gpu" ] || gpu_refused_for_libvirt
     if ! image_entry "$image"; then
         # A setting's value names where it is set (hallway test of 2026-12-12)
         [ "$image_from" != setting ] || echo "DEVVM_IMAGE=$(vm_text "$(fit "$image")") (set in $(setting_origin DEVVM_IMAGE))" >&2
         exit 1
     fi
+    libvirt_required
     create_lock
+    create_name_free
     if virsh dominfo "$DEVVM_VM_NAME" &>/dev/null; then
         echo "VM $DEVVM_VM_NAME already exists" >&2
         exit 1
@@ -2748,6 +3628,12 @@ cmd_create() {
     fi
     cmd_wait
     image_restart_if_needed
+    create_finish
+}
+
+# The end of create, after wait: the clone of a machine made from a remote, the snapshot
+# "clean" (not of a container), the next steps
+create_finish() {
     # A VM made from a remote clones its work repository itself, as the VM user, without
     # credentials: no forwarded agent (vm_ssh's options), no prompt; what git says is
     # shown as plain text
@@ -2761,11 +3647,15 @@ cmd_create() {
         # status says whether the checkout is there
         echo "cloned=$([ "$clone_rc" = 0 ] && echo yes || echo no)" | as_user tee -a "$DEF_DIR/source" > /dev/null
     fi
-    create_snapshot_clean
+    local ready='is ready,'
+    if [ -z "$CREATE_CONTAINER" ]; then
+        create_snapshot_clean
+        ready="is ready, $(clean_said),"
+    fi
     if [ "$clone_rc" != 0 ]; then
         local branch
         branch=$(definition_field branch)
-        echo "$DEVVM_VM_NAME is ready, $(clean_said), but without a checkout: git clone in the VM failed." >&2
+        echo "$DEVVM_VM_NAME $ready but without a checkout: git clone in the VM failed." >&2
         if [ -n "$branch" ] && grep -q "Remote branch .* not found" <<< "$said"; then
             echo "The branch $branch does not exist in $(definition_field work)." >&2
         fi
@@ -2801,7 +3691,13 @@ probe_ssh() {   # TRIES
                 fi
                 echo interactive; return ;;
         esac
-        if [ "$(virsh domstate "$DEVVM_VM_NAME")" = "shut off" ]; then
+        if is_container && [ "$(vm_state)" = "shut off" ]; then
+            # Its first process ended: its last words say why (devvm-start's, review 1, finding 3)
+            echo "$DEVVM_VM_NAME is shut off; the last lines of its output ($(tool_word "$(backend)") logs):" >&2
+            ctool "$(backend)" logs --tail 5 "$DEVVM_VM_NAME" 2>&1 | LC_ALL=C tr -c '\012\040-\176' '?' | head -c 2000 >&2
+            return 2
+        fi
+        if ! is_container && [ "$(virsh domstate "$DEVVM_VM_NAME")" = "shut off" ]; then
             echo "$DEVVM_VM_NAME is shut off" >&2; return 2
         fi
         sleep 3
@@ -2847,6 +3743,7 @@ cmd_wait() {
 # reference the missing file and could not be reverted, so eject it from the running VM.
 eject_cdroms() {
     local _type device target source
+    ! is_container || return 0
     while read -r _type device target source; do
         if [ "$device" != cdrom ] || [ -z "$source" ] || [ "$source" = - ]; then continue; fi
         virsh change-media "$DEVVM_VM_NAME" "$target" --eject --live --force > /dev/null
@@ -2887,6 +3784,9 @@ check_snapshot_name() {
 
 cmd_snapshot() {
     local update=0 snap name
+    case "${1:-}" in -h|--help) ;; *)
+        ! is_container || container_refuse "snapshots are not offered for containers" "For snapshots, $MAKE_A_VM" ;;
+    esac
     case "${1:-}" in
         -h|--help)
             usage
@@ -3124,6 +4024,7 @@ unpushed_report() {
 
 cmd_reset() {
     local yes=$reset_yes list   # reset_yes: set by cmd_test, which must not pass -y as an argument
+    ! is_container || container_refuse "it cannot be reset, as snapshots are not offered for containers" "For resets, $MAKE_A_VM"
     [ "${1:-}" != -y ] || { yes=1; shift; }
     [ $# -le 1 ] || { echo "reset takes at most one snapshot name, got: $*" >&2; exit 1; }
     check_snapshot_name "${1:-clean}"
@@ -3175,10 +4076,17 @@ cmd_status() {
     esac
     [ $# -le 1 ] || { echo "status takes at most one option, got: $*" >&2; exit 1; }
     require_vm
-    info=$(virsh dominfo "$DEVVM_VM_NAME")
-    echo "VM:         $DEVVM_VM_NAME$( [ "$VM_NAME_FROM" != checkout ] || echo " (set with $PROG use)")"
+    local tool=''
+    if is_container; then tool=$(backend); fi
+    if [ -n "$tool" ]; then info=''; else info=$(virsh dominfo "$DEVVM_VM_NAME"); fi
+    # A container is no VM (hallway test of 2026-12-12); the heading of a VM stays as it was
+    echo "$([ -n "$tool" ] && echo "Machine:   " || echo "VM:        ") $DEVVM_VM_NAME$( [ "$VM_NAME_FROM" != checkout ] || echo " (set with $PROG use)")"
+    if [ -n "$tool" ]; then
+        echo "Backend:    $(tool_word "$tool") container, image $(ctool "$tool" inspect --format '{{.Config.Image}}' "$DEVVM_VM_NAME" 2> /dev/null || true)"
+    fi
     [ -z "$UNMARKED_AGENT" ] ||
         echo "Kind:       made as an agent machine, but has no mark; devvm does not use it. Remove it: $PROG -n $DEVVM_VM_NAME destroy"
+    [ "$VM_MARK" != agent ] || [ "$VM_MARK_OF" != "$DEVVM_VM_NAME" ] || echo "Kind:       agent machine"
     state=$(vm_state)
     case $state in
         saved) state="saved (to disk; $PROG start restores it)" ;;
@@ -3186,7 +4094,14 @@ cmd_status() {
     esac
     echo "State:      $state"
     echo "IP:         $(vm_ip || true)"
-    echo "Size:       $(awk -F': +' '$1 == "CPU(s)" {c = $2} $1 == "Max memory" {split($2, m, " "); r = int(m[1] / 1024)} END {print c " vCPUs, " r " MB RAM"}' <<< "$info")"
+    if [ -n "$tool" ]; then
+        # Decision 8: cores and memory; a container's files live in the tool's storage
+        echo "Size:       $(ctool "$tool" inspect --format '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' "$DEVVM_VM_NAME" |
+            awk '{print int($1 / 1000000000) " cores, " int($2 / 1048576) " MB memory"}')"
+        echo "GPU:        $(container_label "$tool" "$DEVVM_VM_NAME" devvm.gpu | sed 's/^$/none/')"
+    else
+        echo "Size:       $(awk -F': +' '$1 == "CPU(s)" {c = $2} $1 == "Max memory" {split($2, m, " "); r = int(m[1] / 1024)} END {print c " vCPUs, " r " MB RAM"}' <<< "$info")"
+    fi
     ws=$(vm_workspace) || exit 1
     if [ -n "$ws" ]; then
         echo "Workspace:  $(vm_workspace_host) at $ws"
@@ -3223,13 +4138,32 @@ cmd_status() {
             echo "Enrolment:  $(vm_text "$e_script of $e_remote at commit $e_commit")"
             echo "            $(vm_text "${e_params:+parameters $e_params}${e_params:-no parameter file}"), used by setup-dev without options"
         fi
-    else
+    elif [ -n "${DEVVM_VM_REPO:-}" ]; then
         echo "Workspace:  ~/$DEVVM_VM_REPO, by push and fetch"
+    else
+        # status outside a checkout (found in phase 5: bash stopped on the unset name)
+        echo "Workspace:  none shared; push and fetch work from a checkout"
     fi
     local tag src
     while read -r tag src; do
         [ -z "$src" ] || echo "Missing:    $src is shared but no longer exists (start and reset will refuse)"
     done < <(missing_shares)
+    if [ -n "$tool" ]; then
+        echo "Snapshots:  not offered for containers"
+        # -v: a summary of the tool's inspect, not its whole JSON (hallway test)
+        if [ -n "$verbose" ]; then
+            echo
+            # shellcheck disable=SC2016  # the tool's template, not the shell's
+            # Podman's templates take .Id but no function of it; the id is cut here
+            ctool "$tool" inspect --format 'Container:  {{.Id}}, created {{.Created}}, {{.State.Status}} since {{.State.StartedAt}}
+Labels:     {{range $k, $v := .Config.Labels}}{{$k}}={{$v}} {{end}}
+Mounts:     {{range .Mounts}}{{if eq .Type "volume"}}volume {{.Name}}{{else}}{{.Source}}{{end}} at {{.Destination}}{{if not .RW}} (read-only){{end}}; {{end}}
+Networks:   {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{$v.IPAddress}} {{end}}' "$DEVVM_VM_NAME" 2> /dev/null |
+                sed '1s/^\(Container:  [0-9a-f]\{12\}\)[0-9a-f]*/\1/; s/ *$//' || true
+            echo "All details: $tool inspect $DEVVM_VM_NAME"
+        fi
+        return
+    fi
     echo
     list_snapshots
     if [ -n "$verbose" ]; then
@@ -3246,6 +4180,7 @@ cmd_destroy() {
     esac
     [ $# -le 1 ] || { echo "destroy takes at most -y, got: $*" >&2; exit 1; }
     require_vm
+    if is_container; then container_destroy "${1:-}"; return; fi
     if [ "${1:-}" != "-y" ]; then
         confirm "Remove VM $DEVVM_VM_NAME with disk $DISK and all snapshots?" "use destroy -y"
     fi
@@ -3272,6 +4207,20 @@ cmd_start() {
     local state
     require_vm
     state=$(vm_state)
+    if is_container; then
+        case $state in
+            running) echo "$DEVVM_VM_NAME is already running"; return ;;
+            paused) ctool "$(backend)" unpause "$DEVVM_VM_NAME" > /dev/null
+                    echo "Resumed $DEVVM_VM_NAME, which was paused"
+                    await_ssh resumed
+                    return ;;
+        esac
+        check_shares start
+        ctool "$(backend)" start "$DEVVM_VM_NAME" > /dev/null
+        echo "Started $DEVVM_VM_NAME, waiting for SSH ..."
+        await_ssh started
+        return
+    fi
     case $state in
         saved|"shut off") ;;
         paused)   # by virsh suspend, or by libvirt, e.g. on a full disk
@@ -3314,6 +4263,7 @@ await_ssh() {   # WHAT (started, restored, resumed)
 cmd_save() {
     local state
     require_vm
+    ! is_container || container_refuse "saving its state to disk is not offered for containers" "To free its memory and CPUs, stop it: $(prog_for_vm) stop (the files stay). To save the state, $MAKE_A_VM"
     state=$(vm_state)
     case $state in
         saved) echo "$DEVVM_VM_NAME is already saved"; return ;;
@@ -3330,6 +4280,14 @@ cmd_save() {
 cmd_stop() {
     local i
     require_vm
+    if is_container; then
+        # tini passes the tool's SIGTERM on to sshd; the tool kills what is left after 10 s
+        if [ "$(vm_state)" = "shut off" ]; then echo "$DEVVM_VM_NAME is already shut off"; return; fi
+        echo "Stopping $DEVVM_VM_NAME ..."
+        ctool "$(backend)" stop "$DEVVM_VM_NAME" > /dev/null
+        echo "$DEVVM_VM_NAME is shut off"
+        return
+    fi
     case $(vm_state) in
         "shut off") echo "$DEVVM_VM_NAME is already shut off"; return ;;
         saved)
@@ -3402,29 +4360,85 @@ cmd_ls() {
         echo "Not in a git repository, listing all VMs" >&2
         filter=.
     fi
+    # The machines of all backends in one table, sorted by name (decision 2); each row
+    # first as "NAME<tab>BACKEND<tab>ROW" for the sort and the mark of a name held twice
+    local rows=() t names notes=() rc vms=''
     # Asked first: a libvirt that does not answer stops ls with what to do
-    if ! names=$(LC_ALL=C virsh list --all --name 2>&1); then
-        if libvirt_not_running "$names"; then
+    if [ -z "$LIBVIRT_OFF" ] && ! vms=$(LC_ALL=C virsh list --all --name 2>&1); then
+        if libvirt_not_running "$vms"; then
             libvirt_start_hint "$DEVVM_LIBVIRT_URI"
         else
             echo "Cannot list the VMs; libvirt ($DEVVM_LIBVIRT_URI) said:" >&2
-            printf '%s\n' "${names:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
+            printf '%s\n' "${vms:0:1000}" | LC_ALL=C tr -c '\012\040-\176' '?' >&2
         fi
         exit 1
     fi
-    printf '  %-28s %-10s %-16s %6s  %s\n' VM STATE IP USED SNAPSHOTS
-    while read -r name; do
-        [ -n "$name" ] || continue
-        state=$(vm_state "$name")
-        ip=$(vm_ip "$name")
-        size=$(du -h "$DEVVM_POOL_DIR/$name.qcow2" 2>/dev/null | cut -f1 || true)
-        snaps=$(virsh snapshot-list "$name" --name | grep . | paste -sd, - | sed 's/,/, /g' || true)
-        mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
-        printf '%s %-28s %-10s %-16s %6s  %s\n' "$mark" "$name" "$state" "${ip:--}" "${size:--}" "$snaps"
-    done < <(grep "$filter" <<< "$names" | sort)
-    # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07]
-    if [ -n "${DEVVM_VM_NAME:-}" ] && ! virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
+    printf '  %-28s %-8s %-10s %-16s %6s  %s\n' VM BACKEND STATE IP USED SNAPSHOTS
+    if [ -z "$LIBVIRT_OFF" ]; then
+        while read -r name; do
+            [ -n "$name" ] || continue
+            state=$(vm_state "$name")
+            ip=$(vm_ip "$name")
+            size=$(du -h "$DEVVM_POOL_DIR/$name.qcow2" 2>/dev/null | cut -f1 || true)
+            snaps=$(virsh snapshot-list "$name" --name | grep . | paste -sd, - | sed 's/,/, /g' || true)
+            mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
+            rows+=("$name"$'\t'libvirt$'\t'"$(printf '%s %-28s %-8s %-10s %-16s %6s  %s' "$mark" "$name" libvirt "$state" "${ip:--}" "${size:--}" "$snaps")")
+        done < <(grep "$filter" <<< "$vms")
+    fi
+    mapfile -t notes < <(backends_unseen listed)
+    local tools=("${CONTAINER_TOOLS[@]}")
+    [ -z "$CONTAINER_TOOLS_PROBED" ] || tools=("${CONTAINER_TOOLS_ON[@]}")
+    for t in "${tools[@]}"; do
+        rc=0
+        # On success only the names, on failure only the tool's words
+        names=$(container_names "$t" 2>&1) || rc=$?
+        case $rc in
+            0) ;;
+            127) continue ;;
+            *) notes+=("$(tool_word "$t") did not answer, so its machines are not listed: $(head -n 1 <<< "$names")")
+               continue ;;
+        esac
+        while read -r name; do
+            [ -n "$name" ] || continue
+            mark=' '; [ "$name" = "$DEVVM_VM_NAME" ] && mark='*'
+            state=$(container_state "$t" "$name" || echo unknown)
+            ip=$(container_addr "$t" "$name")
+            rows+=("$name"$'\t'"$t"$'\t'"$(printf '%s %-28s %-8s %-10s %-16s %6s  %s' "$mark" "$name" "$t" "$state" "${ip:--}" - -)")
+        done < <(grep "$filter" <<< "$names" || true)
+    done
+    for t in "${CONTAINER_TOOLS_LEFT_OUT[@]}"; do
+        notes+=("$(tool_word "$t"): left out by DEVVM_CONTAINER_TOOLS ($CONTAINER_TOOLS_ORIGIN), not asked")
+    done
+    # A name held twice (made by hand): each row says where else, as devvm acts on neither
+    local -A where=()
+    local r n b
+    for r in "${rows[@]}"; do
+        n=${r%%$'\t'*} b=${r#*$'\t'}; b=${b%%$'\t'*}
+        where[$n]+=" $b"
+    done
+    for r in "${rows[@]}"; do
+        n=${r%%$'\t'*} b=${r#*$'\t'}; b=${b%%$'\t'*}
+        printf '%s\t%s' "$n" "${r##*$'\t'}"
+        if [ "${where[$n]}" != " $b" ]; then
+            local others='' o
+            for o in ${where[$n]}; do
+                [ "$o" = "$b" ] || others+=", also a $([ "$o" = libvirt ] && echo "libvirt VM" || echo "$(tool_word "$o") container")"
+            done
+            printf '  (%s: devvm acts on neither)' "${others#, }"
+        fi
+        echo
+    done | sort -t$'\t' -k1,1 | cut -f2-
+    [ ${#notes[@]} -eq 0 ] || printf '%s\n' "${notes[@]}"
+    # A first user may not know the name this checkout's VM gets [hallway test 2026-11-07];
+    # not while libvirt is silent, which may hold it (review 4 of the change, finding 3)
+    if [ -n "${DEVVM_VM_NAME:-}" ] && [ -z "$LIBVIRT_SILENT" ] && ! vm_exists "$DEVVM_VM_NAME" 2> /dev/null; then
         echo "No VM $DEVVM_VM_NAME for this checkout yet: $PROG create" >&2
+    fi
+    # A libvirt that did not answer at start-up fails ls, as one that fails above does
+    # (distros' hallway test of 2026-12-12, bug 5), after what the others answered
+    if [ -n "$LIBVIRT_SILENT" ]; then
+        libvirt_down_hint
+        exit 1
     fi
 }
 
@@ -3436,6 +4450,8 @@ cmd_ls() {
 PRUNE_KEEP_DAYS=7
 
 cmd_prune() {
+    container_prune
+    [ -z "$LIBVIRT_OFF" ] || return 0
     local keep=() disk img backing now changed current=''
     # The image of the current setting, if it names one
     if image_entry "$DEVVM_IMAGE" 2> /dev/null; then current=$(realpath -m "$BASE_IMAGE"); fi
@@ -3510,7 +4526,7 @@ cmd_push() {
     new=$(vm_ssh "{ test -d $r/.git || { git init -q -b $b $r &&
         git -C $r config receive.denyCurrentBranch updateInstead; }; } &&
         { git -C $r rev-parse -q --verify HEAD > /dev/null || echo new; }")
-    vm_git push "$DEVVM_VM_USER@$ip:$DEVVM_VM_REPO" "$ref:refs/heads/$branch" || {
+    vm_git push "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "$ref:refs/heads/$branch" || {
         local rc=$?
         echo "If git rejected the push because the VM's branch has commits that are not here:" >&2
         echo "get them with: $(prog_for_vm) fetch (they arrive as $DEVVM_VM_NAME/$branch), merge or rebase, push again." >&2
@@ -3534,7 +4550,7 @@ cmd_fetch() {
         exit 1
     fi
     [ "$rc" = 0 ] || exit "$rc"
-    vm_git fetch "$DEVVM_VM_USER@$ip:$DEVVM_VM_REPO" "+refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
+    vm_git fetch "$DEVVM_VM_USER@${ip%%:*}:$DEVVM_VM_REPO" "+refs/heads/*:refs/remotes/$DEVVM_VM_NAME/*"
 }
 
 # cp: one file or folder between the workstation and a VM, by the rules of docker cp
@@ -3931,6 +4947,7 @@ cmd_cp() {
 cmd_test() {
     # asked_by and reset_yes: for cmd_reset, which sees them as a callee
     local snap=clean reset=1 reset_yes='' ws dir cmd asked_by=test
+    [ -z "$PROJECT_CMDS_WITHHELD" ] || project_commands_withheld test
     # A project command "test" predates this one and keeps working
     if declare -F project_cmd_test > /dev/null; then
         project_cmd_test "$@"
@@ -3948,6 +4965,9 @@ cmd_test() {
     done
     # After a reset the VM's checkout is the snapshot's, and no push from here brings it
     # up to date for a VM made from a remote
+    if [ -n "$reset" ] && is_container; then
+        container_refuse "it cannot be reset before the tests" "Run them in the machine as it is: $(prog_for_vm) test --no-reset [ARGS...]; for resets, $MAKE_A_VM"
+    fi
     if [ -n "$DEF_DIR" ] && [ -n "$reset" ]; then
         echo "$DEVVM_VM_NAME was made from a remote: test cannot reset it and bring its checkout up to date." >&2
         echo "Run the tests in the checkout as it is: $(prog_for_vm) test --no-reset [ARGS...]" >&2
@@ -4255,8 +5275,16 @@ cmd_setup_dev() {
         as_user cat "$DEVVM_CLAUDE_TOKEN_FILE" |
             vm_run "$HERE/guest/setup-dev.sh" "$name" "$email" --claude-token-stdin
     fi
+    setup_dev_next
+}
+# A container has no snapshots to keep Claude Code across resets (hallway test, bug 4)
+setup_dev_next() {
     local p
     p=$(prog_for_vm)
+    if is_container; then
+        echo "Next: $p ssh, then: claude."
+        return
+    fi
     echo "Next: $p ssh, then: claude. Optionally, to keep Claude Code across resets:"
     echo "      $p snapshot dev, and later $p reset dev instead of reset"
 }
@@ -4293,7 +5321,9 @@ case "${1:-}" in
     "") usage; exit 1 ;;
     *)
         fn=project_cmd_${1//-/_}
-        if [[ $1 =~ ^[a-z][a-z0-9-]*$ ]] && declare -F "$fn" > /dev/null; then
+        if [[ $1 =~ ^[a-z][a-z0-9-]*$ ]] && [ -n "$PROJECT_CMDS_WITHHELD" ]; then
+            project_commands_withheld "$1"
+        elif [[ $1 =~ ^[a-z][a-z0-9-]*$ ]] && declare -F "$fn" > /dev/null; then
             shift
             "$fn" "$@"
         else

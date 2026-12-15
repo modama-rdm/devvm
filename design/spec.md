@@ -241,7 +241,9 @@ d3-create-from-remote, whose design gives each decision its source]:
    branch, repository name, date; read, never sourced) and move the folder to
    `<pool>/<vm>.definition/`, also for a commit without `.devvm/`.
 6. Run `devvm -n VM create` again: start-up then reads the stored definition as every
-   later command does, and `create` goes on as in "create", with the workspace not
+   later command does (in the pool of `DEVVM_POOL_DIR` from the environment where it is
+   set there, else site.env's; the hallway test of 2026-12-12, bug 3: start-up had looked
+   in site.env's pool only and refused the inner create), and `create` goes on as in "create", with the workspace not
    shared, and after `wait` clones the work remote in the VM (`git clone [-b BRANCH] --
    WORK ~/<name>`, as the VM user, ssh without agent forwarding, no prompts, output as
    printable ASCII) before the snapshot `clean`. A failed clone ends `create` with a
@@ -813,6 +815,149 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   of the remote command is `setup-dev`'s.
 - I8: no git identity, no token but I4's, nothing of `guest/setup-dev.sh`.
 
+## Machines in containers (F16)
+
+The decisions are numbered as in Werkstatt's change `containers` (`design.md` there),
+which gives each its source; the principal's words are rounds 136 and 137 of Werkstatt's
+decision record.
+
+- **Backend** (decision 1): `create --backend B`, else `DEVVM_BACKEND`, libvirt by
+  default. `create --from` records it in the stored definition's `source` (`backend=`),
+  from the option or `DEVVM_BACKEND` as start-up read it, so that a remote's `.devvm/`
+  does not choose where its machine runs.
+- **Lookup** (decision 2): at start-up, with the mark, devvm asks Podman, Docker and
+  libvirt for the name (`machine_find`); a name held twice stops devvm. Only containers
+  with the label `devvm.machine=1` count. A tool that is not installed (exit 127) is
+  skipped. Which tools answer is asked once at start-up (`container_tools_probe`): one that
+  does not answer then is left out for the whole run and named under `ls`, so that no later
+  lookup finds a machine whose mark start-up did not read; one that answered then and fails
+  later stops devvm, outside `ls` (Werkstatt's review 1 of the change, finding 1: a failure
+  once had let `ssh -A` reach an agent container). Where libvirt's
+  prerequisites are missing but Podman or Docker is installed, devvm goes on without
+  libvirt (`LIBVIRT_OFF`), and `create --backend libvirt` prints libvirt's hint.
+  libvirt is asked once at start-up too (`libvirt_probe`, `virsh -c URI list` with the
+  URI of the mark's read): one that does not answer is left out for the run as a tool is
+  (`LIBVIRT_OFF` with `LIBVIRT_SILENT`, its words), so its VMs are not seen and no later
+  call finds one whose mark start-up did not read; a libvirt that answers and then fails
+  to give a mark still stops devvm (decision 8d) (the hallway test of 2026-12-12, bug 2:
+  an unreachable libvirt had stopped every command, those on containers included).
+  A machine that libvirt's silence hides may be an agent machine whose mark could not be
+  read: where libvirt did not answer and the machine is not seen, a machine named without
+  a project file (`-n`, the environment, `devvm use`) reads no current folder's `.devvm/`,
+  no `commands.sh` is read, and a project command (also a project's `test`) stops with
+  libvirt's words (`PROJECT_CMDS_WITHHELD`) (Werkstatt's review 4 of the change, finding 4:
+  before the probe, such a libvirt stopped devvm at the mark).
+  `ls` and the "No VM" of `require_vm` name each backend left out and its words
+  (`backends_unseen`; bug 7); `ls` then prints no "No VM ... for this checkout yet", as
+  libvirt may hold it (review 4, finding 3). `create` refuses while a backend that is not left out on
+  purpose did not answer at start-up, as the name may be taken there; it names the tool's
+  words, the remedy (for Docker by the user's groups: join `docker`, log in again, or
+  the daemon itself; bug 6) and `DEVVM_CONTAINER_TOOLS` (bug 1; the lean of Werkstatt's
+  item 98, after review 2's finding 4a had been answered with a note). That setting
+  (default `podman docker`, from `site.env` or the environment, read before a project's
+  file) names the container tools devvm asks; one left out is neither asked nor listed
+  (`ls` says so), and `create --backend` of it refuses. libvirt cannot be left out by it:
+  a host without libvirt's prerequisites already goes on without it. Not covered (review
+  3 of the change, M1, accepted for now as a question for the principal): where libvirt
+  is installed but the user is not in the group `libvirt`, libvirt counts as missing, so
+  `create` of a container does not check its names and can take a VM's name; the next
+  command on it then stops with both places named. Refusing there would stop every
+  container create on such a host, with no setting to leave libvirt out.
+- **ls:** a name held by two backends (made by hand) is marked on each of its rows.
+- **Address** (decision 3): Podman publishes sshd's port 22 on `127.0.0.1` with a port it
+  picks, read with `podman port` at every connection. Docker publishes nothing: its DOCKER
+  chain accepts traffic to a published port from every interface that routes to the
+  bridge, whatever the bound address (review 1 of Werkstatt's change, finding 2); each
+  Docker machine gets a network `devvm-NAME` of its own (`enable_icc=false`, label
+  `devvm.machine=1`), and devvm connects to the container's address there, port 22 (the
+  principal, 2026-12-12, item 90: "yes, go with your lean"). What reaches it (Werkstatt's
+  review 2 of the change, finding 1, and the probe of phase 4, Docker 26.1.5 and 29.10.2,
+  libvirt 11.3 with its iptables backend): the host and so rootless Podman's containers;
+  libvirt's VMs on a NAT network with Docker 26 (libvirt's `LIBVIRT_FWO` accepts them),
+  not with Docker 29; the LAN only where the FORWARD policy is not DROP; not other Docker
+  containers. A Docker machine reaches libvirt VMs' ports. Before a Docker create,
+  `docker_forward_check` reads the FORWARD policy (`iptables -S FORWARD`, which needs
+  root) and warns when it is not DROP, or says how to check when it cannot read it; a
+  warning, not a refusal (the main session's brief of phase 4). Whether Docker machines
+  may run beside agent machines on one host is open for the principal. `destroy` and a
+  failed `create` remove the network. `vm_ssh` and `vm_git` add `-p PORT`. Not `exec`,
+  which would bypass sshd and its checks.
+- **No systemd** (round 137, items 366 and 367): `tini` is PID 1 and runs `devvm-start`,
+  which runs `cloud-init init --local` and `init` before sshd and the config and final
+  stages beside it, then `exec sshd -D`; later starts run sshd only. `tini` comes from the
+  image, not from the tools' `--init`: Podman's needs `catatonit` on the host (probe
+  P-B7). No added capability. The generated `setup.sh` mounts nothing and runs no
+  `systemctl`; volume folders are given to the user (`own_vol`).
+- **Image** (decision 5): `container/Containerfile` on the base the SPEC names: the key
+  `oci` of a short name in `images` (the distribution's own image: `docker.io/library/`
+  `debian` and `ubuntu`, `docker.io/rockylinux/rockylinux`), or an OCI reference given
+  as SPEC; a URL is refused for a container (`container_image_entry`). Tagged
+  `localhost/devvm-<name>:<first 12 of the sha256 of Containerfile, devvm-start and the
+  base>` (`devvm-oci` for a reference), labelled `devvm.image=1`, built with the
+  backend's tool when missing. The family comes from the table, for a reference from the
+  built image's `/etc/os-release` (Debian, Ubuntu or el, else refused). The Containerfile
+  takes apt-get or dnf; the init is tini (Debian, Ubuntu; Rocky 9 from EPEL) or catatonit
+  (Rocky 10, whose repositories and EPEL 10 have no tini; looked up in the images,
+  2026-12-12), linked as `/usr/local/sbin/devvm-init`. The image's cloud-init is told
+  `network: {config: disabled}` and `apt: {preserve_sources_list: true}`, and gets
+  `lsb-release` on apt-get's images: Ubuntu's cloud-init otherwise wrote netplan units
+  under `/run/systemd/system`, after which `cloud-init status --wait` waited for
+  systemctl without end (22.04), rewrote apt's sources with the release `UNAVAILABLE`
+  (22.04), or warned without `lsb_release`, which `wait` counts as an error (24.04,
+  26.04); Rocky 9's `curl-minimal` is replaced by `curl`, which `DEVVM_PACKAGES` names
+  (the trials of phase 4). `devvm-start` writes `/run/cloud-init/.skip-network` between
+  the init stages: Ubuntu 26.04's cloud-init otherwise waits for the network with
+  `systemctl start systemd-networkd-wait-online.service`.
+- **Seed** (decision 6): user-data without `hostname:` and with `preserve_hostname: true`
+  (cloud-init cannot set a container's hostname and reports it as an error otherwise),
+  meta-data without `local-hostname`, a first `bootcmd` that removes the user Podman
+  writes into `/etc/passwd` for `--userns=keep-id` (`podman create` has no
+  `--passwd=false`), found by the user's uid and home `/`, since it carries the host's
+  login name [GPU runbook on the principal's host, 2026-12-14: host user `weber`, cloud-init's
+  `useradd dev --uid` failed "UID is not unique", sshd "Invalid user dev"]; copied with `podman/docker cp` into the created container, then
+  started; `devvm-start` deletes `user-data` (it holds the private host key) after the init
+  stages.
+- **Run options:** `--hostname NAME`, `--cpus`, `--memory NNNm`, labels `devvm.machine`,
+  `devvm.agent`, `devvm.gpu`, `devvm.workspace.host/guest`, `devvm.volumes`; Podman adds
+  `-p 127.0.0.1::22 --userns=keep-id --user 0:0`, Docker `--network devvm-NAME`. Mounts
+  as `-v`; volumes as named volumes `NAME-VOLUME`. A path with `:` or `,` is refused for a
+  container: `-v` splits at `:`, and a target ending in `:U` would be Podman's option that
+  chowns the source (review 1, finding 5; refusing was chosen over `--mount`, as no case
+  has such a path). The refusal comes before the size is shown and names the way on:
+  `DEVVM_SHARE_WORKSPACE=0` for the checkout, the entry of `DEVVM_MOUNTS` otherwise
+  (hallway test of 2026-12-12).
+- **Interrupted create** (hallway test of 2026-12-12): until the container's first start,
+  Ctrl-C (INT, TERM, HUP) runs create's clean-up, which removes the container and the
+  Docker network; after it, the machine provisions on by itself, and create says so with
+  `wait` and `destroy` as the ways on.
+- **status:** the heading is `Machine:` for a container (`VM:` stays for a VM, as
+  scripts may read it); `-v` adds a summary of the tool's `inspect` (id, times, labels,
+  mounts, networks) and the command for the whole, instead of its JSON.
+- **Start** (review 1, finding 3): `devvm-start` runs the init stages until the host key
+  is installed and the config and final stages until they have ended, at each start; a
+  stop half-way is said in cloud-init's output log, and cloud-init does not repeat the
+  module that had begun. Without a host key it ends with a message, which `start` and
+  `wait` show from the tool's logs. Under sudo, the seed is written as the user, whose
+  tool copies it (finding 4).
+- **Image base** (review 1, finding 7): taken by its tag, not pinned; the README says how
+  to rebuild on a newer base. `curl` and `xz-utils` are in the image, as in Debian's
+  cloud image, for `setup-dev`.
+- **Agent machines with the GPU:** `create --from … --backend podman|docker --gpu` checks
+  the GPU's prerequisite (as `create --gpu` does) before anything is fetched, and records
+  `gpu=1` in the stored definition's `source`; the create of that definition gives the
+  machine the GPU. With libvirt it is refused before the fetch. [the principal, 2026-12-14
+  (Werkstatt's items 111, 115, 116): "111 yes!", "115 yes, 116 yes", after the GPU
+  runbook passed on their host]
+- **Commands** (decisions 9, 10): `status` shows backend, image, kind, state, address,
+  cores and memory, GPU, workspace; `-v` adds the tool's `inspect`. `start`, `stop` use the
+  tool (stop: SIGTERM through tini, the tool's 10 s). `destroy` removes the container, its
+  volumes, `known_hosts`, an agent machine's host key and a stored definition.
+  `snapshot`, `reset`, `save` and `test` without `--no-reset` are refused in one line that
+  names the machine, its backend and what to do instead.
+- **GPU** (decision 12): Docker `--gpus all` after `docker info` lists the runtime
+  `nvidia`; Podman `--device nvidia.com/gpu=all` after `nvidia-ctk cdi list` names it.
+  Refused for libvirt.
+
 ## Privileges
 
 - `setup` makes the pool searchable by others (`o+x`) and walks the folders above it
@@ -833,14 +978,25 @@ source) [uellue-bot/devvm#7; the principal's answers 1, 53 and 54 there]:
   names `qemu-utils`, which holds `qemu-img` and is only a Recommends of
   `qemu-system-x86`. [review of the field-test fixes, 2026-12-07]
 - `setup` checks the packages before its first question and stops without them (the
-  default pool's parent comes with libvirt). Where virsh cannot reach libvirt's socket
+  default pool's parent comes with libvirt), except on a host with Podman or Docker, where
+  it says they are needed only for VMs and goes on: every command needs `site.env`, a
+  machine in a container no libvirt [Werkstatt's change `containers`, rebase onto
+  `distros`, 2026-12-12]. There it offers the pool `~/.local/state/devvm` (outside
+  libvirt's folders, which do not exist there; the XDG folder for state, an agent's
+  proposal) and says nothing of QEMU's user, SELinux's label, libvirt's daemon or the
+  group `libvirt` [Werkstatt's review 4 of the change, finding 2]. Where virsh cannot reach libvirt's socket
   ("Failed to connect socket" with "No such file or directory" or "Connection
   refused"), `setup`, `ls` and every command on a VM say that libvirt is installed but
   not running and print the command that starts it: `sudo systemctl start
   virtqemud.socket virtnetworkd.socket virtstoraged.socket` on Rocky (its install enables
   them for the next boot only), `sudo systemctl start libvirtd` on Debian and Ubuntu.
   `ls` asks libvirt before it prints its header and fails when libvirt does not answer.
-  [hallway test of Werkstatt's change `distros`, 2026-12-12, bugs 4 and 5]
+  [hallway test of Werkstatt's change `distros`, 2026-12-12, bugs 4 and 5] Where libvirt
+  did not answer the probe at start-up (`libvirt_probe`, see the container backends), the
+  same test of its words (`libvirt_not_running`) sets `LIBVIRT_DOWN`, and every message
+  that says so (`ls`, "No VM", `create`) ends with the same command (`libvirt_down_hint`);
+  `ls` lists the machines of the backends that answered and then fails too: one probe,
+  one hint. [Werkstatt's change `containers`, rebase onto `distros`, 2026-12-12]
 - devvm's metadata of a VM (the shared checkout) is read as empty where libvirt says
   "metadata not found" (libvirt 10.0 of Ubuntu 24.04; 11.3 prints an empty line); any
   other failure to read it stops the command with libvirt's words. [the same test, bug 2:
@@ -972,3 +1128,9 @@ Things the sources do not settle; the answers belong here once decided.
    that holds the destination. Is a bound wanted, and which?
 10. `cp`: uellue-bot/devvm#5 asks for a note on `sshfs` in the README; left out, because
     nobody has tried it.
+11. Containers (F16), on a lean: `test` on a container is refused without `--no-reset`
+    (Werkstatt's question Q2); `--gpu` takes all GPUs, none by index until a host has two;
+    a tool that is installed but does not answer at start-up is left out for the run, not
+    a stop, so that a host with Docker and a user outside the group docker keeps using its
+    VMs (a lean; within one run the answer holds, see "Lookup"). A second long-running service in a container would need a
+    supervisor; the principal named supervisord as the option then (round 137).

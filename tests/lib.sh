@@ -53,6 +53,13 @@ setup_env() {
 DEVVM_POOL_DIR=$TMP/pool
 DEVVM_SSH_PUBKEY_FILE=$TMP/key.pub
 EOF
+    # No test reaches the host's Podman or Docker: devvm finds them not installed (exit
+    # 127, as the shell's for a missing command), unless a test stubs them
+    # shellcheck disable=SC2317  # called by devvm
+    podman() { return 127; }
+    # shellcheck disable=SC2317  # called by devvm
+    docker() { return 127; }
+    export -f podman docker
     cd "$TMP/repo"
     git_q init -q -b main
     git_q commit -q --allow-empty -m init

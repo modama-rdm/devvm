@@ -146,14 +146,14 @@ test_a_url_with_credentials_is_refused() {
     assert_eq "$IMAGE_URL" https://example.org/a@b/x.qcow2
 }
 
-# The message names no option this branch lacks (hallway test of 2026-12-12, bug 6: it
-# named --backend, which create refused as unknown)
+# The message names the option that takes an OCI reference, --backend, which this branch
+# has (hallway test of 2026-12-12, bug 6: it named --backend before create took it)
 test_an_oci_reference_is_refused_for_a_vm() {
     . "$DEVVM"
     assert_fails image_entry ghcr.io/o/image:1
     assert_contains "$(cat "$TMP/out")" "ghcr.io/o/image:1 is an OCI image reference"
     assert_contains "$(cat "$TMP/out")" "ubuntu:24.04"
-    assert_not_contains "$(cat "$TMP/out")" "--backend"
+    assert_contains "$(cat "$TMP/out")" "needs --backend podman or docker"
 }
 
 # Each refusal of a URL names what is wrong with it (hallway test of 2026-12-12: osinfo=a;b

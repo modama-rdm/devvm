@@ -8,13 +8,16 @@
 #   family  debian, ubuntu or el: the package names and the package tool in the guest
 #   eol     the end of the release's standard support (Rocky: active support), YYYY-MM-DD;
 #           a unit test fails once it has passed, so that the entry is removed
+# Key of the container backends (podman, docker; Werkstatt's change "containers"):
+#   oci     the distribution's own container image, on which devvm builds the machine's
+#           image (container/Containerfile); a tag that its publisher keeps updated
 # devvm ignores keys it does not know, so that other backends can add theirs to a line.
 # A new entry, or a newer build: tools/image-entry prints the line.
 # Sources of the end dates: debian.org/releases, ubuntu.com/about/release-cycle with the
 # days of endoflife.date, docs.rockylinux.org/releases (all read on 2026-12-12).
-debian:13 url=https://cloud.debian.org/images/cloud/trixie/20261026-2643/debian-13-genericcloud-amd64-20261026-2643.qcow2 sha256=dd7f5e92d879a983d757fc6acd8c5df0294abd9ba57137b29f8c863bb74a6904 osinfo=debian13 family=debian eol=2028-08-09
-ubuntu:22.04 url=https://cloud-images.ubuntu.com/jammy/20261109/jammy-server-cloudimg-amd64.img sha256=77d19e53656f87c95f1f6c6be59c789083b3f77fa08f9d88011ee04085c61f87 osinfo=ubuntu22.04 family=ubuntu eol=2027-06-01
-ubuntu:24.04 url=https://cloud-images.ubuntu.com/noble/20261017/noble-server-cloudimg-amd64.img sha256=04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94 osinfo=ubuntu24.04 family=ubuntu eol=2029-05-31
-ubuntu:26.04 url=https://cloud-images.ubuntu.com/resolute/20261129/resolute-server-cloudimg-amd64.img sha256=28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d osinfo=ubuntu26.04 family=ubuntu eol=2031-05-29
-rocky:9 url=https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2 sha256=4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e osinfo=rocky9 family=el eol=2027-05-31
-rocky:10 url=https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2 sha256=68eae06d402c8b19e7dca06e85bdc43a3476089afa3ee20d93d0d43cf9871e9e osinfo=rocky10 family=el eol=2030-05-31
+debian:13 url=https://cloud.debian.org/images/cloud/trixie/20261026-2643/debian-13-genericcloud-amd64-20261026-2643.qcow2 sha256=dd7f5e92d879a983d757fc6acd8c5df0294abd9ba57137b29f8c863bb74a6904 osinfo=debian13 family=debian eol=2028-08-09 oci=docker.io/library/debian:13
+ubuntu:22.04 url=https://cloud-images.ubuntu.com/jammy/20261109/jammy-server-cloudimg-amd64.img sha256=77d19e53656f87c95f1f6c6be59c789083b3f77fa08f9d88011ee04085c61f87 osinfo=ubuntu22.04 family=ubuntu eol=2027-06-01 oci=docker.io/library/ubuntu:22.04
+ubuntu:24.04 url=https://cloud-images.ubuntu.com/noble/20261017/noble-server-cloudimg-amd64.img sha256=04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94 osinfo=ubuntu24.04 family=ubuntu eol=2029-05-31 oci=docker.io/library/ubuntu:24.04
+ubuntu:26.04 url=https://cloud-images.ubuntu.com/resolute/20261129/resolute-server-cloudimg-amd64.img sha256=28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d osinfo=ubuntu26.04 family=ubuntu eol=2031-05-29 oci=docker.io/library/ubuntu:26.04
+rocky:9 url=https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2 sha256=4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e osinfo=rocky9 family=el eol=2027-05-31 oci=docker.io/rockylinux/rockylinux:9
+rocky:10 url=https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2 sha256=68eae06d402c8b19e7dca06e85bdc43a3476089afa3ee20d93d0d43cf9871e9e osinfo=rocky10 family=el eol=2030-05-31 oci=docker.io/rockylinux/rockylinux:10

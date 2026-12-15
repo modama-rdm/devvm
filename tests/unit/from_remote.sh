@@ -618,6 +618,21 @@ test_later_commands_read_the_stored_definition_only() {
     assert_contains "$out" def-commands
 }
 
+# Bug 3 of the hallway test of 2026-12-12: DEVVM_POOL_DIR from the environment holds the
+# definition; the machine named with -n is not taken for this checkout's
+test_a_pool_from_the_environment_holds_the_definition() {
+    marked_checkout
+    store_definition with
+    mv "$TMP/pool" "$TMP/envpool"
+    mkdir "$TMP/pool"
+    out=$(export DEVVM_POOL_DIR=$TMP/envpool; . "$DEVVM" -n $VM 2>&1; echo "def=$DEF_DIR")
+    assert_not_contains "$out" checkout-marker
+    assert_contains "$out" "def=$TMP/envpool/$VM.definition"
+    RC=0
+    DEVVM_POOL_DIR=$TMP/envpool bash "$DEVVM" -n $VM status > "$TMP/out" 2>&1 < /dev/null || RC=$?
+    assert_not_contains "$(cat "$TMP/out")" "Address it by name"
+}
+
 test_later_commands_with_an_empty_definition_read_no_checkout() {
     marked_checkout
     store_definition
