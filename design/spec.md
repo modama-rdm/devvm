@@ -191,6 +191,13 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    `--osinfo` of step 3,
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
    and for shares `memoryBacking` memfd/shared plus one virtiofs filesystem per share.
+   Right after the list of shares, a writable one gets a warning (N10): "Warning: root
+   in the VM can leave a program in FOLDER[, FOLDER] that runs as root on this host
+   (setuid; libvirt runs virtiofsd as root without mapping ids). DEVVM_SHARE_WORKSPACE=0
+   or read-only folders avoid it"; `start` says the same for the writable shares in the
+   VM's definition. No `<idmap>`: virtiofsd 1.13.2 refuses `--uid-map` when libvirt
+   runs it as root ("uid_map can only be used by unprivileged user"), and libvirt passes
+   no `--translate-uid`; tried with libvirt 11.3.0 on 2026-12-15.
    One `virt-install` at a time per pool (`flock` on `<pool>/virt-install.lock`, held
    only while it runs; a second create says it waits): as a user on `qemu:///system`,
    virt-install uploads the cloud-init ISO into libvirt's pool `boot-scratch`
@@ -961,8 +968,9 @@ decision record.
   a read-only one is shared. Docker has no per-container user namespace: `userns-remap`
   is a setting of the daemon, which devvm does not change, and `--userns=host` only
   turns it off (Docker's docs, "Isolate containers with a user namespace", read
-  2026-12-15). `start` refuses a Docker machine with a writable bind mount (made before
-  N10), with `docker cp` and re-creating as the way on, and `status` flags it (`Unsafe:`).
+  2026-12-15). `start` warns about a Docker machine with a writable bind mount (made
+  before N10), with re-creating as the way out, and starts it; `status` flags it
+  (`Unsafe:`) [the principal, 2026-12-15: "168 warn"].
   Rootless Podman needs nothing more: with `--userns=keep-id` root of the machine is
   the first subordinate id of the user (probe of 2026-12-15).
 - **Interrupted create** (hallway test of 2026-12-12): until the container's first start,

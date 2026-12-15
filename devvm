@@ -2110,7 +2110,6 @@ missing_shares() {
 # an orphaned virtiofsd that blocks every later start. So check first, and say what to do.
 check_shares() {   # WHAT (start, reset, ...)
     local tag src missing
-    check_share_ids "$1"
     missing=$(missing_shares)
     [ -n "$missing" ] || return 0
     while read -r tag src; do
@@ -2152,26 +2151,50 @@ refuse_unmapped_share() {   # TAG SOURCE
     case $1 in
         devvm-ws|devvm-git)
             echo "Make it without the shared checkout (DEVVM_SHARE_WORKSPACE=0: push and fetch, and $PROG cp)," >&2
-            echo "or with --backend podman (README, \"Shared folders\")." >&2 ;;
+            echo "or with --backend podman (README, \"Machines in containers\")." >&2 ;;
         *)
             echo "Make this entry of DEVVM_MOUNTS (set in $(setting_origin DEVVM_MOUNTS)) readonly, or remove it" >&2
-            echo "and copy files with $PROG cp, or use --backend podman (README, \"Shared folders\")." >&2 ;;
+            echo "and copy files with $PROG cp, or use --backend podman (README, \"Machines in containers\")." >&2 ;;
     esac
     exit 1
 }
-# The refusal to start a machine made with such a folder before N10
-check_share_ids() {   # WHAT (start, ...)
-    local tag src unmapped
+# libvirt runs virtiofsd as root and cannot map the ids of a share for it (virtiofsd
+# refuses --uid-map as root, and libvirt passes no --translate-uid; probe of 2026-12-15),
+# so root in a VM can leave a setuid-root program in a writable shared folder. Until devvm
+# runs virtiofsd itself, create and start warn (N10; the principal, 2026-12-15: "c then b").
+# The writable shared folders of the VM, one per line
+writable_vm_shares() {
+    virsh dumpxml --inactive "$DEVVM_VM_NAME" | awk -F"'" '
+        /<filesystem/ { fs = 1; src = ""; ro = 0 }
+        fs && /<source dir=/ { src = $2 }
+        fs && /<readonly\/>/ { ro = 1 }
+        /<\/filesystem>/ { fs = 0; if (!ro && src != "") print src }'
+}
+warn_writable_shares() {   # SOURCE...
+    [ $# -gt 0 ] || return 0
+    local list
+    list=$(printf '%s, ' "$@")
+    echo "Warning: root in the VM can leave a program in ${list%, } that runs as root on this host" >&2
+    echo "(setuid; libvirt runs virtiofsd as root without mapping ids). DEVVM_SHARE_WORKSPACE=0 or" >&2
+    echo "read-only folders avoid it (README, \"Shared folders\")." >&2
+}
+# start's warning about the writable shared folders of a VM, or of a Docker machine made
+# before N10 (the principal, 2026-12-15: "168 warn")
+warn_shares() {
+    local tag src unmapped shares=()
+    if ! is_container; then
+        mapfile -t shares < <(writable_vm_shares)
+        warn_writable_shares "${shares[@]}"
+        return
+    fi
     unmapped=$(unmapped_shares)
     [ -n "$unmapped" ] || return 0
     while read -r tag src; do
-        echo "Cannot $1 $DEVVM_VM_NAME: it shares $src writable, and $DOCKER_NO_MAP" >&2
+        echo "Warning: $src is shared writable, and $DOCKER_NO_MAP" >&2
     done <<< "$unmapped"
-    echo "Root in it could create files owned by root there, setuid ones too, which run as root on" >&2
-    echo "this host. Copy out what you need (docker cp $DEVVM_VM_NAME:PATH . works while it is stopped)," >&2
-    echo "then re-create it: $PROG -n $DEVVM_VM_NAME destroy, and create with --backend podman, or with" >&2
-    echo "the folder readonly (README, \"Shared folders\")." >&2
-    exit 1
+    echo "Root in the machine can leave a program there that runs as root on this host. To fix it, copy out" >&2
+    echo "what you need, then $PROG -n $DEVVM_VM_NAME destroy, and create with --backend podman, or with the" >&2
+    echo "folder readonly (README, \"Machines in containers\")." >&2
 }
 
 # Runs first in the new VM, as root: mounts, recorded in fstab for later boots. Mount
@@ -3673,7 +3696,11 @@ cmd_create() {
     echo "Creating $DEVVM_VM_NAME: $DEVVM_VCPUS vCPUs, $DEVVM_RAM_MB MB RAM, $DEVVM_DISK_GB GB disk"
     plan_mounts
     print_shares
-    local fs_opts=() i
+    local fs_opts=() i writable=()
+    for i in "${!FS_TAG[@]}"; do
+        [ -n "${FS_RO[i]}" ] || writable+=("${FS_SRC[i]}")
+    done
+    warn_writable_shares "${writable[@]}"
     if [ ${#FS_TAG[@]} -gt 0 ]; then
         # libvirt starts virtiofsd per share; it looks in these places
         if [ ! -x /usr/libexec/virtiofsd ] && [ ! -x /usr/lib/qemu/virtiofsd ]; then
@@ -4286,7 +4313,7 @@ cmd_status() {
         [ -z "$src" ] || echo "Missing:    $src is shared but no longer exists (start and reset will refuse)"
     done < <(missing_shares)
     while read -r tag src; do
-        [ -z "$src" ] || echo "Unsafe:     $src is shared writable, and $DOCKER_NO_MAP (start will refuse; re-create it)"
+        [ -z "$src" ] || echo "Unsafe:     $src is shared writable, and $DOCKER_NO_MAP Re-create it (README, \"Machines in containers\")."
     done < <(unmapped_shares)
     if [ -n "$tool" ]; then
         echo "Snapshots:  not offered for containers"
@@ -4356,6 +4383,7 @@ cmd_start() {
                     return ;;
         esac
         check_shares start
+        warn_shares
         ctool "$(backend)" start "$DEVVM_VM_NAME" > /dev/null
         echo "Started $DEVVM_VM_NAME, waiting for SSH ..."
         await_ssh started
@@ -4373,6 +4401,7 @@ cmd_start() {
         *) echo "$DEVVM_VM_NAME is $state, not shut off"; return ;;
     esac
     check_shares start
+    warn_shares
     ensure_network   # not active after a host reboot without autostart [modama-rdm/devvm#17]
     virsh start "$DEVVM_VM_NAME" > /dev/null
     if [ "$state" = saved ]; then

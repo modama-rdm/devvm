@@ -425,8 +425,9 @@ test_a_writable_shared_folder_where_root_is_mapped() {
     done
 }
 
-# A Docker machine made before N10 with a writable folder: start refuses, status says why
-test_a_docker_machine_with_a_writable_folder_is_not_started() {
+# A Docker machine made before N10 with a writable folder: start warns and starts it
+# (the principal, 2026-12-15: "168 warn"), status says why
+test_a_docker_machine_with_a_writable_folder_starts_with_a_warning() {
     ctr_stub docker
     libvirt_stub
     container docker $VM
@@ -434,14 +435,16 @@ test_a_docker_machine_with_a_writable_folder_is_not_started() {
     echo exited > "$TMP/ctr/docker/c/$VM/state"
     . "$DEVVM" -n $VM
     probe_ssh() { echo ok; }
-    assert_fails cmd_start
-    assert_contains "$(cat "$TMP/out")" "Cannot start $VM: it shares $TMP/repo writable, and Docker cannot map"
-    assert_contains "$(cat "$TMP/out")" "$PROG -n $VM destroy"
-    assert_eq "$(cat "$TMP/ctr/docker/c/$VM/state")" exited "state after the refused start"
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "Warning: $TMP/repo is shared writable, and Docker cannot map"
+    assert_contains "$out" "$PROG -n $VM destroy"
+    assert_eq "$(cat "$TMP/ctr/docker/c/$VM/state")" running "state after start"
     assert_contains "$(cmd_status 2>&1)" "Unsafe:     $TMP/repo is shared writable, and Docker cannot map"
-    # Read-only: it starts
+    # Read-only: no warning
+    cmd_stop > /dev/null
     : > "$TMP/ctr/docker/c/$VM/rw-binds"
     out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$out" "Warning:"
     assert_not_contains "$(cmd_status 2>&1)" "Unsafe:"
 }
 
