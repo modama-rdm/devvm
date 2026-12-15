@@ -61,7 +61,12 @@ folder it cannot create stops with `sudo install -d -o USER POOL`. [uellue-bot/d
 that exists but that the user cannot write to or search (one of root's under
 `/var/lib/libvirt/images`) stops with what devvm writes there and `sudo chown USER POOL`,
 or another folder. [uellue-bot/devvm#35: `mkdir -p` took such a folder, and `create`
-failed with a bare "Permission denied"] Every value is written in single quotes
+failed with a bare "Permission denied"] A complete `setup` ends with "Next: in a git
+checkout of your project, run: devvm create" (with `--backend podman` or `docker`, the
+first one installed, where setup went on without libvirt); where it names a step first
+(joining the group `libvirt`, starting libvirt), the line starts "Then," instead; with
+`DEVVM_NEXT_HINTS=0` it is left out. [uellue-bot/devvm#36: "`devvm setup` should have the
+same!" as `install.sh`'s next step] Every value is written in single quotes
 (`DEVVM_AGENT_DEFAULT='1'`). A link at `site.env` stops `setup` before it asks: it
 writes only a file of its own there, neither the link's target nor over the link. Against dropping
 the question: it was the one place that told a person they were about to change a
@@ -341,7 +346,7 @@ decision its source; the principal's answers 74 and 76 there]
   key kept, a machine made again cannot be told from the old one). The hints after
   `create` name `setup-dev`, say that no git identity and no Claude token were placed,
   and name no `claude`. With `DEVVM_NEXT_HINTS=0` (default 1, `defaults.env`) the
-  "Next:" hints of `create --agent` and `add-work` are left out, for a tool that runs the
+  "Next:" hints of `create --agent`, `add-work` and `setup` are left out, for a tool that runs the
   next step itself [Werkstatt's uellue-bot/werkstatt#46: devvm's "Next: … setup-dev" lines
   in the middle of `werkstatt create` read like an instruction to the person].
 - **Further work repositories** [Werkstatt's change w2-several-repositories, D4; the

@@ -145,6 +145,49 @@ test_setup_names_how_to_start_libvirt_that_is_not_running() {
     assert_contains "$out" "    sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket"
     [ -f "$SITE_ENV" ] || fail "site.env was not written: $out"
 }
+# A complete setup ends with the next command, as install.sh and create do; after a step
+# setup names first (the group libvirt, starting libvirt), as the step after it; on the
+# container-only path with the backend; not with DEVVM_NEXT_HINTS=0 [uellue-bot/devvm#36]
+test_a_complete_setup_ends_with_the_next_command() {
+    . "$DEVVM"
+    chmod o+x "$TMP"
+    missing_packages() { :; }
+    virsh() { :; }
+    in_libvirt_group() { :; }
+    rm "$SITE_ENV"
+    out=$(printf '%s\n%s\nn\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_eq "$(tail -n 1 <<< "$out")" "Next: in a git checkout of your project, run: $PROG create"
+    # Not in the group: joining it comes first
+    in_libvirt_group() { return 1; }
+    id() { if [ "${1:-}" = -nG ]; then echo users; else command id "$@"; fi; }
+    rm "$SITE_ENV"
+    out=$(printf '%s\n%s\nn\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_contains "$out" "sudo usermod -aG libvirt"
+    assert_eq "$(tail -n 1 <<< "$out")" "Then, in a git checkout of your project, run: $PROG create"
+    # libvirt not running: starting it comes first
+    in_libvirt_group() { :; }
+    virsh() { echo "error: Failed to connect socket to '/var/run/libvirt/libvirt-sock': No such file or directory" >&2; return 1; }
+    rm "$SITE_ENV"
+    out=$(printf '%s\n%s\nn\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_contains "$out" "sudo systemctl start"
+    assert_eq "$(tail -n 1 <<< "$out")" "Then, in a git checkout of your project, run: $PROG create"
+    # For a tool that runs the next step itself
+    virsh() { :; }
+    rm "$SITE_ENV"
+    out=$(printf '%s\n%s\nn\n' "$TMP/pool" "$TMP/key.pub" | DEVVM_NEXT_HINTS=0 cmd_setup 2>&1)
+    assert_not_contains "$out" "$PROG create"
+}
+
+test_a_complete_setup_without_libvirt_names_the_container_backend() {
+    . "$DEVVM"
+    chmod o+x "$TMP"
+    rm "$SITE_ENV"
+    missing_packages() { echo virsh; }
+    ctool() { if [ "$1" = docker ]; then return 0; else return 127; fi; }
+    out=$(printf '%s\n%s\nn\n' "$TMP/pool" "$TMP/key.pub" | cmd_setup 2>&1)
+    assert_eq "$(tail -n 1 <<< "$out")" "Next: in a git checkout of your project, run: $PROG create --backend docker"
+}
+
 first_run() {   # ANSWER... after the pool and the key
     chmod o+x "$TMP"
     rm "$(site)"
