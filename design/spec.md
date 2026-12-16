@@ -500,13 +500,19 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   `/run/user/UID`, whose ACL gave every QEMU search on the user's runtime directory].
   QEMU's user can search the pool already, as it must for the disks (`create` refuses a
   pool it cannot reach); devvm adds nothing on the pool. devvm makes the VM's folder
-  `0700`, refuses it where it is a symlink or not the user's, and gives QEMU's user
-  (`libvirt-qemu`, on Rocky `qemu`) search on it and read and write on each socket with
-  `setfacl`, after each start of virtiofsd (it makes the socket `0700`, which would mask
-  a default ACL; P-14). The pool must be the user's, and no other user may write to it
-  (not others, nor a group other than the user's own): such a user could rename the
-  folder away and put one with their own socket in its place. A pool without POSIX ACLs
-  (NFS) is refused with that reason. Who can connect: the user, root, and every QEMU
+  `0700`, refuses it where it is a symlink or not the user's, and sets its whole ACL
+  (`setfacl -k`, then `--set u::rwx,g::---,o::---,u:QEMU:--x`, so that nothing
+  inherited from a default ACL of the pool survives), and read and write on each socket
+  for QEMU's user (`libvirt-qemu`, on Rocky `qemu`) after each start of virtiofsd (it
+  makes the socket `0700`, which would mask a default ACL; P-14). The pool must be the
+  user's, on a local file system, and no other user may write to it: not others, not a
+  named entry of its ACL (also a default one), not a group other than the user's
+  private group (named as the user, no members listed). Such a user could rename the
+  folder away and put one with their own socket in its place, which QEMU would hand the
+  guest's memory. A pool on NFS, CIFS, FUSE or a cluster file system is refused: root
+  under sudo may not see into the user's folders there, and another host could share
+  the pool. These checks come before `create` downloads anything, and before `start`
+  switches an older VM. [second double review of the branch, 2026-12-16] Who can connect: the user, root, and every QEMU
   process on the host, the last until the VM's own QEMU has connected (virtiofsd serves
   one connection).
 - **The shares file** `<pool>/<VM>.shares`, "TAG rw|ro FOLDER" per line: the definition

@@ -318,8 +318,9 @@ long as logind does not kill your processes, the default). Their sockets are in 
 pool beside the VM's disk, in `<pool>/<VM>.sockets/`, a folder only you can open; QEMU's
 user (`libvirt-qemu`, on Rocky `qemu`) gets access to it and to the sockets with an
 ACL, which is why devvm needs `setfacl` (Debian's and Ubuntu's package `acl`). So the
-pool must be yours, other users must not be able to write to it, and its file system
-must support POSIX ACLs (an NFS pool does not). If a process ends while the VM
+pool must be yours, on a local disk (not NFS or CIFS), and no other user may be able to
+write to it, neither through its mode, its ACL, nor a group you share with others;
+devvm says which and how to take it away. If a process ends while the VM
 runs, the VM loses that folder; `status` says so, and `stop` and `start` bring it back.
 A VM that libvirt starts without devvm (`virsh start`, autostart) does not come up:
 start it with `devvm start`.

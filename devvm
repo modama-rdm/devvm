@@ -2286,30 +2286,57 @@ share_dir() { echo "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.sockets"; }
 share_socket() { echo "$(share_dir)/$1.sock"; }   # TAG
 # QEMU and virtiofsd refuse a socket path of 108 bytes or more (sun_path)
 share_socket_check() {   # TAG
-    local sock
+    local sock LC_ALL=C   # ${#sock} in bytes
     sock=$(share_socket "$1")
     [ "${#sock}" -lt 108 ] && return 0
-    echo "The VM name $DEVVM_VM_NAME is too long for the socket of its shared folder: $sock" >&2
-    echo "has ${#sock} characters, and QEMU takes fewer than 108. Use a shorter name: $PROG -n NAME create" >&2
+    echo "The socket of a shared folder of $DEVVM_VM_NAME would be too long: $sock" >&2
+    echo "has ${#sock} bytes, and QEMU takes fewer than 108. Use a shorter VM name ($PROG -n NAME create) or pool path." >&2
     return 1
 }
 
-# The pool must be the user's, and no other user may write to it (others, or a group that
-# is not the user's own): such a user could rename the VM's socket folder away and put
-# one of their own in its place, whose socket QEMU would connect to.
+# The pool must be the user's, on a local file system, and no other user may write to it
+# (others, a named entry of its ACL, or a group that is not the user's private group):
+# such a user could rename the VM's socket folder away and put one of their own in its
+# place, whose socket QEMU would connect to and hand the guest's memory. On a network file
+# system (NFS, CIFS) root under sudo may not see into the user's folders, and another host
+# could share the pool. [second double review of the branch, 2026-12-16]
 share_base_check() {
-    local pool=$DEVVM_POOL_DIR mode group
+    local pool=$DEVVM_POOL_DIR mode gid fs why='' acl
     if [ ! -d "$pool" ] || [ "$(stat -L -c %u -- "$pool")" != "$(id -u "$USER_NAME")" ]; then
         echo "Cannot serve the shared folders of $DEVVM_VM_NAME: the pool $pool is not $USER_NAME's" >&2
         echo "own folder, where devvm keeps the sockets of the shares. Make it $USER_NAME's: sudo chown $USER_NAME $pool" >&2
         return 1
     fi
-    mode=$(stat -L -c %a -- "$pool") group=$(stat -L -c %g -- "$pool")
-    if (( 0$mode & 2 )) || { (( 0$mode & 020 )) && [ "$group" != "$(id -g "$USER_NAME")" ]; }; then
-        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: other users can write to the pool $pool" >&2
-        echo "(mode $mode), where devvm keeps the sockets of the shares. Take that away: chmod go-w $pool" >&2
+    fs=$(stat -L -f -c %T -- "$pool")
+    case $fs in
+        nfs*|cifs|smb*|fuse*|ceph|gfs*|gpfs|lustre|9p|afs)
+            echo "Cannot serve the shared folders of $DEVVM_VM_NAME: the pool $pool is on $fs, a file system" >&2
+            echo "shared over a network or in user space, where devvm does not keep the sockets of the shares." >&2
+            echo "Put the pool on a local disk (DEVVM_POOL_DIR in $SITE_ENV)." >&2
+            return 1 ;;
+    esac
+    mode=$(stat -L -c %a -- "$pool") gid=$(stat -L -c %g -- "$pool")
+    acl=$(getfacl -cpn -- "$pool" 2> /dev/null) || acl=''
+    if (( 0$mode & 2 )); then
+        why="others can write to it (mode $mode)"
+    elif grep -qE '^(default:)?(user|group):[^:]+:.w' <<< "$acl"; then
+        why="its ACL lets another user or group write to it ($(grep -E '^(default:)?(user|group):[^:]+:.w' <<< "$acl" | paste -sd ' ' -))"
+    elif (( 0$mode & 020 )) && ! share_private_group "$gid"; then
+        why="its group $(getent group "$gid" | cut -d: -f1) can write to it (mode $mode), and that group is not $USER_NAME's alone"
+    fi
+    if [ -n "$why" ]; then
+        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: other users can write to the pool $pool:" >&2
+        echo "$why. devvm keeps the sockets of the shares there. Take that away: chmod go-w $pool, and setfacl -b $pool" >&2
         return 1
     fi
+}
+# Whether GID is the user's private group: their primary group, named as the user, with
+# no members listed (the user private groups of Debian, Ubuntu and Rocky)
+share_private_group() {   # GID
+    local entry
+    [ "$1" = "$(id -g "$USER_NAME")" ] || return 1
+    entry=$(getent group "$1") || return 1
+    [[ $entry == "$USER_NAME:"*":$1:" ]]
 }
 # The VM's socket folder, 0700 and the user's, with search for the user QEMU runs as; a
 # path there that is no folder of the user's own (a symlink) is refused. The socket gets
@@ -2325,10 +2352,12 @@ share_dir_prepare() {
         echo "Remove it, then start again." >&2
         return 1
     fi
-    as_user chmod 0700 -- "$d"
-    if ! as_user setfacl -m "u:$(qemu_user):x" -- "$d"; then
-        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: setfacl could not give $(qemu_user) search on $d." >&2
-        echo "The pool's file system needs POSIX ACLs (an NFS pool has none)." >&2
+    # The whole ACL set, and no default ACL: an entry inherited from the pool must not
+    # survive (setfacl -m would recompute the mask and make it effective)
+    if ! as_user setfacl -k -- "$d" || ! as_user setfacl --set "u::rwx,g::---,o::---,u:$(qemu_user):--x" -- "$d"; then
+        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: setfacl could not give $(qemu_user) search on $d;" >&2
+        echo "the pool's file system needs POSIX ACLs." >&2
+        as_user rmdir -- "$d" 2> /dev/null || true
         return 1
     fi
 }
@@ -2351,9 +2380,14 @@ share_pid() {   # SOCKET
 # Ends the virtiofsd of SOCKET, if one runs: only a group with a process whose command
 # line names that socket; SIGKILL after 5 s (a stopped process does not act on SIGTERM)
 share_stop() {   # SOCKET
-    local pid i
+    local pid i p ours=''
     pid=$(share_pid "$1") || return 0
-    pgrep -g "$pid" -f -- "--socket-path=$1( |\$)" > /dev/null || return 0
+    # Compared as text: the pool's path may hold characters of a regular expression
+    # (second double review, both reviewers)
+    for p in $(pgrep -g "$pid" || true); do
+        [[ "$({ tr '\0' ' ' < "/proc/$p/cmdline"; } 2> /dev/null || true) " != *" --socket-path=$1 "* ]] || ours=1
+    done
+    [ -n "$ours" ] || return 0
     kill -TERM -- "-$pid" 2> /dev/null || true
     kill -CONT -- "-$pid" 2> /dev/null || true
     for i in $(seq 25); do
@@ -2443,6 +2477,7 @@ shares_start() {   # [LINES]
         [ "$kind" = own ] || continue
         if [ -z "$started" ]; then
             shares_lock
+            share_base_check || return 1   # before anything is ended or removed there
             shares_stop
             share_dir_prepare || return 1
             started=1
@@ -4118,6 +4153,8 @@ cmd_create() {
     fi
     if [ -n "$own" ]; then
         for i in "${!FS_TAG[@]}"; do share_socket_check "${FS_TAG[i]}" || exit 1; done
+        # Before the download, as pool_unreachable (second double review, both)
+        share_base_check || { echo "Nothing was made." >&2; exit 1; }
         echo "  serves them as you ($("$(virtiofsd_bin)" --version 2> /dev/null | head -n 1), ${#FS_TAG[@]} process$([ ${#FS_TAG[@]} = 1 ] || echo es))"
     else
         for i in "${!FS_TAG[@]}"; do
@@ -4871,6 +4908,9 @@ cmd_start() {
     # A VM made before devvm served its shares, while it is off (a saved one restores as
     # it was saved)
     if [ "$state" = "shut off" ] && [[ $(libvirt_shares) == *" libvirt "* ]] && own_virtiofsd; then
+        # Not into a pool devvm cannot keep sockets in: the VM would not start any more
+        # (second double review, fable 2)
+        share_base_check || exit 1
         shares_switch
     fi
     warn_shares

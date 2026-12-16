@@ -193,7 +193,10 @@ test_a_share_is_served_as_the_user_and_ended() {
     assert_not_contains "$(grep -- "--shared-dir $TMP/repo " <<< "$args")" "--readonly"
     # QEMU's user: search on the socket folder and read and write on each socket; nothing
     # on the pool, which it can search already, as for the disks
-    assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:x -- $(share_dir)"
+    # The folder's whole ACL, without what a default ACL of the pool would leave (second
+    # double review, opus 1)
+    assert_contains "$(cat "$TMP/acl")" "setfacl -k -- $(share_dir)
+setfacl --set u::rwx,g::---,o::---,u:libvirt-qemu:--x -- $(share_dir)"
     assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:rw -- $sock"
     assert_not_contains "$(cat "$TMP/acl")" " -- $DEVVM_POOL_DIR
 "
@@ -272,22 +275,87 @@ test_the_socket_folder_must_be_the_users_own() {
     rm "$(share_dir)"
     chmod 0777 "$DEVVM_POOL_DIR"
     assert_fails shares_start
-    assert_contains "$(cat "$TMP/out")" "other users can write to the pool $DEVVM_POOL_DIR
-(mode 777)"
+    assert_contains "$(cat "$TMP/out")" "other users can write to the pool $DEVVM_POOL_DIR:
+others can write to it (mode 777)"
     [ ! -e "$(share_dir)" ] || fail "made the socket folder in a pool others can write to"
     chmod 0751 "$DEVVM_POOL_DIR"
     shares_start || fail "a pool of mode 751"
 }
 
-# A pool whose file system has no POSIX ACLs (NFS): said, nothing left running
+# Other ways for other users to write to the pool, and a network file system: refused
+# before anything is made there (second double review: opus 1, 2, 4; fable 4, 5)
+test_a_pool_others_can_write_to_by_acl_or_group_or_on_nfs_is_refused() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    getfacl() { printf 'user::rwx\nuser:bob:rwx\ngroup::r-x\nmask::rwx\nother::--x\ndefault:user:bob:rwx\n'; }
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "its ACL lets another user or group write to it (user:bob:rwx default:user:bob:rwx)"
+    [ ! -e "$(share_dir)" ] || fail "made the socket folder"
+    unset -f getfacl
+    getfacl() { :; }
+    # A group of the pool with other members: refused; the user's private group: taken
+    chmod 0775 "$DEVVM_POOL_DIR"
+    getent() { if [ "$1" = group ]; then echo "users:x:$(id -g):"; else command getent "$@"; fi; }
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "its group users can write to it (mode 775), and that group is not $USER_NAME's alone"
+    getent() { if [ "$1" = group ]; then echo "$USER_NAME:x:$(id -g):"; else command getent "$@"; fi; }
+    shares_start || fail "a pool of the user's private group, 775"
+    shares_stop
+    # NFS
+    stat() { if [ "$1" = -L ] && [ "$2" = -f ]; then echo nfs; else command stat "$@"; fi; }
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "the pool $DEVVM_POOL_DIR is on nfs, a file system"
+}
+
+# The pool's path as text, not as a pattern: a pool named c++ (second double review, both)
+test_a_pool_path_with_pattern_characters_is_no_pattern() {
+    mkdir "$TMP/c++pool[1]"
+    . "$DEVVM"
+    fake_virtiofsd
+    DEVVM_POOL_DIR="$TMP/c++pool[1]"
+    stub_vm "shut off"
+    shares_start
+    local pid
+    pid=$(share_pid "$(share_socket devvm-ws)")
+    shares_stop
+    if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd $pid is left in a pool named c++pool[1]"; fi
+}
+
+# create refuses a pool it cannot keep sockets in before the download (both reviewers)
+test_create_checks_the_pool_before_the_download() {
+    . "$DEVVM"
+    stub_create_with_shares
+    chmod 0777 "$DEVVM_POOL_DIR"
+    image_download() { echo "STUB: downloaded"; }
+    assert_fails cmd_create --no-wait
+    assert_contains "$(cat "$TMP/out")" "Nothing was made."
+    assert_not_contains "$(cat "$TMP/out")" "STUB: downloaded"
+    [ ! -e "$DISK" ] || fail "the disk was made"
+    assert_not_contains "$(cat "$TMP/vi-args" 2> /dev/null)" "--import"   # only --osinfo list
+}
+
+# start does not switch an older VM into a pool it cannot keep sockets in (fable 2)
+test_start_does_not_switch_into_an_unusable_pool() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    chmod 0777 "$DEVVM_POOL_DIR"
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "other users can write to the pool"
+    assert_not_contains "$(cat "$TMP/calls")" define
+}
+
+# A pool whose file system has no POSIX ACLs: said, nothing left running
 test_a_pool_without_acls_is_said() {
     . "$DEVVM"
     fake_virtiofsd
     stub_vm "shut off"
     setfacl() { echo "setfacl: Operation not supported" >&2; return 1; }
     assert_fails shares_start
-    assert_contains "$(cat "$TMP/out")" "setfacl could not give libvirt-qemu search on $(share_dir)"
-    assert_contains "$(cat "$TMP/out")" "an NFS pool has none"
+    assert_contains "$(cat "$TMP/out")" "setfacl could not give libvirt-qemu search on $(share_dir);
+the pool's file system needs POSIX ACLs."
+    [ ! -e "$(share_dir)" ] || fail "the empty socket folder is left (fable 8)"
     [ -z "$(pgrep -f "^/usr/bin/python3 -I $TMP/bin/virtiofsd")" ] || fail "a virtiofsd is left"
 }
 
@@ -296,8 +364,14 @@ test_a_name_too_long_for_the_socket_is_refused() {
     fake_virtiofsd
     DEVVM_VM_NAME=$(printf 'n%.0s' {1..90})
     assert_fails share_socket_check devvm-ws
-    assert_contains "$(cat "$TMP/out")" "is too long for the socket of its shared folder"
-    DEVVM_VM_NAME=repo-main
+    assert_contains "$(cat "$TMP/out")" "would be too long: "
+    assert_contains "$(cat "$TMP/out")" "Use a shorter VM name ($PROG -n NAME create) or pool path."
+    # Bytes, not characters: a pool path of 40 two-byte characters, under 108 characters
+    # but not under 108 bytes (fable 7)
+    local pool=$DEVVM_POOL_DIR
+    DEVVM_VM_NAME=repo-main DEVVM_POOL_DIR="$TMP/$(printf 'ä%.0s' {1..40})"
+    assert_fails share_socket_check devvm-ws
+    DEVVM_POOL_DIR=$pool
     share_socket_check devvm-ws
 }
 
