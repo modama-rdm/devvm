@@ -2329,6 +2329,39 @@ share_base_check() {
         echo "$why. devvm keeps the sockets of the shares there. Take that away: chmod go-w $pool, and setfacl -b $pool" >&2
         return 1
     fi
+    share_aa_check
+}
+# AppArmor that mediates unix sockets (the kernel's network_v9/af_unix, as on Ubuntu
+# 26.04) lets QEMU connect only to sockets its profile names, and libvirt's virt-aa-helper
+# names none for a virtiofsd it did not start (11.3.0, 12.0.0 and main): QEMU gets
+# "Permission denied". A rule in the abstraction every QEMU profile includes allows
+# devvm's sockets, and nothing else; devvm says what to add, once, with sudo, and adds
+# nothing itself. Shown in a nested Ubuntu 26.04 VM: QEMU connects with the rule (rw;
+# w alone is not enough) and without AppArmor, and libvirt-qemu connects outside QEMU;
+# the kernel logs no denial. [the principal on #40, 2026-12-16, 268: "yes that sounds
+# sensible"; 274: "go on!"] The unit tests set SHARE_AA_FEATURES and SHARE_AA_DIR (not
+# exported); they are not settings.
+if [ -n "${SHARE_AA_FEATURES:-}" ] && [[ ${SHARE_AA_FEATURES@a} == *x* ]]; then unset SHARE_AA_FEATURES; fi
+if [ -n "${SHARE_AA_DIR:-}" ] && [[ ${SHARE_AA_DIR@a} == *x* ]]; then unset SHARE_AA_DIR; fi
+SHARE_AA_FEATURES=${SHARE_AA_FEATURES:-/sys/kernel/security/apparmor/features}
+SHARE_AA_DIR=${SHARE_AA_DIR:-/etc/apparmor.d}
+share_aa_rule() { echo "$(realpath -m -- "$DEVVM_POOL_DIR")/*.sockets/*.sock rw,"; }
+share_aa_file() { echo "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"; }
+share_aa_check() {
+    local rule f
+    [ -e "$SHARE_AA_FEATURES/network_v9/af_unix" ] || return 0
+    [[ $(virsh capabilities 2> /dev/null) == *"<model>apparmor</model>"* ]] || return 0
+    rule=$(share_aa_rule)
+    for f in "$SHARE_AA_DIR"/abstractions/libvirt-qemu.d/* "$SHARE_AA_DIR/local/abstractions/libvirt-qemu"; do
+        [ -f "$f" ] && grep -qxF -- "$rule" "$f" 2> /dev/null && return 0
+    done
+    echo "Cannot serve the shared folders of $DEVVM_VM_NAME: AppArmor on this host lets QEMU connect only to" >&2
+    echo "sockets its profile names, and libvirt names none for the virtiofsd that devvm starts. Allow QEMU" >&2
+    echo "to use devvm's sockets in the pool, once (the file holds this one line and nothing else):" >&2
+    echo "    sudo install -d -m 0755 $(dirname "$(share_aa_file)")" >&2
+    echo "    echo '$rule' | sudo tee $(share_aa_file)" >&2
+    echo "Then run the command again (README, \"Shared folders are served as you\")." >&2
+    return 1
 }
 # Whether GID is the user's private group: their primary group, named as the user, with
 # no members listed (the user private groups of Debian, Ubuntu and Rocky)

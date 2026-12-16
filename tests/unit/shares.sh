@@ -404,6 +404,34 @@ test_start_does_not_switch_into_an_unusable_pool() {
     assert_not_contains "$(cat "$TMP/calls")" define
 }
 
+# Where AppArmor mediates unix sockets and libvirt uses it, devvm needs the rule for its
+# sockets: without it, create, start and reset stop and say what to add with sudo; with
+# it, or without the mediation, they go on (the principal on #40, 268, 274)
+test_apparmor_without_the_rule_is_said_with_the_rule() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    mkdir -p "$SHARE_AA_FEATURES/network_v9"
+    : > "$SHARE_AA_FEATURES/network_v9/af_unix"
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() { if [ "$1" = capabilities ]; then echo "<secmodel><model>apparmor</model></secmodel>"; else stub_virsh "$@"; fi; }
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "Cannot serve the shared folders of $DEVVM_VM_NAME: AppArmor on this host lets QEMU connect only to"
+    assert_contains "$(cat "$TMP/out")" "    sudo install -d -m 0755 $SHARE_AA_DIR/abstractions/libvirt-qemu.d
+    echo '$(realpath "$DEVVM_POOL_DIR")/*.sockets/*.sock rw,' | sudo tee $SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"
+    assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
+    [ ! -e "$(share_dir)" ] || fail "made the socket folder"
+    # With the rule (as the message says to write it), it starts
+    mkdir -p "$SHARE_AA_DIR/abstractions/libvirt-qemu.d"
+    echo "$(realpath "$DEVVM_POOL_DIR")/*.sockets/*.sock rw," > "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"
+    cmd_start > /dev/null 2>&1 || fail "start with the rule failed"
+    cmd_stop > /dev/null
+    # A libvirt without AppArmor: no rule needed
+    rm "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"
+    virsh() { if [ "$1" = capabilities ]; then echo "<secmodel><model>selinux</model></secmodel>"; else stub_virsh "$@"; fi; }
+    cmd_start > /dev/null 2>&1 || fail "start without AppArmor in libvirt failed"
+}
+
 # A pool whose file system has no POSIX ACLs: said, nothing left running
 test_a_pool_without_acls_is_said() {
     . "$DEVVM"

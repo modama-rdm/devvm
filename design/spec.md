@@ -536,15 +536,38 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   place without `<readonly/>` (libvirt's ABI check against the snapshot of that name:
   "Target filesystem access mode does not match source", 11.3.0 and 12.0.0), so devvm
   removes the snapshots' metadata, leaves first, and defines them again, parents first,
-  the current one current; their XML as it was stays in `<pool>/<VM>.snapshots-before/`
-  until all are back, and a refusal names it. The same runs, at `start` while the VM is
-  off and at `reset`, for a VM whose definition or snapshots carry `<readonly/>` beside
-  a socket (made by an earlier devvm of this branch) [third double review, read in the
-  sources of libvirt 11.3.0 and 12.0.0], so that a reset to "clean" does not bring back libvirt's
-  virtiofsd; one line says so, and a snapshot that could not be changed is named with
-  `snapshot -u` as the way out. A saved VM restores as it was saved and is switched at a
-  later start. [the principal's rule for behaviour changes with few users: "Let's just
-  change the behavior", round 142, item 7]
+  the current one current [third double review, read in the sources of libvirt 11.3.0
+  and 12.0.0]. The same runs, at `start` while the VM is off and at `reset`, for a VM
+  whose definition or snapshots carry `<readonly/>` beside a socket (made by an earlier
+  devvm of this branch), so that a reset to "clean" does not bring back libvirt's
+  virtiofsd, nor fail; one line says so.
+  It is resumable [fourth double review, 270]: first every snapshot is saved in
+  `<pool>/<VM>.snapshots-before/` (the user's, `0700`; dumped with `--security-info`):
+  `N.xml` as it was, `N.new.xml` as it will be, and last `list` (number, 1 for the
+  current one, name; parents first). A folder without `list` is a save cut short and is
+  begun anew. With it, devvm removes the metadata of every listed snapshot libvirt still
+  has (`--metadata`, each checked), defines all again, and removes the folder only when
+  libvirt lists every one. A refusal says "Cannot start" or "Cannot reset", keeps the
+  folder, and names the snapshots libvirt lacks, each with its `virsh -c URI
+  snapshot-create VM --xmlfile N.xml --redefine [--current]` to take it back as it was;
+  the next `start` or `reset` carries on from the folder. `snapshot`, `snapshot -d` and
+  `destroy` take the shares lock; `destroy` removes the folder. A saved VM restores as it
+  was saved and is switched at a later start. [the principal's rule for behaviour
+  changes with few users: "Let's just change the behavior", round 142, item 7]
+- **AppArmor:** where the kernel mediates unix sockets (`network_v9/af_unix` among
+  AppArmor's features, as on Ubuntu 26.04) and libvirt uses AppArmor (`virsh
+  capabilities`), QEMU may connect only to sockets its profile names, and libvirt's
+  `virt-aa-helper` names none for a virtiofsd it did not start (11.3.0, 12.0.0, main):
+  QEMU gets "Permission denied", and the kernel logs no denial. One line in the
+  abstraction every QEMU profile includes allows devvm's sockets and nothing else:
+  `/etc/apparmor.d/abstractions/libvirt-qemu.d/devvm` with `<pool>/*.sockets/*.sock rw,`
+  (`w` alone is not enough). devvm runs no sudo: `create` (before the download),
+  `start` and `reset` stop where the line is missing and print the two commands that
+  add it. Shown in a nested Ubuntu 26.04 VM (libvirt 12.0.0, kernel 7.0.0): QEMU connects
+  with the line, and without AppArmor for that domain, and `libvirt-qemu` connects
+  outside QEMU. [the principal on #40, 2026-12-16, 268: "yes that sounds sensible. We
+  can test that here, right?"; 274: "go on!"; a report to libvirt is drafted for the
+  principal]
 - **`status`:** one line per share, "Share: FOLDER (writable|read-only), …": "served as
   you, running (pid N)"; "… is stopped, and the VM waits on the folder: kill -CONT N"
   (state `T`); "… not running: the VM cannot reach the folder; stop, then start" for a
@@ -1336,16 +1359,9 @@ Things the sources do not settle; the answers belong here once decided.
     pool); Ubuntu 26.04's virtiofsd version (if below 1.13, its hosts keep the warning);
     a logout with and without linger while a VM runs; hosts that restrict unprivileged
     user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns`), where
-    virtiofsd's default sandbox may not start. Open, from CI of modama-rdm/devvm#38
-    (Ubuntu 26.04, libvirt 12.0.0): QEMU gets "Permission denied" on the socket in the
-    pool. Likely AppArmor: libvirt's `virt-aa-helper` adds no rule for a virtiofs
-    `<source socket>` (11.3.0, 12.0.0 and main: only path/default filesystems), and
-    Ubuntu's kernel mediates connects to unix sockets, which Debian 13's kernel (no
-    `unix` in `/sys/kernel/security/apparmor/features`) does not, so it works there.
-    Not shown yet: the job's log has no kernel audit lines. Ways on, the principal's
-    choice: a rule for the sockets in `/etc/apparmor.d/abstractions/libvirt-qemu.d/`
-    (sudo once, as the abstraction includes it), or a fix in `virt-aa-helper`
-    upstream. Decided: the sockets lie in the pool,
+    virtiofsd's default sandbox may not start. Decided: AppArmor's "Permission denied"
+    on Ubuntu 26.04 is met with a host rule that devvm names (see "AppArmor" above;
+    268, 274). Decided: the sockets lie in the pool,
     not in `/run/user/UID`, whose ACL gave every QEMU search on the user's runtime
     directory, and with it on what others may open there (the session bus socket,
     systemd's unit files of transient scopes, on a desktop PipeWire's socket) [the
