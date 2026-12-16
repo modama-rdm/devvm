@@ -325,6 +325,19 @@ runs, the VM loses that folder; `status` says so, and `stop` and `start` bring i
 A VM that libvirt starts without devvm (`virsh start`, autostart) does not come up:
 start it with `devvm start`.
 
+On hosts whose AppArmor mediates unix sockets (Ubuntu 26.04), QEMU may connect only to
+sockets its profile names, and libvirt names none for the virtiofsd that devvm starts.
+There `create`, `start` and `reset` stop once and print the two commands that add one
+line for devvm's sockets to the profile every QEMU includes, for example:
+
+```
+sudo install -d -m 0755 /etc/apparmor.d/abstractions/libvirt-qemu.d
+echo '/var/lib/libvirt/images/devvm/*.sockets/*.sock rw,' | sudo tee /etc/apparmor.d/abstractions/libvirt-qemu.d/devvm
+```
+
+The line lets QEMU use the sockets in your pool and nothing else; devvm runs no sudo
+itself.
+
 A VM made with an earlier devvm still has libvirt's virtiofsd, as root, and `start` and
 `reset` warn about its writable folders. Its next `devvm start` while it is off (or a
 `reset`) switches it, and its snapshots, with one line saying so; a VM saved to disk is

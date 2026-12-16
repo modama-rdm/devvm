@@ -122,6 +122,9 @@ EOF
     # Nor the host's virtiofsd: devvm, sourced, serves no share itself (tests/unit/shares.sh
     # asks again, with a fake virtiofsd)
     OWN_VIRTIOFSD=no
+    # Nor the host's AppArmor: no kernel feature, no rule files (tests/unit/shares.sh sets
+    # them where it asks)
+    SHARE_AA_FEATURES=$TMP/apparmor-features SHARE_AA_DIR=$TMP/apparmor.d
     cd "$TMP/repo"
     git_q init -q -b main
     git_q commit -q --allow-empty -m init
