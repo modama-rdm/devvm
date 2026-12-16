@@ -20,7 +20,7 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("virtiofsd 1.13.2"); sys.exit(0)
 if args == ["--help"]:
-    print("--translate-uid <TRANSLATE_UID>\n--migration-on-error <MIGRATION_ON_ERROR>"); sys.exit(0)
+    print("--translate-uid <TRANSLATE_UID>\n--migration-on-error <MIGRATION_ON_ERROR>\n--readonly"); sys.exit(0)
 if os.environ.get("FAKE_VFS_FAIL"):
     print("Error: the shared directory is gone", file=sys.stderr); sys.exit(1)
 sock = [a.split("=", 1)[1] for a in args if a.startswith("--socket-path=")][0]
@@ -81,39 +81,63 @@ stub_vm() {   # STATE [old]
     if [ -z "$VM_OLD" ]; then
         printf 'devvm-ws rw %s\ndevvm-m1 ro %s\n' "$TMP/repo" "$TMP/data" > "$(shares_file)"
     fi
+    # The definition and the snapshots "clean" and "s1" (s1 current), as libvirt keeps them
+    vm_xml > "$TMP/def.xml"
+    mkdir -p "$TMP/snaps"
+    for s in clean s1; do
+        { printf '<domainsnapshot>\n<name>%s</name>\n' "$s"; vm_xml; echo '</domainsnapshot>'; } > "$TMP/snaps/$s.xml"
+    done
+    echo s1 > "$TMP/snap-current"
+    # As libvirt 12.0.0 does, and 11.3.0 but for the first point: a domain with
+    # <readonly/> beside a socket does not start (qemu_validate.c), and a redefine of an
+    # existing snapshot that changes <readonly/> is refused (ABI check, domain_conf.c);
+    # a redefine validates nothing else (snapshot_conf.c)
     virsh() {
         echo "$*" >> "$TMP/calls"
         case $1 in
-            dumpxml) vm_xml ;;
+            dumpxml) cat "$TMP/def.xml" ;;
             domstate) cat "$TMP/state" ;;
             dominfo) echo "State:          $(cat "$TMP/state")"; echo "Managed save:   no" ;;
-            start)
-                # QEMU connects to each socket: it must be listening, with QEMU's ACL
-                if [ -z "$VM_OLD" ]; then
-                    for t in devvm-ws devvm-m1; do
-                        [ -S "$(share_socket "$t")" ] || { echo "Failed to connect to '$(share_socket "$t")'" >&2; return 1; }
-                    done
-                fi
-                [ -z "${START_FAILS:-}" ] || { echo "error: internal error: QEMU unexpectedly closed" >&2; return 1; }
-                echo running > "$TMP/state" ;;
+            start) stub_start "$TMP/def.xml" ;;
             shutdown|destroy) echo "shut off" > "$TMP/state" ;;
             managedsave) echo "shut off" > "$TMP/state" ;;
             undefine) ;;
-            define) cp "$2" "$TMP/defined"; VM_OLD='' ;;
-            snapshot-list) printf 'clean\ns1\n' ;;
-            snapshot-current) echo s1 ;;
-            snapshot-dumpxml) printf '<domainsnapshot>\n<name>%s</name>\n' "$4"; vm_xml; echo '</domainsnapshot>' ;;
+            define) cp "$2" "$TMP/def.xml"; cp "$2" "$TMP/defined" ;;
+            snapshot-list) local s; for s in clean s1; do [ ! -e "$TMP/snaps/$s.xml" ] || echo "$s"; done ;;
+            snapshot-current) cat "$TMP/snap-current" ;;
+            snapshot-dumpxml) cat "$TMP/snaps/$4.xml" ;;
+            snapshot-delete) rm "$TMP/snaps/$4.xml" ;;
             snapshot-create)
-                # SNAP_NO_RO=1: as libvirt 12.0.0, which refuses <readonly/> with a socket
-                if [ -n "${SNAP_NO_RO:-}" ] && grep -q '<readonly/>' "$4"; then
-                    echo "error: unsupported configuration: readonly mode cannot be set for externally started virtiofsd" >&2
+                local name
+                name=$(sed -n 's|<name>\(.*\)</name>|\1|p' "$4")
+                if [ -e "$TMP/snaps/$name.xml" ] &&
+                    [ "$(grep -c '<readonly/>' "$TMP/snaps/$name.xml")" != "$(grep -c '<readonly/>' "$4")" ]; then
+                    echo "error: unsupported configuration: Target filesystem access mode does not match source" >&2
                     return 1
                 fi
-                cp "$4" "$TMP/snap-$(sed -n 's|<name>\(.*\)</name>|\1|p' "$4")" ;;
+                cp "$4" "$TMP/snaps/$name.xml"
+                cp "$4" "$TMP/snap-$name"
+                [[ " $* " != *" --current "* ]] || echo "$name" > "$TMP/snap-current" ;;
             snapshot-info) printf 'State:          running\n' ;;
-            snapshot-revert) echo running > "$TMP/state" ;;
+            snapshot-revert)
+                sed -n '/<domain/,/<\/domain>/p' "$TMP/snaps/$4.xml" > "$TMP/def.xml"
+                stub_start "$TMP/def.xml" ;;
         esac
     }
+}
+# QEMU's start of DEFINITION: refused with <readonly/> beside a socket (libvirt 12.0.0);
+# each socket must be listening
+stub_start() {   # DEFINITION
+    local t
+    if grep -q "<source socket=" "$1" && grep -q '<readonly/>' "$1"; then
+        echo "error: unsupported configuration: readonly mode cannot be set for externally started virtiofsd" >&2
+        return 1
+    fi
+    while read -r t; do
+        [ -S "$(share_socket "$t")" ] || { echo "Failed to connect to '$(share_socket "$t")'" >&2; return 1; }
+    done < <(sed -n "s|.*<source socket='[^']*/\([^/']*\)\.sock'/>.*|\1|p" "$1")
+    [ -z "${START_FAILS:-}" ] || { echo "error: internal error: QEMU unexpectedly closed" >&2; return 1; }
+    echo running > "$TMP/state"
 }
 vm_xml() {
     if [ -n "$VM_OLD" ]; then cat <<EOF
@@ -184,6 +208,22 @@ test_when_devvm_serves_the_shares() {
     OWN_VIRTIOFSD=''
     printf '#!/bin/sh\necho "--fd --shared-dir"\n' > "$TMP/bin/virtiofsd"   # 1.10, Ubuntu 24.04's
     if own_virtiofsd; then fail "a virtiofsd without --translate-uid"; fi
+    # One that could not enforce read-only (third review, F8)
+    OWN_VIRTIOFSD=''
+    printf '#!/bin/sh\necho "--translate-uid --migration-on-error"\n' > "$TMP/bin/virtiofsd"
+    if own_virtiofsd; then fail "a virtiofsd without --readonly"; fi
+}
+
+# Only rw in the shares file is writable; anything else is served read-only (third
+# review, F7)
+test_only_rw_is_served_writable() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    printf 'devvm-ws RW %s\ndevvm-m1 ro %s\n' "$TMP/repo" "$TMP/data" > "$(shares_file)"
+    shares_start
+    assert_contains "$(grep -- "--shared-dir $TMP/repo " "$TMP/vfs-args")" " --readonly"
+    assert_contains "$(share_status_lines)" "Share:      $TMP/repo (read-only)"
 }
 
 test_a_share_is_served_as_the_user_and_ended() {
@@ -461,32 +501,86 @@ devvm-m1 ro $TMP/data"
     # enforces it (--readonly, from the shares file)
     assert_not_contains "$xml" "<readonly/>"
     assert_not_contains "$xml" "source dir"
-    # Each snapshot, the current one kept current
-    assert_contains "$(cat "$TMP/snap-clean")" "<source socket='$(share_socket devvm-ws)'/>"
-    assert_contains "$(cat "$TMP/snap-s1")" "<source socket='$(share_socket devvm-m1)'/>"
-    # A snapshot is tried with <readonly/> first (libvirt 11.3.0 wants it for the
-    # redefine), then without (12.0.0 refuses it with a socket)
-    VM_OLD=1
-    assert_contains "$(vm_xml | fs_to_sockets 1)" "<source socket='$(share_socket devvm-m1)'/>
-      <target dir='devvm-m1'/>
-      <readonly/>"
-    assert_not_contains "$(vm_xml | fs_to_sockets)" "<readonly/>"
-    assert_contains "$(cat "$TMP/calls")" "snapshot-create $DEVVM_VM_NAME --xmlfile"
-    assert_eq "$(grep -c -- '--redefine --current' "$TMP/calls")" 1 "snapshots redefined as current"
+    # Each snapshot, without <readonly/>: its metadata removed (a redefine in place could
+    # not drop it), leaves first, and defined again, parents first, s1 current again
+    local s
+    for s in clean s1; do
+        assert_contains "$(cat "$TMP/snaps/$s.xml")" "<source socket='$(share_socket devvm-m1)'/>"
+        assert_not_contains "$(cat "$TMP/snaps/$s.xml")" "<readonly/>"
+    done
+    assert_eq "$(grep -E '^snapshot-(delete|create) ' "$TMP/calls" | awk '{print $1}' | paste -sd ' ')" \
+        "snapshot-delete snapshot-delete snapshot-create snapshot-create" "deletes before creates"
+    assert_eq "$(grep '^snapshot-delete ' "$TMP/calls" | awk '{print $4}' | paste -sd ' ')" "s1 clean" "leaves first"
+    assert_eq "$(cat "$TMP/snap-current")" s1 "the current snapshot"
+    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" ] || fail "the saved snapshots are left"
     share_pid "$(share_socket devvm-ws)" > /dev/null || fail "no virtiofsd after the switch"
+    # A reset to the snapshot from before the switch starts (libvirt 12.0.0 would refuse
+    # one with <readonly/> beside a socket)
+    out=$(cmd_reset -y clean 2>&1) || fail "reset failed: $out"
+    assert_contains "$out" "Reverted $DEVVM_VM_NAME to snapshot clean"
 }
 
-# Where libvirt refuses <readonly/> with a socket (12.0.0), the snapshots go without it,
-# and nothing is said about them (CI of modama-rdm/devvm#38)
-test_the_switch_where_libvirt_refuses_readonly_with_a_socket() {
+# fs_to_sockets: folders become sockets, <readonly/> goes, a second pass changes nothing
+test_fs_to_sockets() {
+    . "$DEVVM"
+    VM_OLD=1
+    local out
+    out=$(vm_xml | fs_to_sockets)
+    assert_contains "$out" "<source socket='$(share_socket devvm-m1)'/>
+      <target dir='devvm-m1'/>
+    </filesystem>"
+    assert_not_contains "$out" "<readonly/>"
+    assert_eq "$(fs_to_sockets <<< "$out")" "$out" "a second pass"
+}
+
+# A VM of an earlier devvm of this branch: sockets, but <readonly/> in its definition and
+# snapshots, which libvirt 12.0.0 does not start; start and reset take it out (third
+# review, F1, F4)
+stub_vm_with_readonly_sockets() {
+    stub_vm "$1"
+    local f
+    for f in "$TMP/def.xml" "$TMP"/snaps/*.xml; do
+        awk -v ro='      <readonly/>' '{ print } /<target dir=.devvm-m1.\/>/ { print ro }' "$f" > "$f.new"
+        mv "$f.new" "$f"
+    done
+}
+test_start_and_reset_take_readonly_out_of_a_vm_with_sockets() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm_with_readonly_sockets "shut off"
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "no longer mark devvm's shares read-only for libvirt (virtiofsd does)"
+    assert_not_contains "$(cat "$TMP/def.xml" "$TMP"/snaps/*.xml)" "<readonly/>"
+    # Again: nothing to do
+    cmd_stop > /dev/null
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$out" "read-only for libvirt"
+    # reset of a running VM whose snapshots carry it
+    cmd_stop > /dev/null
+    stub_vm_with_readonly_sockets running
+    out=$(cmd_reset -y clean 2>&1) || fail "reset failed: $out"
+    assert_contains "$out" "Reverted $DEVVM_VM_NAME to snapshot clean"
+    assert_not_contains "$(cat "$TMP/def.xml")" "<readonly/>"
+}
+
+# A snapshot libvirt does not take again: said, with where the old ones are kept, and the
+# VM is not started
+test_a_snapshot_libvirt_refuses_is_said_with_the_way_back() {
     . "$DEVVM"
     fake_virtiofsd
     stub_vm "shut off" old
-    SNAP_NO_RO=1
-    out=$(cmd_start 2>&1) || fail "start failed: $out"
-    assert_not_contains "$out" "brings back libvirt's virtiofsd"
-    assert_not_contains "$(cat "$TMP/snap-s1")" "<readonly/>"
-    assert_contains "$(cat "$TMP/snap-s1")" "<source socket='$(share_socket devvm-m1)'/>"
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        if [ "$1" = snapshot-create ] && grep -q '<name>s1</name>' "$4"; then
+            echo "error: XML error: stub refusal" >&2; return 1
+        fi
+        stub_virsh "$@"
+    }
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "libvirt refused snapshot \"s1\" with devvm's sockets: error: XML error: stub refusal"
+    assert_contains "$(cat "$TMP/out")" "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/"
+    [ -s "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/2.xml" ] || fail "s1 as it was is not kept"
+    assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
 }
 
 # A saved VM made before is restored as it was saved: libvirt's virtiofsd, with the warning
