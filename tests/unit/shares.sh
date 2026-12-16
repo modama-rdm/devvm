@@ -77,7 +77,7 @@ stub_vm() {   # STATE [old]
     ensure_network() { :; }
     unpushed_report() { :; }
     has_managed_save() { return 1; }
-    snapshot_exists() { :; }
+    snapshot_exists() { [ -e "$TMP/snaps/$1.xml" ]; }
     if [ -z "$VM_OLD" ]; then
         printf 'devvm-ws rw %s\ndevvm-m1 ro %s\n' "$TMP/repo" "$TMP/data" > "$(shares_file)"
     fi
@@ -88,6 +88,7 @@ stub_vm() {   # STATE [old]
         { printf '<domainsnapshot>\n<name>%s</name>\n' "$s"; vm_xml; echo '</domainsnapshot>'; } > "$TMP/snaps/$s.xml"
     done
     echo s1 > "$TMP/snap-current"
+    printf 'clean\ns1\n' > "$TMP/snap-order"
     # As libvirt 12.0.0 does, and 11.3.0 but for the first point: a domain with
     # <readonly/> beside a socket does not start (qemu_validate.c), and a redefine of an
     # existing snapshot that changes <readonly/> is refused (ABI check, domain_conf.c);
@@ -103,7 +104,9 @@ stub_vm() {   # STATE [old]
             managedsave) echo "shut off" > "$TMP/state" ;;
             undefine) ;;
             define) cp "$2" "$TMP/def.xml"; cp "$2" "$TMP/defined" ;;
-            snapshot-list) local s; for s in clean s1; do [ ! -e "$TMP/snaps/$s.xml" ] || echo "$s"; done ;;
+            snapshot-list)   # in the order made, which is parents first
+                local s
+                while read -r s; do [ ! -e "$TMP/snaps/$s.xml" ] || echo "$s"; done < "$TMP/snap-order" ;;
             snapshot-current) cat "$TMP/snap-current" ;;
             snapshot-dumpxml) cat "$TMP/snaps/$4.xml" ;;
             snapshot-delete) rm "$TMP/snaps/$4.xml" ;;
@@ -576,11 +579,73 @@ test_a_snapshot_libvirt_refuses_is_said_with_the_way_back() {
         fi
         stub_virsh "$@"
     }
+    local dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
     assert_fails cmd_start
-    assert_contains "$(cat "$TMP/out")" "libvirt refused snapshot \"s1\" with devvm's sockets: error: XML error: stub refusal"
-    assert_contains "$(cat "$TMP/out")" "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/"
-    [ -s "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/2.xml" ] || fail "s1 as it was is not kept"
+    assert_contains "$(cat "$TMP/out")" "Cannot start $DEVVM_VM_NAME: libvirt refused snapshot \"s1\" with devvm's sockets: error: XML error: stub refusal"
+    assert_contains "$(cat "$TMP/out")" "kept in $dir; the next $PROG start or reset tries again from there"
+    # The way back: only the one libvirt lacks, as it was, with its URI, current
+    assert_contains "$(cat "$TMP/out")" "    virsh -c qemu:///system snapshot-create $DEVVM_VM_NAME --xmlfile $dir/2.xml --redefine --current   # \"s1\""
+    assert_not_contains "$(cat "$TMP/out")" "$dir/1.xml"
+    assert_eq "$(cut -f2- "$dir/list")" "0	clean
+1	s1" "the list"
     assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
+    # The next start carries on from the folder, once libvirt takes it
+    unset -f virsh
+    eval "$(declare -f stub_virsh | sed 's/^stub_virsh ()/virsh ()/')"
+    : > "$TMP/calls"
+    out=$(cmd_start 2>&1) || fail "the start after the refusal failed: $out"
+    [ ! -e "$dir" ] || fail "the folder is left once all are back"
+    assert_contains "$(cat "$TMP/snaps/s1.xml")" "<source socket="
+    assert_eq "$(cat "$TMP/snap-current")" s1 "the current snapshot"
+}
+
+# A delete libvirt refuses: said, the folder kept, nothing started; every delete asks for
+# the metadata only, in a branched tree too, leaves first
+test_a_refused_delete_is_said_and_every_delete_is_of_metadata() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    sed 's|<name>s1</name>|<name>s2</name>|' "$TMP/snaps/s1.xml" > "$TMP/snaps/s2.xml"
+    printf 'clean\ns1\ns2\n' > "$TMP/snap-order"   # s1 and s2 both children of clean
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        if [ "$1" = snapshot-delete ] && [ "$4" = s1 ] && [ -z "${DELETES:-}" ]; then echo "error: stub delete refusal" >&2; return 1; fi
+        stub_virsh "$@"
+    }
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "Cannot start $DEVVM_VM_NAME: libvirt did not remove the metadata of snapshot \"s1\": error: stub delete refusal"
+    [ -f "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/list" ] || fail "the folder is gone"
+    assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
+    DELETES=1
+    : > "$TMP/calls"
+    cmd_start > /dev/null 2>&1 || fail "the second start failed"
+    assert_eq "$(grep '^snapshot-delete ' "$TMP/calls" | awk '{print $4, $5}' | paste -sd ' ')" "s1 --metadata clean --metadata" \
+        "deletes (s2 went at the first try)"
+    assert_eq "$(grep -c '^snapshot-create ' "$TMP/calls")" 3 "snapshots defined again"
+    local s
+    for s in clean s1 s2; do [ -e "$TMP/snaps/$s.xml" ] || fail "snapshot $s is missing"; done
+}
+
+# Under reset the words say reset; a save cut short (no list) is begun anew; destroy
+# removes the folder
+test_reset_wording_a_cut_short_save_and_destroy() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running old
+    mkdir -p "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before"
+    : > "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/1.xml"   # no list: nothing was removed
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        if [ "$1" = snapshot-create ] && grep -q '<name>s1</name>' "$4"; then echo "error: stub refusal" >&2; return 1; fi
+        stub_virsh "$@"
+    }
+    assert_fails cmd_reset -y clean
+    assert_contains "$(cat "$TMP/out")" "Cannot reset $DEVVM_VM_NAME: libvirt refused snapshot \"s1\""
+    assert_not_contains "$(cat "$TMP/out")" "Cannot start"
+    [ -s "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/list" ] || fail "no list after the new save"
+    vm_is_agent_machine() { return 1; }
+    cmd_destroy -y > /dev/null
+    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" ] || fail "destroy left the folder"
 }
 
 # A saved VM made before is restored as it was saved: libvirt's virtiofsd, with the warning

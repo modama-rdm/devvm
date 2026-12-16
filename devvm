@@ -2536,63 +2536,123 @@ shares_stop() {
 # the snapshots' metadata (the data stays in the disk), leaves first, and defines them
 # again, parents first. [third double review of the branch, 2026-12-16, read in the
 # sources of libvirt 11.3.0 and 12.0.0]
-shares_fix() {
-    local tmp snap current cur n=0 stale='' err
-    local -a snaps
+#
+# Resumable: the snapshots are saved first, in <pool>/<VM>.snapshots-before/ (the user's,
+# 0700: the XML may hold passwords): N.xml as it was, N.new.xml as it will be, and last the
+# list "N<tab>1 if current, else 0<tab>NAME", parents first. A folder without the list is a
+# save cut short, before anything was removed. With the list, devvm removes the metadata of
+# every listed snapshot that libvirt still has, leaves first, defines all again, parents
+# first, and removes the folder once libvirt has every one. A later start or reset that
+# finds the folder carries on from it; a refusal names the snapshots that are missing and
+# how to take each back. [third and fourth double review of the branch, 2026-12-16]
+shares_fix() {   # WHAT (start, reset): for the messages
+    local what=$1 tmp dir n name current stale='' err switched=''
+    local -a names
+    dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
     tmp=$(mktemp -d)
-    virsh dumpxml --inactive "$DEVVM_VM_NAME" > "$tmp/vm.xml"
+    virsh dumpxml --inactive --security-info "$DEVVM_VM_NAME" > "$tmp/vm.xml"
     libvirt_shares | awk '$3 == "libvirt" { print $1, $2, $4 }' > "$tmp/shares"
     if ! fs_to_sockets < "$tmp/vm.xml" > "$tmp/vm-new.xml"; then
         echo "$DEVVM_VM_NAME: its definition has a shared folder devvm cannot take over; libvirt keeps serving it." >&2
         rm -rf -- "${tmp:?}"
         return 0
     fi
-    mapfile -t snaps < <(virsh snapshot-list "$DEVVM_VM_NAME" --name --topological | grep -v '^$')
-    for snap in "${snaps[@]}"; do
-        n=$((n + 1))
-        virsh snapshot-dumpxml "$DEVVM_VM_NAME" --snapshotname "$snap" > "$tmp/snap-$n.xml"
-        fs_to_sockets < "$tmp/snap-$n.xml" > "$tmp/snap-$n-new.xml" || cp "$tmp/snap-$n.xml" "$tmp/snap-$n-new.xml"
-        cmp -s "$tmp/snap-$n.xml" "$tmp/snap-$n-new.xml" || stale=1
-    done
-    if cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml" && [ -z "$stale" ]; then
+    if [ -d "$dir" ] && [ ! -L "$dir" ] && [ ! -f "$dir/list" ]; then
+        as_user rm -rf -- "${dir:?}"   # a save cut short: nothing was removed yet
+    fi
+    if [ ! -e "$dir" ]; then
+        mapfile -t names < <(virsh snapshot-list "$DEVVM_VM_NAME" --name --topological | grep -v '^$')
+        current=$(virsh snapshot-current "$DEVVM_VM_NAME" --name 2> /dev/null) || current=''
+        n=0
+        for name in "${names[@]}"; do
+            n=$((n + 1))
+            virsh snapshot-dumpxml "$DEVVM_VM_NAME" --snapshotname "$name" --security-info > "$tmp/$n.xml"
+            fs_to_sockets < "$tmp/$n.xml" > "$tmp/$n.new.xml" || cp "$tmp/$n.xml" "$tmp/$n.new.xml"
+            cmp -s "$tmp/$n.xml" "$tmp/$n.new.xml" || stale=1
+            printf '%s\t%s\t%s\n' "$n" "$([ "$name" = "$current" ] && echo 1 || echo 0)" "$name" >> "$tmp/list"
+        done
+        if [ -n "$stale" ]; then
+            as_user mkdir -m 0700 -- "$dir"
+            for n in $(seq "${#names[@]}"); do
+                as_user tee -- "$dir/$n.xml" < "$tmp/$n.xml" > /dev/null
+                as_user tee -- "$dir/$n.new.xml" < "$tmp/$n.new.xml" > /dev/null
+            done
+            as_user tee -- "$dir/list" < "$tmp/list" > /dev/null
+        fi
+    fi
+    if ! cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml"; then
+        # The shares libvirt served, beside those devvm serves already (a mixed definition)
+        if [ -s "$tmp/shares" ]; then
+            { cat "$tmp/shares"; [ ! -f "$(shares_file)" ] || awk 'NR == FNR { t[$1]; next } !($1 in t)' "$tmp/shares" "$(shares_file)"; } |
+                as_user tee -- "$(shares_file)" > /dev/null
+        fi
+        if ! err=$(virsh define "$tmp/vm-new.xml" 2>&1 > /dev/null); then
+            echo "Cannot $what $DEVVM_VM_NAME: libvirt refused its definition with devvm's sockets: $err" >&2
+            rm -rf -- "${tmp:?}"
+            exit 1
+        fi
+    elif [ ! -f "$dir/list" ]; then
         rm -rf -- "${tmp:?}"
         return 0
     fi
-    [ ! -s "$tmp/shares" ] || as_user tee -- "$(shares_file)" < "$tmp/shares" > /dev/null
-    if ! cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml" && ! err=$(virsh define "$tmp/vm-new.xml" 2>&1 > /dev/null); then
-        echo "Cannot start $DEVVM_VM_NAME: libvirt refused its definition with devvm's sockets: $err" >&2
-        rm -rf -- "${tmp:?}"
-        exit 1
-    fi
-    if [ -n "$stale" ]; then
-        current=$(virsh snapshot-current "$DEVVM_VM_NAME" --name 2> /dev/null) || current=''
-        # Kept in the pool until all are defined again, so that none is lost unsaid
-        as_user mkdir -p -- "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before"
-        for n in $(seq "${#snaps[@]}"); do
-            as_user tee -- "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/$n.xml" < "$tmp/snap-$n.xml" > /dev/null
-        done
-        for n in $(seq "${#snaps[@]}" -1 1); do
-            virsh snapshot-delete "$DEVVM_VM_NAME" --snapshotname "${snaps[n - 1]}" --metadata > /dev/null
-        done
-        for n in $(seq "${#snaps[@]}"); do
-            cur=()
-            [ "${snaps[n - 1]}" != "$current" ] || cur=(--current)
-            if ! err=$(virsh snapshot-create "$DEVVM_VM_NAME" --xmlfile "$tmp/snap-$n-new.xml" --redefine "${cur[@]}" 2>&1 > /dev/null); then
-                echo "Cannot start $DEVVM_VM_NAME: libvirt refused snapshot \"${snaps[n - 1]}\" with devvm's sockets: $err" >&2
-                echo "The snapshots as they were are in $DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/ (in order);" >&2
-                echo "virsh snapshot-create $DEVVM_VM_NAME --xmlfile FILE --redefine takes each one back." >&2
-                rm -rf -- "${tmp:?}"
-                exit 1
-            fi
-        done
-        as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.snapshots-before"
-    fi
-    if [ -s "$tmp/shares" ]; then
+    [ -s "$tmp/shares" ] && switched=1
+    rm -rf -- "${tmp:?}"
+    [ ! -f "$dir/list" ] || shares_fix_snapshots "$what" "$dir" || exit 1
+    if [ -n "$switched" ]; then
         echo "$DEVVM_VM_NAME: devvm serves its shared folders as you from now on, no longer libvirt as root."
     else
         echo "$DEVVM_VM_NAME: its definition and snapshots no longer mark devvm's shares read-only for libvirt (virtiofsd does)."
     fi
-    rm -rf -- "${tmp:?}"
+}
+# The snapshots of the list in DIR: removed, leaves first, and defined again, parents
+# first; DIR goes once libvirt has every one
+shares_fix_snapshots() {   # WHAT DIR
+    local what=$1 dir=$2 i n flag name err
+    local -a lines cur
+    mapfile -t lines < "$dir/list"
+    for (( i = ${#lines[@]} - 1; i >= 0; i-- )); do
+        IFS=$'\t' read -r n flag name <<< "${lines[i]}"
+        snapshot_exists "$name" || continue
+        if ! err=$(virsh snapshot-delete "$DEVVM_VM_NAME" --snapshotname "$name" --metadata 2>&1 > /dev/null); then
+            echo "Cannot $what $DEVVM_VM_NAME: libvirt did not remove the metadata of snapshot \"$name\": $err" >&2
+            shares_fix_way_back "$dir"
+            return 1
+        fi
+    done
+    for (( i = 0; i < ${#lines[@]}; i++ )); do
+        IFS=$'\t' read -r n flag name <<< "${lines[i]}"
+        cur=()
+        [ "$flag" != 1 ] || cur=(--current)
+        if ! err=$(virsh snapshot-create "$DEVVM_VM_NAME" --xmlfile "$dir/$n.new.xml" --redefine "${cur[@]}" 2>&1 > /dev/null); then
+            echo "Cannot $what $DEVVM_VM_NAME: libvirt refused snapshot \"$name\" with devvm's sockets: $err" >&2
+            shares_fix_way_back "$dir"
+            return 1
+        fi
+    done
+    for (( i = 0; i < ${#lines[@]}; i++ )); do
+        IFS=$'\t' read -r n flag name <<< "${lines[i]}"
+        if ! snapshot_exists "$name"; then
+            echo "Cannot $what $DEVVM_VM_NAME: libvirt does not list snapshot \"$name\" after defining it." >&2
+            shares_fix_way_back "$dir"
+            return 1
+        fi
+    done
+    as_user rm -rf -- "${dir:?}"
+}
+# What to do after a refusal: the snapshots libvirt lacks now, and how to take each back as
+# it was; or what devvm does at the next start
+shares_fix_way_back() {   # DIR
+    local dir=$1 n flag name missing=''
+    while IFS=$'\t' read -r n flag name; do
+        snapshot_exists "$name" && continue
+        missing+="    virsh -c $DEVVM_LIBVIRT_URI snapshot-create $DEVVM_VM_NAME --xmlfile $dir/$n.xml --redefine$([ "$flag" != 1 ] || echo ' --current')   # \"$name\""$'\n'
+    done < "$dir/list"
+    echo "The snapshots as they were are kept in $dir; the next $PROG start or reset tries again from there." >&2
+    if [ -n "$missing" ]; then
+        echo "To take back, as they were, those libvirt lacks now (each runs QEMU with libvirt's virtiofsd as root again):" >&2
+        printf '%s' "$missing" >&2
+        echo "then remove the folder: rm -r $dir" >&2
+    fi
 }
 # Domain or snapshot XML on stdin, with each virtiofs share named by devvm's socket for
 # its tag instead of a folder, and without accessmode, <binary> and <readonly/>. devvm's
@@ -4482,6 +4542,7 @@ cmd_snapshot() {
             shift
             [ $# -ge 1 ] || { echo "snapshot -d needs at least one snapshot name" >&2; exit 1; }
             require_vm
+            shares_lock   # not while start or reset redefines the snapshots (shares_fix)
             for name in "$@"; do
                 check_snapshot_name "$name"
                 snapshot_exists "$name" || { echo "No snapshot \"$name\"" >&2; exit 1; }
@@ -4499,6 +4560,7 @@ cmd_snapshot() {
     snap=${1:-clean}
     check_snapshot_name "$snap"
     require_vm
+    shares_lock   # not while start or reset redefines the snapshots (shares_fix)
     local exists=
     snapshot_exists "$snap" && exists=1
     if [ -n "$exists" ] && [ "$update" != 1 ]; then
@@ -4747,7 +4809,7 @@ cmd_reset() {
             running|paused) virsh destroy "$DEVVM_VM_NAME" > /dev/null ;;
         esac
         # Before the revert: libvirt starts the snapshot's domain as it is stored
-        shares_fix
+        shares_fix reset
         shares_start || exit 1
     fi
     warn_shares   # the revert starts libvirt's virtiofsd again (review, NIT 8)
@@ -4901,6 +4963,7 @@ cmd_destroy() {
     [ $# -le 1 ] || { echo "destroy takes at most -y, got: $*" >&2; exit 1; }
     require_vm
     if is_container; then container_destroy "${1:-}"; return; fi
+    shares_lock   # not while start or reset redefines the snapshots (shares_fix)
     if [ "${1:-}" != "-y" ]; then
         confirm "Remove VM $DEVVM_VM_NAME with disk $DISK and all snapshots?" "use destroy -y"
     fi
@@ -4919,6 +4982,7 @@ cmd_destroy() {
     rm -f "$KNOWN_HOSTS"
     shares_stop
     as_user rm -f -- "$(shares_file)"
+    as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.snapshots-before"
     [ -z "$agent" ] || as_user rm -f -- "${HOSTKEY:?}" "$HOSTKEY.pub"
     # The definition of a VM made from a remote goes with it
     [ -z "$DEF_DIR" ] || as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.definition"
@@ -4965,7 +5029,7 @@ cmd_start() {
         # Not into a pool devvm cannot keep sockets in: the VM would not start any more
         # (second double review, fable 2)
         share_base_check || exit 1
-        shares_fix
+        shares_fix start
     fi
     warn_shares
     ensure_network   # not active after a host reboot without autostart [modama-rdm/devvm#17]
