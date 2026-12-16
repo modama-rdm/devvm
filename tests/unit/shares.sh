@@ -103,7 +103,13 @@ stub_vm() {   # STATE [old]
             snapshot-list) printf 'clean\ns1\n' ;;
             snapshot-current) echo s1 ;;
             snapshot-dumpxml) printf '<domainsnapshot>\n<name>%s</name>\n' "$4"; vm_xml; echo '</domainsnapshot>' ;;
-            snapshot-create) cp "$4" "$TMP/snap-$(sed -n 's|<name>\(.*\)</name>|\1|p' "$4")" ;;
+            snapshot-create)
+                # SNAP_NO_RO=1: as libvirt 12.0.0, which refuses <readonly/> with a socket
+                if [ -n "${SNAP_NO_RO:-}" ] && grep -q '<readonly/>' "$4"; then
+                    echo "error: unsupported configuration: readonly mode cannot be set for externally started virtiofsd" >&2
+                    return 1
+                fi
+                cp "$4" "$TMP/snap-$(sed -n 's|<name>\(.*\)</name>|\1|p' "$4")" ;;
             snapshot-info) printf 'State:          running\n' ;;
             snapshot-revert) echo running > "$TMP/state" ;;
         esac
@@ -451,19 +457,36 @@ devvm-m1 ro $TMP/data"
     assert_contains "$xml" "<source socket='$(share_socket devvm-m1)'/>"
     assert_not_contains "$xml" "accessmode"
     assert_not_contains "$xml" "<binary"
-    # Kept, or libvirt refuses to redefine the snapshots (second review, finding 3); and
-    # virtiofsd gets --readonly, from the shares file
-    assert_contains "$xml" "<source socket='$(share_socket devvm-m1)'/>
-      <target dir='devvm-m1'/>
-      <readonly/>"
-    assert_eq "$(grep -c '<readonly/>' <<< "$xml")" 1 "read-only shares in the definition"
+    # Not in the definition: libvirt 12.0.0 refuses it with an external virtiofsd, which
+    # enforces it (--readonly, from the shares file)
+    assert_not_contains "$xml" "<readonly/>"
     assert_not_contains "$xml" "source dir"
     # Each snapshot, the current one kept current
     assert_contains "$(cat "$TMP/snap-clean")" "<source socket='$(share_socket devvm-ws)'/>"
     assert_contains "$(cat "$TMP/snap-s1")" "<source socket='$(share_socket devvm-m1)'/>"
+    # A snapshot is tried with <readonly/> first (libvirt 11.3.0 wants it for the
+    # redefine), then without (12.0.0 refuses it with a socket)
+    VM_OLD=1
+    assert_contains "$(vm_xml | fs_to_sockets 1)" "<source socket='$(share_socket devvm-m1)'/>
+      <target dir='devvm-m1'/>
+      <readonly/>"
+    assert_not_contains "$(vm_xml | fs_to_sockets)" "<readonly/>"
     assert_contains "$(cat "$TMP/calls")" "snapshot-create $DEVVM_VM_NAME --xmlfile"
     assert_eq "$(grep -c -- '--redefine --current' "$TMP/calls")" 1 "snapshots redefined as current"
     share_pid "$(share_socket devvm-ws)" > /dev/null || fail "no virtiofsd after the switch"
+}
+
+# Where libvirt refuses <readonly/> with a socket (12.0.0), the snapshots go without it,
+# and nothing is said about them (CI of modama-rdm/devvm#38)
+test_the_switch_where_libvirt_refuses_readonly_with_a_socket() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    SNAP_NO_RO=1
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$out" "brings back libvirt's virtiofsd"
+    assert_not_contains "$(cat "$TMP/snap-s1")" "<readonly/>"
+    assert_contains "$(cat "$TMP/snap-s1")" "<source socket='$(share_socket devvm-m1)'/>"
 }
 
 # A saved VM made before is restored as it was saved: libvirt's virtiofsd, with the warning
@@ -625,7 +648,12 @@ test_create_serves_the_shares_as_the_user() {
   serves them as you (virtiofsd 1.13.2, 2 processes)"
     assert_not_contains "$out" "Warning"
     assert_contains "$(cat "$TMP/vi-args")" "type=mount,driver.type=virtiofs,source.socket=$(share_socket devvm-ws),target.dir=devvm-ws"
-    assert_contains "$(cat "$TMP/vi-args")" "source.socket=$(share_socket devvm-m1),target.dir=devvm-m1,readonly=yes"
+    # No readonly in the definition (libvirt 12.0.0 refuses it); virtiofsd --readonly
+    assert_contains "$(cat "$TMP/vi-args")" "source.socket=$(share_socket devvm-m1),target.dir=devvm-m1
+"
+    assert_not_contains "$(cat "$TMP/vi-args")" "readonly"
+    assert_contains "$(cat "$TMP/vfs-args")" "--shared-dir $TMP/data --translate-uid"
+    assert_contains "$(grep -- "--shared-dir $TMP/data " "$TMP/vfs-args")" " --readonly"
     assert_not_contains "$(cat "$TMP/vi-args")" "source.dir"
     assert_eq "$(cat "$(shares_file)")" "devvm-ws rw $TMP/repo
 devvm-m1 ro $TMP/data"
