@@ -2524,7 +2524,7 @@ shares_stop() {
 # principal's rule for behaviour changes with few users: "Let's just change the
 # behavior" (round 142, item 7).
 shares_switch() {
-    local tmp snap current failed=() cur
+    local tmp snap current failed=() cur keep
     tmp=$(mktemp -d)
     libvirt_shares | awk '$3 == "libvirt" { print $1, $2, $4 }' > "$tmp/shares"
     virsh dumpxml --inactive "$DEVVM_VM_NAME" > "$tmp/vm.xml"
@@ -2545,11 +2545,14 @@ shares_switch() {
         [ -n "$snap" ] || continue
         cur=()
         [ "$snap" != "$current" ] || cur=(--current)
-        if virsh snapshot-dumpxml "$DEVVM_VM_NAME" --snapshotname "$snap" > "$tmp/snap.xml" &&
-            fs_to_sockets < "$tmp/snap.xml" > "$tmp/snap-new.xml" &&
-            virsh snapshot-create "$DEVVM_VM_NAME" --xmlfile "$tmp/snap-new.xml" --redefine "${cur[@]}" > /dev/null; then
-            continue
-        fi
+        # With <readonly/> (libvirt 11.3.0 wants it), then without (see fs_to_sockets)
+        virsh snapshot-dumpxml "$DEVVM_VM_NAME" --snapshotname "$snap" > "$tmp/snap.xml" || { failed+=("$snap"); continue; }
+        for keep in 1 ''; do
+            if fs_to_sockets "$keep" < "$tmp/snap.xml" > "$tmp/snap-new.xml" &&
+                virsh snapshot-create "$DEVVM_VM_NAME" --xmlfile "$tmp/snap-new.xml" --redefine "${cur[@]}" > /dev/null 2>&1; then
+                continue 2
+            fi
+        done
         failed+=("$snap")
     done < <(virsh snapshot-list "$DEVVM_VM_NAME" --name)
     rm -rf -- "${tmp:?}"
@@ -2560,13 +2563,17 @@ shares_switch() {
     fi
 }
 # Domain or snapshot XML on stdin, with each virtiofs share named by devvm's socket for
-# its tag instead of a folder: no accessmode or <binary>. <readonly/> stays: libvirt
-# refuses to redefine a snapshot without it ("Target filesystem access mode does not
-# match source", libvirt 11.3.0; second review, finding 3), and starts the VM with it;
-# devvm's virtiofsd enforces it (--readonly, from the shares file). Fails (3) on a <binary>
-# with content, which devvm never writes.
-fs_to_sockets() {
-    awk -v dir="$(share_dir)" '
+# its tag instead of a folder: no accessmode or <binary>, and <readonly/> only with KEEP=1.
+# devvm's virtiofsd enforces read-only (--readonly, from the shares file), and libvirt
+# disagrees across versions on the element: 12.0.0 (Ubuntu 26.04, CI of
+# modama-rdm/devvm#38) refuses it in a definition ("readonly mode cannot be set for
+# externally started virtiofsd"), while 11.3.0 (Debian 13) accepts it there and refuses to
+# redefine a snapshot without it ("Target filesystem access mode does not match source";
+# second review, finding 3). So a definition goes without it, and a snapshot is tried
+# with it first (shares_switch). Fails (3) on a <binary> with content, which devvm never
+# writes.
+fs_to_sockets() {   # [KEEP]
+    awk -v dir="$(share_dir)" -v keep="${1:-}" '
         BEGIN { q = "\047" }
         /<filesystem[ >]/ { infs = 1; n = 0; tag = ""; vfs = 0 }
         infs {
@@ -2580,6 +2587,7 @@ fs_to_sockets() {
                     l = buf[i]
                     if (vfs) {
                         if (l ~ /<binary .*\/>/) continue
+                        if (l ~ /<readonly\/>/ && keep != 1) continue
                         sub(/ accessmode=.passthrough./, "", l)
                         sub(/<source dir=.[^\047]*./, "<source socket=" q dir "/" tag ".sock" q, l)
                     }
@@ -4179,7 +4187,9 @@ cmd_create() {
         fs_opts+=(--memorybacking "source.type=memfd,access.mode=shared")
         for i in "${!FS_TAG[@]}"; do
             if [ -n "$own" ]; then
-                fs_opts+=(--filesystem "type=mount,driver.type=virtiofs,source.socket=$(share_socket "${FS_TAG[i]}"),target.dir=${FS_TAG[i]}${FS_RO[i]:+,readonly=yes}")
+                # No readonly: virtiofsd enforces it (--readonly), and libvirt 12.0.0
+                # refuses it for an external virtiofsd (see fs_to_sockets)
+                fs_opts+=(--filesystem "type=mount,driver.type=virtiofs,source.socket=$(share_socket "${FS_TAG[i]}"),target.dir=${FS_TAG[i]}")
             else
                 fs_opts+=(--filesystem "type=mount,accessmode=passthrough,driver.type=virtiofs,source.dir=${FS_SRC[i]},target.dir=${FS_TAG[i]}${FS_RO[i]:+,readonly=yes}")
             fi

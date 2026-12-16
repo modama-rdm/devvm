@@ -192,8 +192,9 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
    and for shares `memoryBacking` memfd/shared plus one virtiofs filesystem per share.
    Where devvm serves the shares itself (see "Shared folders served as the user"), each
-   filesystem names devvm's socket (`source.socket`, no `accessmode`; `readonly`, which
-   virtiofsd enforces with `--readonly`), the line after the list of shares is "serves them as you
+   filesystem names devvm's socket (`source.socket`, no `accessmode`, no `readonly`:
+   virtiofsd enforces it with `--readonly`, the guest mounts it `ro`, and libvirt 12.0.0
+   refuses `readonly` for an external virtiofsd, CI of modama-rdm/devvm#38), the line after the list of shares is "serves them as you
    (virtiofsd VERSION, N processes)", the shares file is written and the virtiofsd
    started before `virt-install`, and a failed `create` ends them and removes the file.
    Elsewhere, right after the list of shares, a writable one gets a warning (N10): "Warning: root
@@ -529,9 +530,11 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
 - **Older VMs:** a VM whose definition names folders (`<source dir>`) is switched by
   `start` while it is shut off, and by `reset`: the definition and the domain XML of
   each snapshot (`virsh snapshot-create --redefine`, the current one with `--current`)
-  then name the sockets (`accessmode` and `<binary>` go; `<readonly/>` stays, as libvirt
-  11.3.0 refuses the redefine without it: "Target filesystem access mode does not match
-  source", probe of 2026-12-16), so that a reset to "clean" does not bring back libvirt's
+  then name the sockets (`accessmode` and `<binary>` go; `<readonly/>` goes from the
+  definition, which libvirt 12.0.0 refuses with it: "readonly mode cannot be set for
+  externally started virtiofsd"; a snapshot is redefined with it first, as libvirt
+  11.3.0 refuses the redefine without it, "Target filesystem access mode does not match
+  source", probe of 2026-12-16, and then without it), so that a reset to "clean" does not bring back libvirt's
   virtiofsd; one line says so, and a snapshot that could not be changed is named with
   `snapshot -u` as the way out. A saved VM restores as it was saved and is switched at a
   later start. [the principal's rule for behaviour changes with few users: "Let's just
