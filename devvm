@@ -2299,14 +2299,19 @@ share_socket_check() {   # TAG
 # the user QEMU runs as; a path there that is no directory of the user's own (a symlink)
 # is refused. The socket gets its ACL after each start of virtiofsd (share_start): it
 # makes the socket 0700, so a default ACL would be masked (probe P-14).
-share_dir_prepare() {
-    local base d uid
-    base=$(share_run_base) uid=$(id -u "$USER_NAME")
-    if [ ! -d "$base" ] || [ -L "$base" ] || [ "$(stat -c %u -- "$base")" != "$uid" ]; then
+share_base_check() {
+    local base
+    base=$(share_run_base)
+    if [ ! -d "$base" ] || [ -L "$base" ] || [ "$(stat -c %u -- "$base")" != "$(id -u "$USER_NAME")" ]; then
         echo "Cannot serve the shared folders of $DEVVM_VM_NAME: $base is not $USER_NAME's runtime" >&2
         echo "directory, which systemd-logind makes while $USER_NAME is logged in. Log in as $USER_NAME, then start again." >&2
         return 1
     fi
+}
+share_dir_prepare() {
+    local base d uid
+    base=$(share_run_base) uid=$(id -u "$USER_NAME")
+    share_base_check || return 1
     for d in "$base/devvm" "$(share_dir)"; do
         [ -e "$d" ] || [ -L "$d" ] || as_user mkdir -m 0700 -- "$d"
         if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u -- "$d")" != "$uid" ]; then
@@ -2330,18 +2335,35 @@ share_pid() {   # SOCKET
     [[ $pid =~ ^[0-9]+$ ]] || return 1
     echo "$pid"
 }
-# Ends the virtiofsd of SOCKET, if one runs: only a process whose command line names that
-# socket; SIGKILL after 5 s (a stopped process does not act on SIGTERM)
+# virtiofsd is two processes: the one of the pid file, which setsid made the leader of its
+# process group, and its sandboxed child, which serves the VM and holds the pid file's
+# lock too (review of the branch, finding 1). So devvm signals and looks at the group:
+# the pid file's pid is its id, and stays so while a member lives.
+# Ends the virtiofsd of SOCKET, if one runs: only a group with a process whose command
+# line names that socket; SIGKILL after 5 s (a stopped process does not act on SIGTERM)
 share_stop() {   # SOCKET
     local pid i
     pid=$(share_pid "$1") || return 0
-    [[ $(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null) == *" --socket-path=$1 "* ]] || return 0
-    kill "$pid" 2> /dev/null || true
+    pgrep -g "$pid" -f -- "--socket-path=$1( |\$)" > /dev/null || return 0
+    kill -TERM -- "-$pid" 2> /dev/null || true
+    kill -CONT -- "-$pid" 2> /dev/null || true
     for i in $(seq 25); do
         share_pid "$1" > /dev/null || return 0
         sleep 0.2
     done
-    kill -KILL "$pid" 2> /dev/null || true
+    kill -KILL -- "-$pid" 2> /dev/null || true
+    for i in $(seq 10); do
+        share_pid "$1" > /dev/null || return 0
+        sleep 0.2
+    done
+}
+# The members of the virtiofsd group PID that are stopped (SIGSTOP), space-separated
+share_stopped() {   # PID
+    local p out=''
+    for p in $(pgrep -g "$1" || true); do
+        [ "$(awk '{ print $3 }' "/proc/$p/stat" 2> /dev/null)" != T ] || out+="$p "
+    done
+    echo "${out% }"
 }
 # Starts the virtiofsd of one share as the user, and gives QEMU's user its socket. The
 # options: ids of the guest all squashed to the user's (only the user's own files can be
@@ -2358,22 +2380,48 @@ share_start() {   # TAG rw|ro SOURCE
     [ "$2" != ro ] || ro=(--readonly)
     share_stop "$sock"
     as_user rm -f -- "$sock" "$sock.pid"
+    # Without devvm's other open files: virtiofsd would hold them, a lock among them, for
+    # the VM's life (second review, finding 1: create's lock)
     # shellcheck disable=SC2016  # expanded by the inner bash
-    as_user bash -c 'log=$1; shift; exec setsid -f "$@" > "$log" 2>&1 < /dev/null' devvm-share "$log" \
+    as_user bash -c 'log=$1; shift
+        for fd in /proc/$$/fd/*; do fd=${fd##*/}; [ "$fd" -le 2 ] || eval "exec $fd>&-" 2> /dev/null || true; done
+        exec setsid -f "$@" > "$log" 2>&1 < /dev/null' devvm-share "$log" \
         "$(virtiofsd_bin)" --socket-path="$sock" --shared-dir "$3" \
         --translate-uid "squash-guest:0:$uid:4294967295" --translate-gid "squash-guest:0:$gid:4294967295" \
         --migration-mode find-paths --migration-on-error guest-error --migration-verify-handles "${ro[@]}" < /dev/null
     for i in $(seq 50); do
         if [ -S "$sock" ] && share_pid "$sock" > /dev/null; then
-            as_user setfacl -m "u:$(qemu_user):rw" -- "$sock"
-            return 0
+            as_user setfacl -m "u:$(qemu_user):rw" -- "$sock" && return 0
+            echo "Cannot serve $3 to $DEVVM_VM_NAME: setfacl could not give $(qemu_user) its socket." >&2
+            share_stop "$sock"
+            return 1
         fi
         sleep 0.2
     done
     echo "Cannot serve $3 to $DEVVM_VM_NAME: its virtiofsd did not start. It said:" >&2
-    tail -n 5 -- "$log" 2> /dev/null | sed 's/^/    /' >&2
+    as_user tail -n 5 -- "$log" 2> /dev/null | sed 's/^/    /' >&2
     share_stop "$sock"
     return 1
+}
+# One devvm at a time starts or ends the virtiofsd of shares, until it ends: so that a
+# second start of the same VM does not end those its running QEMU uses, and one VM's
+# shares_stop does not take the runtime directory's ACL from another's start (review of
+# the branch, finding 3). start and reset take it before they read the VM's state.
+shares_lock() {
+    local f=$DEVVM_POOL_DIR/shares.lock
+    [ -z "${SHARES_LOCK_FD:-}" ] || return 0
+    [ ! -L "$f" ] || { echo "$f is a link; devvm locks only a file of its own there. Remove the link." >&2; exit 1; }
+    as_user touch "$f"
+    exec {SHARES_LOCK_FD}< "$f"
+    if ! flock -n "$SHARES_LOCK_FD"; then
+        echo "Waiting for another devvm that starts or stops shared folders"
+        flock "$SHARES_LOCK_FD" || exit 1
+    fi
+}
+# Once QEMU has started (or not), before waiting for SSH
+shares_unlock() {
+    [ -z "${SHARES_LOCK_FD:-}" ] || exec {SHARES_LOCK_FD}<&-
+    SHARES_LOCK_FD=''
 }
 # Before QEMU starts: a virtiofsd for each share devvm serves, those of the VM's definition
 # or, for create, the lines of libvirt_shares given; on a failure, those started are ended
@@ -2386,6 +2434,7 @@ shares_start() {   # [LINES]
         read -r tag mode kind src <<< "$line"
         [ "$kind" = own ] || continue
         if [ -z "$started" ]; then
+            shares_lock
             shares_stop
             share_dir_prepare || return 1
             started=1
@@ -2406,6 +2455,7 @@ shares_stop() {
     local dir base pidfile acl
     dir=$(share_dir) base=$(share_run_base)
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+    shares_lock
     for pidfile in "$dir"/*.sock.pid; do
         [ -e "$pidfile" ] || continue
         share_stop "${pidfile%.pid}"
@@ -2438,7 +2488,11 @@ shares_switch() {
         return 0
     fi
     as_user tee -- "$(shares_file)" < "$tmp/shares" > /dev/null
-    virsh define "$tmp/new.xml" > /dev/null
+    if ! virsh define "$tmp/new.xml" > /dev/null; then
+        rm -rf -- "${tmp:?}"
+        as_user rm -f -- "$(shares_file)"
+        exit 1
+    fi
     current=$(virsh snapshot-current "$DEVVM_VM_NAME" --name 2> /dev/null) || current=''
     while IFS= read -r snap; do
         [ -n "$snap" ] || continue
@@ -2459,9 +2513,11 @@ shares_switch() {
     fi
 }
 # Domain or snapshot XML on stdin, with each virtiofs share named by devvm's socket for
-# its tag instead of a folder: no accessmode, <binary> or <readonly/> (virtiofsd of devvm
-# enforces read-only, from the shares file). Fails (3) on a <binary> with content, which
-# devvm never writes.
+# its tag instead of a folder: no accessmode or <binary>. <readonly/> stays: libvirt
+# refuses to redefine a snapshot without it ("Target filesystem access mode does not
+# match source", libvirt 11.3.0; second review, finding 3), and starts the VM with it;
+# devvm's virtiofsd enforces it (--readonly, from the shares file). Fails (3) on a <binary>
+# with content, which devvm never writes.
 fs_to_sockets() {
     awk -v dir="$(share_dir)" '
         BEGIN { q = "\047" }
@@ -2476,7 +2532,7 @@ fs_to_sockets() {
                 for (i = 1; i <= n; i++) {
                     l = buf[i]
                     if (vfs) {
-                        if (l ~ /<binary .*\/>/ || l ~ /<readonly\/>/) continue
+                        if (l ~ /<binary .*\/>/) continue
                         sub(/ accessmode=.passthrough./, "", l)
                         sub(/<source dir=.[^\047]*./, "<source socket=" q dir "/" tag ".sock" q, l)
                     }
@@ -2509,14 +2565,14 @@ share_status_lines() {
                 how="served by libvirt as root (see the warning of $PROG start)"
             fi
         elif pid=$(share_pid "$(share_socket "$tag")"); then
-            st=$(awk '{ print $3 }' "/proc/$pid/stat" 2> /dev/null) || st=''
-            if [ "$st" = T ]; then
-                how="served as you, but its virtiofsd (pid $pid) is stopped, and the VM waits on the folder: kill -CONT $pid"
+            st=$(share_stopped "$pid")
+            if [ -n "$st" ]; then
+                how="served as you, but its virtiofsd (pid $st) is stopped, and the VM waits on the folder: kill -CONT -- -$pid"
             else
                 how="served as you, running (pid $pid)"
             fi
         elif [ "$state" = running ] || [ "$state" = paused ]; then
-            how="served as you, but its virtiofsd is not running: the VM cannot reach the folder; $PROG stop, then $PROG start"
+            how="served as you, but its virtiofsd is not running: the VM cannot reach the folder; $PROG stop (where that hangs: virsh destroy $DEVVM_VM_NAME), then $PROG start"
         else
             how="served as you while the VM runs"
         fi
@@ -3362,6 +3418,11 @@ write_mark() {
 # a VM whose stored definition says agent=1 and that has no mark for status and destroy
 # only. Otherwise the disk of a VM that virt-install did not define.
 create_cleanup() {
+    # First: the branch of an agent machine below returns early (review, finding 4)
+    if [ -n "$CREATE_SHARES" ] && ! virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
+        shares_stop
+        as_user rm -f -- "$(shares_file)"
+    fi
     if [ -n "$MARK_PENDING" ]; then
         MARK_PENDING=
         if [ -n "$CREATE_DEFINED" ]; then
@@ -3379,10 +3440,6 @@ create_cleanup() {
     fi
     if [ "${NEW_DISK:-}" = "$DISK" ] && ! virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
         rm -f -- "${DISK:?}"
-    fi
-    if [ -n "$CREATE_SHARES" ] && ! virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
-        shares_stop
-        as_user rm -f -- "$(shares_file)"
     fi
 }
 
@@ -4073,7 +4130,7 @@ cmd_create() {
         fs_opts+=(--memorybacking "source.type=memfd,access.mode=shared")
         for i in "${!FS_TAG[@]}"; do
             if [ -n "$own" ]; then
-                fs_opts+=(--filesystem "type=mount,driver.type=virtiofs,source.socket=$(share_socket "${FS_TAG[i]}"),target.dir=${FS_TAG[i]}")
+                fs_opts+=(--filesystem "type=mount,driver.type=virtiofs,source.socket=$(share_socket "${FS_TAG[i]}"),target.dir=${FS_TAG[i]}${FS_RO[i]:+,readonly=yes}")
             else
                 fs_opts+=(--filesystem "type=mount,accessmode=passthrough,driver.type=virtiofs,source.dir=${FS_SRC[i]},target.dir=${FS_TAG[i]}${FS_RO[i]:+,readonly=yes}")
             fi
@@ -4145,6 +4202,7 @@ cmd_create() {
         exit 1
     fi
     virt_install_unlock
+    shares_unlock
     CREATE_DEFINED=1   # this run's virt-install made the VM
     NEW_DISK=   # the VM exists now, and destroy removes its disk
     if [ -n "$CREATE_AGENT" ]; then
@@ -4592,6 +4650,10 @@ cmd_reset() {
     # first (its state is discarded anyway), and a VM made before devvm served its shares
     # is switched as start does (probe P-14)
     if [[ $(libvirt_shares) == *" own "* ]] || { [[ $(libvirt_shares) == *" libvirt "* ]] && own_virtiofsd; }; then
+        # Before the VM is stopped: without a runtime directory it would stay off,
+        # not reverted (review of the branch, finding 5)
+        share_base_check || exit 1
+        shares_lock
         case $(vm_state) in
             running|paused) virsh destroy "$DEVVM_VM_NAME" > /dev/null ;;
         esac
@@ -4604,8 +4666,12 @@ cmd_reset() {
         exit 1
     fi
     # A snapshot whose definition still names libvirt's virtiofsd (shares_switch could not
-    # change it): devvm's are not used
-    [[ $(libvirt_shares) == *" own "* ]] || shares_stop
+    # change it): devvm's are not used, and the warning applies (review, finding 8)
+    if [[ $(libvirt_shares) != *" own "* ]]; then
+        shares_stop
+        warn_shares
+    fi
+    shares_unlock
     if [ -n "$offline" ]; then
         echo "Reverted $DEVVM_VM_NAME to snapshot ${1:-clean}, taken while it was off; it starts, waiting for SSH ..."
         await_ssh started
@@ -4772,6 +4838,8 @@ cmd_destroy() {
 cmd_start() {
     local state
     require_vm
+    # A second start of the same VM waits, then finds it running (review, finding 3)
+    is_container || shares_lock
     state=$(vm_state)
     if is_container; then
         case $state in
@@ -4812,6 +4880,7 @@ cmd_start() {
         shares_stop
         exit 1
     fi
+    shares_unlock
     if [ "$state" = saved ]; then
         echo "Restored $DEVVM_VM_NAME from its saved state, waiting for SSH ..."
         await_ssh restored

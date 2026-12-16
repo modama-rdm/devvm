@@ -60,8 +60,10 @@ DEVVM_PACKAGES=git
 DEVVM_VCPUS=2
 DEVVM_RAM_MB=2048
 DEVVM_DISK_GB=10
-DEVVM_MOUNTS='source=../data,target=/data'
+DEVVM_MOUNTS='source=../data,target=/data source=../ro,target=/ro,readonly'
 EOF
+    mkdir "$TMP/ro"
+    echo ro > "$TMP/ro/file"
     echo hello > hello.txt
     git_q add hello.txt
     git_q commit -q -m hello
@@ -93,7 +95,11 @@ EOF
     assert_contains "$out" "<source socket='$sockdir/devvm-ws.sock'/>"
     assert_contains "$out" "<source socket='$sockdir/devvm-m1.sock'/>"
     assert_not_contains "$out" "<source dir="
-    assert_contains "$(virsh -c qemu:///system snapshot-dumpxml "$name" --snapshotname clean)" "<source socket='$sockdir/devvm-ws.sock'/>"
+    out=$(virsh -c qemu:///system snapshot-dumpxml "$name" --snapshotname clean)
+    assert_contains "$out" "<source socket='$sockdir/devvm-ws.sock'/>"
+    # The read-only share too: libvirt redefines its snapshot only with <readonly/> kept
+    assert_contains "$out" "<source socket='$sockdir/devvm-m2.sock'/>"
+    assert_not_contains "$(cat "$TMP/start.log")" "brings back libvirt's virtiofsd"
     out=$(vfs_of "$name")
     echo "virtiofsd: $out"
     assert_not_contains "$out" " root"
@@ -105,6 +111,21 @@ EOF
     out=$("$DEVVM" status)
     assert_contains "$out" "Share:      $TMP/repo (writable), served as you, running (pid "
     assert_contains "$out" "Share:      $TMP/data (writable), served as you, running (pid "
+    assert_contains "$out" "Share:      $TMP/ro (read-only), served as you, running (pid "
+    rc=0
+    "$DEVVM" ssh 'sudo touch /ro/x' > /dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ] || [ -e "$TMP/ro/x" ]; then fail "root in the VM wrote to the read-only share"; fi
+
+    step "a stopped virtiofsd child, the process that serves: status names it"
+    local leader child
+    leader=$(cat "$sockdir/devvm-m1.sock.pid")
+    child=$(pgrep -P "$leader" | head -n 1)
+    [ -n "$child" ] || fail "no child of virtiofsd $leader"
+    kill -STOP "$child"
+    out=$(timeout 30 "$DEVVM" status) || { kill -CONT "$child"; fail "status hung or failed: $out"; }
+    kill -CONT "$child"
+    assert_contains "$out" "Share:      $TMP/data (writable), served as you, but its virtiofsd (pid $child) is stopped"
+    "$DEVVM" ssh ls /data > /dev/null || fail "the share after kill -CONT"
 
     step "root in the VM: no root's file, no setuid-root program, no device node, no change of root's file (N10)"
     if [ -n "$sudo_ok" ]; then
