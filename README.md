@@ -328,15 +328,20 @@ start it with `devvm start`.
 On hosts whose AppArmor mediates unix sockets (Ubuntu 26.04), QEMU may connect only to
 sockets its profile names, and libvirt names none for the virtiofsd that devvm starts.
 There `create`, `start` and `reset` stop once and print the two commands that add one
-line for devvm's sockets to the profile every QEMU includes, for example:
+line for devvm's sockets to the profile every QEMU includes, in a file of its own for
+your pool, for example:
 
 ```
 sudo install -d -m 0755 /etc/apparmor.d/abstractions/libvirt-qemu.d
-echo '/var/lib/libvirt/images/devvm/*.sockets/*.sock rw,' | sudo tee /etc/apparmor.d/abstractions/libvirt-qemu.d/devvm
+echo '/var/lib/libvirt/images/devvm/*.sockets/*.sock rw,' | sudo tee /etc/apparmor.d/abstractions/libvirt-qemu.d/devvm-var-lib-libvirt-images-devvm
 ```
 
-The line lets QEMU use the sockets in your pool and nothing else; devvm runs no sudo
-itself.
+What the line allows: every QEMU on the host, of any VM, may connect to every socket
+of devvm's shared folders in that pool, as long as the socket's own permissions let it
+(devvm gives them only to QEMU's user). It allows nothing else. devvm runs no sudo
+itself. Where an administrator wrote a rule of their own that devvm does not recognise,
+`DEVVM_APPARMOR_CHECK=0` in `site.env` skips the check; a pool whose path holds spaces,
+quotes or characters such as `*`, `?`, `[`, `{`, `,` or `#` gets no printed rule.
 
 A VM made with an earlier devvm still has libvirt's virtiofsd, as root, and `start` and
 `reset` warn about its writable folders. Its next `devvm start` while it is off (or a

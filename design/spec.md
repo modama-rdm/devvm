@@ -543,15 +543,24 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   virtiofsd, nor fail; one line says so.
   It is resumable [fourth double review, 270]: first every snapshot is saved in
   `<pool>/<VM>.snapshots-before/` (the user's, `0700`; dumped with `--security-info`):
-  `N.xml` as it was, `N.new.xml` as it will be, and last `list` (number, 1 for the
-  current one, name; parents first). A folder without `list` is a save cut short and is
-  begun anew. With it, devvm removes the metadata of every listed snapshot libvirt still
-  has (`--metadata`, each checked), defines all again, and removes the folder only when
-  libvirt lists every one. A refusal says "Cannot start" or "Cannot reset", keeps the
-  folder, and names the snapshots libvirt lacks, each with its `virsh -c URI
-  snapshot-create VM --xmlfile N.xml --redefine [--current]` to take it back as it was;
-  the next `start` or `reset` carries on from the folder. `snapshot`, `snapshot -d` and
-  `destroy` take the shares lock; `destroy` removes the folder. A saved VM restores as it
+  `N.xml` as it was, `N.new.xml` as it will be, synced, and last `list` (number, 1 for
+  the current one, name; parents first), through `list.tmp`, synced and renamed. The
+  work files lie in `<pool>/<VM>.snapshots-work` (`0700`), not in `/tmp`. With the list,
+  devvm removes the metadata of every listed snapshot libvirt still has (`--metadata`,
+  each checked), defines all again, and removes the folder only when libvirt lists every
+  one. A refusal says "Cannot start" or "Cannot reset" (and for reset that the VM is
+  left off and not reverted), keeps the folder, and names the snapshots libvirt lacks,
+  each with its `virsh -c URI snapshot-create VM --xmlfile N.xml --redefine [--current]`
+  (shell-quoted) to take it back as it was; where libvirt refuses the same again, the
+  way on is to take them back, remove the folder and drop the refused snapshot with
+  `snapshot -d`. The next `start` carries on from the folder; `reset`, `snapshot`,
+  `snapshot -u` and `snapshot -d` refuse while it is there and name `stop`, `start`. A
+  folder without `list` (cut short, or left by an earlier devvm of this branch) is never
+  removed by devvm: every command refuses and names the way back, with names read from
+  the files. `snapshot`, `snapshot -d`, `destroy` (after its question) and the repair take
+  a lock per VM (`<pool>/<VM>.snapshots.lock`); `destroy` removes both folders, and
+  `create` removes those of an earlier VM of that name removed outside devvm, saying so.
+  [fifth double review] A saved VM restores as it
   was saved and is switched at a later start. [the principal's rule for behaviour
   changes with few users: "Let's just change the behavior", round 142, item 7]
 - **AppArmor:** where the kernel mediates unix sockets (`network_v9/af_unix` among
@@ -559,11 +568,19 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   capabilities`), QEMU may connect only to sockets its profile names, and libvirt's
   `virt-aa-helper` names none for a virtiofsd it did not start (11.3.0, 12.0.0, main):
   QEMU gets "Permission denied", and the kernel logs no denial. One line in the
-  abstraction every QEMU profile includes allows devvm's sockets and nothing else:
-  `/etc/apparmor.d/abstractions/libvirt-qemu.d/devvm` with `<pool>/*.sockets/*.sock rw,`
-  (`w` alone is not enough). devvm runs no sudo: `create` (before the download),
-  `start` and `reset` stop where the line is missing and print the two commands that
-  add it. Shown in a nested Ubuntu 26.04 VM (libvirt 12.0.0, kernel 7.0.0): QEMU connects
+  abstraction every QEMU profile includes allows devvm's sockets, in a file per pool
+  (`/etc/apparmor.d/abstractions/libvirt-qemu.d/devvm<pool path, / as ->`), so that
+  pools or users do not overwrite each other's: `<pool>/*.sockets/*.sock rw,` (`w`
+  alone is not enough). Its reach: every QEMU of the host may connect to every devvm
+  socket in that pool, as far as the socket's ACL lets it (only QEMU's user); built per
+  pool, per VM is the principal's to decide (fifth review). devvm runs no sudo: `create`
+  (before the download), `start` and `reset` stop where no file in that folder (nor
+  `local/abstractions/libvirt-qemu`) holds the line, compared without comments and
+  extra blanks and skipping the files AppArmor's include skips (dotfiles, `*~`,
+  `*.dpkg-*`, `*.rpmnew`, `*.rpmsave`), and print the two commands that add it; once
+  per command. A pool path with characters outside `A-Z a-z 0-9 / . _ + -` gets no
+  printed rule, but the advice to write one. `DEVVM_APPARMOR_CHECK=0` skips the check,
+  for a rule an administrator wrote otherwise. Shown in a nested Ubuntu 26.04 VM (libvirt 12.0.0, kernel 7.0.0): QEMU connects
   with the line, and without AppArmor for that domain, and `libvirt-qemu` connects
   outside QEMU. [the principal on #40, 2026-12-16, 268: "yes that sounds sensible. We
   can test that here, right?"; 274: "go on!"; a report to libvirt is drafted for the

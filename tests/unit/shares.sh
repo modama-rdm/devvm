@@ -414,22 +414,66 @@ test_apparmor_without_the_rule_is_said_with_the_rule() {
     mkdir -p "$SHARE_AA_FEATURES/network_v9"
     : > "$SHARE_AA_FEATURES/network_v9/af_unix"
     eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
-    virsh() { if [ "$1" = capabilities ]; then echo "<secmodel><model>apparmor</model></secmodel>"; else stub_virsh "$@"; fi; }
+    virsh() {
+        if [ "$1" = capabilities ]; then echo capabilities >> "$TMP/calls"; echo "<secmodel><model>apparmor</model></secmodel>"
+        else stub_virsh "$@"; fi
+    }
     assert_fails cmd_start
     assert_contains "$(cat "$TMP/out")" "Cannot serve the shared folders of $DEVVM_VM_NAME: AppArmor on this host lets QEMU connect only to"
-    assert_contains "$(cat "$TMP/out")" "    sudo install -d -m 0755 $SHARE_AA_DIR/abstractions/libvirt-qemu.d
-    echo '$(realpath "$DEVVM_POOL_DIR")/*.sockets/*.sock rw,' | sudo tee $SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"
+    local pool file d=$SHARE_AA_DIR/abstractions/libvirt-qemu.d
+    pool=$(realpath "$DEVVM_POOL_DIR")
+    file=$d/devvm$(tr '/' '-' <<< "$pool")
+    assert_contains "$(cat "$TMP/out")" "    sudo install -d -m 0755 $d
+    echo '$pool/*.sockets/*.sock rw,' | sudo tee $file"
+    # Its reach, said as it is (fifth review)
+    assert_contains "$(cat "$TMP/out")" "Every QEMU on this host may then connect to every socket of devvm in the pool"
+    # Once per command (fifth review)
+    assert_eq "$(grep -c '^capabilities' "$TMP/calls")" 1 "checks in one start"
     assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
     [ ! -e "$(share_dir)" ] || fail "made the socket folder"
-    # With the rule (as the message says to write it), it starts
-    mkdir -p "$SHARE_AA_DIR/abstractions/libvirt-qemu.d"
-    echo "$(realpath "$DEVVM_POOL_DIR")/*.sockets/*.sock rw," > "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"
+    # In a file AppArmor's include skips: still missing
+    mkdir -p "$d"
+    echo "$pool/*.sockets/*.sock rw," > "$d/.devvm"
+    echo "$pool/*.sockets/*.sock rw," > "$d/devvm.dpkg-old"
+    assert_fails cmd_start
+    # Written otherwise, with blanks and a comment: taken (fifth review)
+    printf '# for devvm\n  %s/*.sockets/*.sock   rw ,  # QEMU to the sockets\n' "$pool" > "$d/admin-rules"
+    SHARE_AA_DONE=''
+    cmd_start > /dev/null 2>&1 || fail "start with the admin's rule failed"
+    cmd_stop > /dev/null
+    rm "$d/admin-rules"
+    # With the rule as the message says to write it, it starts
+    echo "$pool/*.sockets/*.sock rw," > "$file"
+    SHARE_AA_DONE=''
     cmd_start > /dev/null 2>&1 || fail "start with the rule failed"
     cmd_stop > /dev/null
+    rm "$file"
+    # DEVVM_APPARMOR_CHECK=0: no check (fifth review)
+    SHARE_AA_DONE='' DEVVM_APPARMOR_CHECK=0
+    cmd_start > /dev/null 2>&1 || fail "start with the check off failed"
+    cmd_stop > /dev/null
+    DEVVM_APPARMOR_CHECK=1
     # A libvirt without AppArmor: no rule needed
-    rm "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm"
     virsh() { if [ "$1" = capabilities ]; then echo "<secmodel><model>selinux</model></secmodel>"; else stub_virsh "$@"; fi; }
+    SHARE_AA_DONE=''
     cmd_start > /dev/null 2>&1 || fail "start without AppArmor in libvirt failed"
+}
+
+# A pool path AppArmor would read as a pattern: no rule printed, the way on said
+test_apparmor_and_a_pool_path_with_pattern_characters() {
+    mkdir "$TMP/pool{1}"
+    . "$DEVVM"
+    fake_virtiofsd
+    DEVVM_POOL_DIR="$TMP/pool{1}"
+    stub_vm "shut off"
+    mkdir -p "$SHARE_AA_FEATURES/network_v9"
+    : > "$SHARE_AA_FEATURES/network_v9/af_unix"
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() { if [ "$1" = capabilities ]; then echo "<model>apparmor</model>"; else stub_virsh "$@"; fi; }
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "has characters that devvm does not"
+    assert_contains "$(cat "$TMP/out")" "set DEVVM_APPARMOR_CHECK=0 in"
+    assert_not_contains "$(cat "$TMP/out")" "sudo tee"
 }
 
 # A pool whose file system has no POSIX ACLs: said, nothing left running
@@ -610,13 +654,26 @@ test_a_snapshot_libvirt_refuses_is_said_with_the_way_back() {
     local dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
     assert_fails cmd_start
     assert_contains "$(cat "$TMP/out")" "Cannot start $DEVVM_VM_NAME: libvirt refused snapshot \"s1\" with devvm's sockets: error: XML error: stub refusal"
-    assert_contains "$(cat "$TMP/out")" "kept in $dir; the next $PROG start or reset tries again from there"
+    assert_contains "$(cat "$TMP/out")" "kept in $dir; the next $PROG start tries again from there"
+    # Where libvirt refuses the same again: the way to give the snapshot up
+    assert_contains "$(cat "$TMP/out")" "then drop the snapshot that was refused: $PROG -n $DEVVM_VM_NAME snapshot -d NAME"
     # The way back: only the one libvirt lacks, as it was, with its URI, current
-    assert_contains "$(cat "$TMP/out")" "    virsh -c qemu:///system snapshot-create $DEVVM_VM_NAME --xmlfile $dir/2.xml --redefine --current   # \"s1\""
+    assert_contains "$(cat "$TMP/out")" "    virsh -c qemu:///system snapshot-create $DEVVM_VM_NAME --xmlfile $dir/2.xml --redefine --current   # s1"
     assert_not_contains "$(cat "$TMP/out")" "$dir/1.xml"
     assert_eq "$(cut -f2- "$dir/list")" "0	clean
 1	s1" "the list"
+    [ ! -e "$dir/list.tmp" ] || fail "list.tmp is left"
     assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
+    # While the folder is there, reset and snapshot refuse and name stop and start
+    local c
+    local -a words
+    for c in "cmd_reset -y clean" "cmd_snapshot s2" "cmd_snapshot -u clean" "cmd_snapshot -d clean"; do
+        read -ra words <<< "$c"
+        assert_fails "${words[@]}"
+        assert_contains "$(cat "$TMP/out")" "devvm has not finished defining its snapshots again"
+        assert_contains "$(cat "$TMP/out")" "$PROG -n $DEVVM_VM_NAME stop, then $PROG -n $DEVVM_VM_NAME start carries it on."
+    done
+    [ ! -e "$TMP/snaps/s2.xml" ] || fail "a snapshot was taken while the repair is pending"
     # The next start carries on from the folder, once libvirt takes it
     unset -f virsh
     eval "$(declare -f stub_virsh | sed 's/^stub_virsh ()/virsh ()/')"
@@ -656,24 +713,89 @@ test_a_refused_delete_is_said_and_every_delete_is_of_metadata() {
 
 # Under reset the words say reset; a save cut short (no list) is begun anew; destroy
 # removes the folder
-test_reset_wording_a_cut_short_save_and_destroy() {
+test_reset_wording_a_folder_without_list_and_destroy() {
     . "$DEVVM"
     fake_virtiofsd
     stub_vm running old
-    mkdir -p "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before"
-    : > "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/1.xml"   # no list: nothing was removed
+    local dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
     eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
     virsh() {
         if [ "$1" = snapshot-create ] && grep -q '<name>s1</name>' "$4"; then echo "error: stub refusal" >&2; return 1; fi
         stub_virsh "$@"
     }
+    # A refusal under reset: reset's words, and the VM is said to be left off
     assert_fails cmd_reset -y clean
     assert_contains "$(cat "$TMP/out")" "Cannot reset $DEVVM_VM_NAME: libvirt refused snapshot \"s1\""
+    assert_contains "$(cat "$TMP/out")" "$DEVVM_VM_NAME is left off and not reverted."
     assert_not_contains "$(cat "$TMP/out")" "Cannot start"
-    [ -s "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/list" ] || fail "no list after the new save"
+    assert_eq "$(cat "$TMP/state")" "shut off" "the VM's state"
+    # A folder without a list, as an earlier devvm left one after removing metadata:
+    # never removed by devvm; start refuses with the names read from the files
+    rm "$dir/list"
+    unset -f virsh
+    eval "$(declare -f stub_virsh | sed 's/^stub_virsh ()/virsh ()/')"
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "$dir holds snapshots saved by devvm, but not the list"
+    assert_contains "$(cat "$TMP/out")" "--xmlfile $dir/2.xml --redefine   # s1"
+    assert_contains "$(cat "$TMP/out")" "then remove the folder (rm -r $dir) and run the command again."
+    [ -e "$dir/1.xml" ] || fail "devvm removed the folder without a list"
+    assert_not_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
+    # destroy removes it
     vm_is_agent_machine() { return 1; }
     cmd_destroy -y > /dev/null
-    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" ] || fail "destroy left the folder"
+    [ ! -e "$dir" ] || fail "destroy left the folder"
+}
+
+# Printed commands are quoted for a shell: a pool path with a space
+test_the_way_back_is_quoted() {
+    mkdir "$TMP/my pool"
+    . "$DEVVM"
+    fake_virtiofsd
+    DEVVM_POOL_DIR="$TMP/my pool"
+    stub_vm "shut off" old
+    mkdir -p "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before"
+    printf '1\t1\tmy snap\n' > "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/list"
+    out=$(shares_fix_way_back "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" 2>&1)
+    assert_contains "$out" "--xmlfile $(printf %q "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before/1.xml") --redefine --current   # my\\ snap"
+}
+
+# A mixed definition (one share served by devvm, one by libvirt): the switch keeps the mode
+# of devvm's own in the shares file, written through a new file
+test_the_switch_of_a_mixed_definition_keeps_the_shares_file() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    echo "devvm-m9 ro /elsewhere" > "$(shares_file)"
+    out=$(shares_fix start 2>&1) || fail "the switch failed: $out"
+    assert_eq "$(sort "$(shares_file)")" "devvm-m1 ro $TMP/data
+devvm-m9 ro /elsewhere
+devvm-ws rw $TMP/repo" "the shares file"
+    [ ! -e "$(shares_file).new" ] || fail "the new file is left"
+    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work" ] || fail "the work files are left"
+    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" ] || fail "the saved snapshots are left"
+}
+
+# reset checks the pool and AppArmor before it discards a saved state; create removes the
+# folders of an earlier VM of the name; destroy asks before it waits for the lock
+test_reset_checks_before_discarding_and_create_clears_stale_folders() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    has_managed_save() { return 0; }
+    chmod 0777 "$DEVVM_POOL_DIR"
+    assert_fails cmd_reset -y clean
+    assert_not_contains "$(cat "$TMP/calls")" "managedsave-remove"
+    chmod 0751 "$DEVVM_POOL_DIR"
+    # destroy: no answer, no lock file made
+    vm_is_agent_machine() { return 1; }
+    assert_fails cmd_destroy < /dev/null
+    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots.lock" ] || fail "destroy locked before its question"
+    # create: the folders of a VM of this name removed outside devvm
+    mkdir -p "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work"
+    stub_create_with_shares
+    out=$(cmd_create --no-wait 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "Removed $DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before: left by an earlier VM $DEVVM_VM_NAME, which no longer exists."
+    [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work" ] || fail "the work folder is left"
 }
 
 # A saved VM made before is restored as it was saved: libvirt's virtiofsd, with the warning
