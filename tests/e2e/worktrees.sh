@@ -40,7 +40,7 @@ test_linked_worktree_with_a_submodule() {
     git_q -c protocol.file.allow=always submodule add -q "$TMP/sub" sub
     mkdir .devvm
     printf '%s\n' "DEVVM_IMAGE=${E2E_IMAGE:-debian:13}" DEVVM_PACKAGES=git DEVVM_VCPUS=2 \
-        DEVVM_RAM_MB=2048 DEVVM_DISK_GB=8 > .devvm/config.env
+        DEVVM_RAM_MB=2048 DEVVM_DISK_GB=10 > .devvm/config.env
     git_q add -A
     git_q commit -q -m "submodule and definition"
     git_q worktree add -q -b task ../wt
