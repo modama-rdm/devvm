@@ -9,6 +9,7 @@
 
 need_libvirt_group() {
     id -nG | tr ' ' '\n' | grep -qx libvirt || skip "not in the libvirt group"
+    command -v setfacl > /dev/null || skip "no setfacl (package acl), a prerequisite of devvm"
 }
 
 # A running VM whose SSH runs the command in $TMP/vm; with ANSWER set, the VM answers

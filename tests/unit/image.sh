@@ -413,6 +413,7 @@ test_images_lists_the_names_and_checks_a_spec() {
 # The command, as werkstatt runs it: outside a repository, without a VM name
 test_images_as_a_command_outside_a_repository() {
     id -nG | tr ' ' '\n' | grep -qx libvirt || skip "not in the libvirt group"
+    command -v setfacl > /dev/null || skip "no setfacl (package acl), a prerequisite of devvm"
     cd /
     "$DEVVM" images rocky:9 > "$TMP/out" 2>&1 || fail "$(cat "$TMP/out")"
     assert_contains "$(cat "$TMP/out")" "rocky:9: family el"

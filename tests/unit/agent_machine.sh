@@ -64,7 +64,8 @@ libvirt_stub() {
     virt-install() { echo "unit test: the real virt-install was reached" >&2; exit 97; }
     qemu-img() { echo "unit test: the real qemu-img was reached" >&2; exit 97; }
     curl() { echo "unit test: a download was reached: $*" >&2; exit 97; }
-    export -f virsh id getent virt-install qemu-img curl
+    setfacl() { echo "unit test: the real setfacl was reached" >&2; exit 97; }
+    export -f virsh id getent virt-install qemu-img curl setfacl
     export TMP
 }
 mark_vm() { echo "$1" >> "$TMP/libvirt/vms"; echo '<agent-machine/>' > "$TMP/libvirt/$1.meta"; }

@@ -58,9 +58,10 @@ EOF
 stub_command_start() {
     virt-install() { :; }
     qemu-img() { :; }
+    setfacl() { :; }   # a prerequisite (N7), as the two above
     getent() { if [ "$*" = "group libvirt" ]; then echo "libvirt:x:120:"; else command getent "$@"; fi; }
     id() { if [ "${1:-}" = -nG ]; then echo "users libvirt"; else command id "$@"; fi; }
-    export -f virsh virt-install qemu-img getent id
+    export -f virsh virt-install qemu-img setfacl getent id
 }
 
 # The user's configuration reaches every connection of this run, as ~/.ssh/config does

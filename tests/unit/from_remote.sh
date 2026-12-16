@@ -654,6 +654,7 @@ test_a_checkout_that_uses_the_vm_reads_only_the_definition() {
 
 test_the_branch_vm_made_from_a_remote_is_not_addressed_by_the_checkout() {
     id -nG | tr ' ' '\n' | grep -qx libvirt || skip "not in the libvirt group"
+    command -v setfacl > /dev/null || skip "no setfacl (package acl), a prerequisite of devvm"
     store_definition
     echo "DEVVM_VM_NAME=$VM" > "$TMP/dot-config"
     mkdir .devvm
@@ -794,6 +795,7 @@ test_a_relative_mount_is_refused() {
 # The whole script, in a checkout whose .devvm/ prints a marker: create --from reads it not
 test_create_from_reads_no_file_of_the_current_folder() {
     id -nG | tr ' ' '\n' | grep -qx libvirt || skip "not in the libvirt group"
+    command -v setfacl > /dev/null || skip "no setfacl (package acl), a prerequisite of devvm"
     marked_checkout
     make_remote r
     out=$("$DEVVM" -n d3-unit-$RANDOM create --from "$TMP/r.git" --work $WORK < /dev/null 2>&1) && fail "created: $out"
