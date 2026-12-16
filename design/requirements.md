@@ -96,13 +96,17 @@ free to do all of that, while its mistakes must not hit the host [README].
   from, lets each be changed and asks to confirm, at a terminal; without one it takes
   and says them. The limits stay. [uellue-bot/devvm#22: the principal, 2026-12-07,
   "ask and confirm, like werkstatt does it now. I liked that."] A second exception:
-  further public keys that may log in to a machine (`DEVVM_SSH_EXTRA_PUBKEYS`, beside
+  further public keys that may log in to a machine (`DEVVM_SSH_EXTRA_PUBKEYS_FILE`, beside
   `DEVVM_SSH_PUBKEY_FILE`) come from `site.env` or the environment only, never from a
   project's `.devvm/` or a remote's stored definition, so that a project cannot open its
   machines, an agent machine above all, to a key of its choice. [modama-rdm/devvm#24,
   sk1p: "I copy (or let Claude copy) my own ssh pubkey, as I want to connect directly
   ... So if I could put my pubkey into the devvm config instead, that would work without
-  additional friction."; the principal, 2026-12-15: "171 yes, go ahead"] The same holds
+  additional friction."; the principal, 2026-12-15: "171 yes, go ahead"] They are given
+  as one file in the `authorized_keys` format, not as a list of paths, so that a path
+  may hold spaces. [item 215, the principal, 2026-12-16: "How does that work with paths
+  that contain whitespace? Should be given an example to users since not obvious to
+  everyone", and "in a file sounds clean and reusable"] The same holds
   for `DEVVM_SSH_PUBKEY_FILE`, the main key, which a project could otherwise swap for
   another key file on the host. [uellue-bot/devvm#41, found in the review of
   modama-rdm/devvm#24; the principal, 2026-12-15: "175 yes file it"]

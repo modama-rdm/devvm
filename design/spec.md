@@ -98,7 +98,7 @@ nor from the environment. Its one use is in the question of `create --from`. The
 of that question are kept in `~/.config/devvm/trusted-definitions`, beside `site.env`.
 
 Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPUS`,
-`RAM_MB`, `DISK_GB`, `POOL_DIR`, `SSH_PUBKEY_FILE` and `SSH_EXTRA_PUBKEYS` (both site
+`RAM_MB`, `DISK_GB`, `POOL_DIR`, `SSH_PUBKEY_FILE` and `SSH_EXTRA_PUBKEYS_FILE` (both site
 and environment only, see "cloud-init"), `LIBVIRT_URI`, `NETWORK`,
 `IMAGE_*`, `PACKAGES`, `VM_USER` (`dev`), `SHARE_WORKSPACE` (1), `WORKSPACE_ROOT`
 (`/workspaces`), `VM_REPO`, `MOUNTS`, `CLAUDE_TOKEN_FILE`, `TEST_COMMAND`. See
@@ -385,12 +385,19 @@ decision its source; the principal's answers 74 and 76 there]
   since system ids exist in the image), groups `sudo` (on el `wheel`), `docker`, `adm`, passwordless
   `sudo`, and the public key. `adm` lets it read the cloud-init log. [c3df199, df5847c;
   `wheel`: Werkstatt's change `distros`, decision 9]
-- After the public key, the keys of `DEVVM_SSH_EXTRA_PUBKEYS`, in the same
+- After the public key, the keys of the file `DEVVM_SSH_EXTRA_PUBKEYS_FILE`, in the same
   `ssh_authorized_keys`, for VMs and containers alike (both render the same template).
   [modama-rdm/devvm#24]
-  - The setting: absolute paths of public key files, separated by whitespace, newlines
-    included; files, as `DEVVM_SSH_PUBKEY_FILE` is one, rather than key lines in a
-    variable. Both settings are taken from the environment if exported there, else from
+  - The setting: the absolute path of one file in OpenSSH's `authorized_keys` format
+    (`sshd(8)`, "AUTHORIZED_KEYS FILE FORMAT"), without options; a file, as
+    `DEVVM_SSH_PUBKEY_FILE` is one, rather than key lines in a variable, and one file
+    rather than a list of paths separated by whitespace, so that a path may hold spaces
+    and the file can be reused. Empty means no further keys. [item 215, the principal,
+    2026-12-16: "How does that work with paths that contain whitespace? Should be given
+    an example to users since not obvious to everyone", and "in a file sounds clean and
+    reusable"] The list's name `DEVVM_SSH_EXTRA_PUBKEYS` was never released; where it
+    is set, `create` says in one line that it is now `DEVVM_SSH_EXTRA_PUBKEYS_FILE` and
+    does not use it. Both settings are taken from the environment if exported there, else from
     `site.env` (`site_value`); a value from a project's `config.env` or a stored
     definition is not used, and `create` says so in one line per setting naming the
     file. Read-only once read, like the other lines of the site. For
@@ -403,8 +410,9 @@ decision its source; the principal's answers 74 and 76 there]
     character or DEL (it would make the user-data invalid YAML, and cloud-init would
     make no user), a line that is not one key as `ssh-keygen` writes it (type, key,
     comment; `ssh-keygen -l` must take it), which also refuses `authorized_keys` options
-    such as `command=` in front, and a file without a key. Empty lines and lines
-    starting with `#` are skipped. The message names the file, the line number and where
+    such as `command=` in front, and a file without a key. As `sshd` does, lines that
+    are blank (spaces and tabs only) or start with `#` after spaces and tabs are
+    skipped. [item 215] The message names the file, the line number and where
     the setting is set, never the line itself. `render` fails where the keys cannot be
     read, and no user-data is written then. [review of the branch, 2026-12-15]
   - `create` lists each further key by its fingerprint and comment, beside the shares
@@ -1481,7 +1489,7 @@ Things the sources do not settle; the answers belong here once decided.
     next `start` (its disk data is gone). Telling it apart from one the repair removed
     needs a record of the removals, which a folder of an earlier devvm of this branch
     lacks; left as it is for now (sixth double review). Wanted?
-14. `DEVVM_SSH_EXTRA_PUBKEYS` (modama-rdm/devvm#24), on a lean: `status` does not show the
+14. `DEVVM_SSH_EXTRA_PUBKEYS_FILE` (modama-rdm/devvm#24), on a lean: `status` does not show the
     further keys (it would need a record of them per machine); `create` lists them. An
     agent machine gets them too, as it gets `DEVVM_SSH_PUBKEY_FILE`'s key: the setting is
     the site's own. Lines with `authorized_keys` options are refused rather than passed on.

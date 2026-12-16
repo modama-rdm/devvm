@@ -242,11 +242,11 @@ virsh metadata $VM --uri https://devvm.invalid/1 --key devvm --live --config --s
 # (modama-rdm/devvm#24); create says that it ignored the line
 test_the_stored_definition_of_an_agent_machine_cannot_add_login_keys() {
     ssh-keygen -q -t ed25519 -N '' -C stranger -f "$TMP/stranger"
-    agent_child "DEVVM_SSH_EXTRA_PUBKEYS=$TMP/stranger.pub"
-    assert_eq "$DEVVM_SSH_EXTRA_PUBKEYS" ""
+    agent_child "DEVVM_SSH_EXTRA_PUBKEYS_FILE=$TMP/stranger.pub"
+    assert_eq "$DEVVM_SSH_EXTRA_PUBKEYS_FILE" ""
     assert_not_contains "$(render "$ROOT/cloud-init/user-data.tmpl")" stranger
     out=$(cmd_create 2>&1) || fail "create failed: $out"
-    assert_contains "$out" "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS from $TMP/pool/$VM.definition/.devvm/config.env"
+    assert_contains "$out" "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS_FILE from $TMP/pool/$VM.definition/.devvm/config.env"
     assert_not_contains "$out" "lets log in as well"
 }
 

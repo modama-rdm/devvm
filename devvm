@@ -1049,7 +1049,7 @@ unset enrol_name enrol_site enrol_from
 # definition from a remote included, names none. create says that it ignored such a line
 # (LOGIN_KEYS_IGNORED). Without site.env only usage runs (NO_COMMAND).
 LOGIN_KEYS_IGNORED=''
-for key_name in DEVVM_SSH_PUBKEY_FILE DEVVM_SSH_EXTRA_PUBKEYS; do
+for key_name in DEVVM_SSH_PUBKEY_FILE DEVVM_SSH_EXTRA_PUBKEYS_FILE; do
     if grep -q "^declare -x $key_name=" <<< "$saved_env" || [ ! -f "$SITE_ENV" ]; then continue; fi
     key_site=$(site_value "$key_name" '')
     [ "${!key_name-}" = "$key_site" ] ||
@@ -1069,7 +1069,7 @@ SITE_CLAUDE_TOKEN_FILE=$(site_value DEVVM_CLAUDE_TOKEN_FILE '')
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     # shellcheck disable=SC2034  # DEVVM_ENROL_*: read by name in setup_dev_agent
     readonly DEVVM_SSH_FORWARD_AGENT DEVVM_AGENT_ACCOUNT DEVVM_AGENT_DEFAULT SITE_CLAUDE_TOKEN_FILE ENROL_IGNORED \
-        DEVVM_SSH_PUBKEY_FILE DEVVM_SSH_EXTRA_PUBKEYS LOGIN_KEYS_IGNORED \
+        DEVVM_SSH_PUBKEY_FILE DEVVM_SSH_EXTRA_PUBKEYS_FILE LOGIN_KEYS_IGNORED \
         DEVVM_ENROL_REMOTE DEVVM_ENROL_COMMIT DEVVM_ENROL_SCRIPT DEVVM_ENROL_PARAMS
 fi
 if [ -n "$REPO_ROOT" ]; then
@@ -1976,8 +1976,9 @@ render() {
 # The keys of one public key file, one per line, for the setting NAME (modama-rdm/devvm#24,
 # uellue-bot/devvm#41). The file is read as the user, must be a regular file of at most
 # 64 KiB (a FIFO would block, /dev/zero never end) and hold public keys only, one per
-# line as ssh-keygen writes them (type, key, comment); empty lines and lines starting
-# with # are skipped. A private key, a line with a control character (it would break the
+# line as ssh-keygen writes them (type, key, comment); as sshd does in authorized_keys,
+# lines that are blank (spaces and tabs only) or start with # after spaces and tabs are
+# skipped (item 215). A private key, a line with a control character (it would break the
 # user-data's YAML, and cloud-init would make no user), a line ssh-keygen does not take
 # as a key, or one with authorized_keys options in front is refused, naming the file and
 # line but not printing the line.
@@ -1986,7 +1987,7 @@ pubkey_file() {   # NAME FILE
     where="in $name (set in $(key_origin "$name"))"
     case $f in
         /*) ;;
-        *) echo "$name takes absolute paths of public key files, not: $(vm_text "$(fit "$f")") (set in $(key_origin "$name"))" >&2; return 1 ;;
+        *) echo "$name takes the absolute path of a public key file, not: $(vm_text "$(fit "$f")") (set in $(key_origin "$name"))" >&2; return 1 ;;
     esac
     if ! as_user test -f "$f"; then
         if as_user test -e "$f"; then echo "$f is not a regular file, $where" >&2
@@ -2005,7 +2006,7 @@ pubkey_file() {   # NAME FILE
     fi
     while IFS= read -r line; do
         i=$((i + 1))
-        case $line in ""|"#"*) continue ;; esac
+        [[ ! $line =~ ^[[:blank:]]*(#|$) ]] || continue
         if [[ $line == *[[:cntrl:]]* || $line == *$'\177'* ]]; then
             echo "$f, line $i, holds a control character, $where" >&2
             return 1
@@ -2022,26 +2023,28 @@ pubkey_file() {   # NAME FILE
 }
 
 # The keys that may log in, read once: LOGIN_KEYS[0] the first key of
-# DEVVM_SSH_PUBKEY_FILE, then every key of the files of DEVVM_SSH_EXTRA_PUBKEYS (paths
-# separated by whitespace, newlines included); LOGIN_KEY_FROM the file of each.
+# DEVVM_SSH_PUBKEY_FILE, then every key of the file DEVVM_SSH_EXTRA_PUBKEYS_FILE (one
+# file in the authorized_keys format, so that a path may hold spaces: item 215);
+# LOGIN_KEY_FROM the file of each.
 LOGIN_KEYS=() LOGIN_KEY_FROM=() LOGIN_KEYS_READ=''
 read_login_keys() {
     [ -z "$LOGIN_KEYS_READ" ] || return 0
-    local keys=() key_files=() files=() f out line
+    local keys=() key_files=() f=$DEVVM_SSH_EXTRA_PUBKEYS_FILE out line
     out=$(pubkey_file DEVVM_SSH_PUBKEY_FILE "$DEVVM_SSH_PUBKEY_FILE") || return 1
     keys+=("${out%%$'\n'*}") key_files+=("$DEVVM_SSH_PUBKEY_FILE")
-    read -ra files -d '' <<< "$DEVVM_SSH_EXTRA_PUBKEYS" || true
-    for f in "${files[@]}"; do
-        out=$(pubkey_file DEVVM_SSH_EXTRA_PUBKEYS "$f") || return 1
+    if [ -n "$f" ]; then
+        out=$(pubkey_file DEVVM_SSH_EXTRA_PUBKEYS_FILE "$f") || return 1
         while IFS= read -r line; do keys+=("$line") key_files+=("$f"); done <<< "$out"
-    done
+    fi
     LOGIN_KEYS=("${keys[@]}") LOGIN_KEY_FROM=("${key_files[@]}") LOGIN_KEYS_READ=1
 }
 
 # Before anything is made: the keys can be read and are public keys; a line of a
-# project's file was ignored
+# project's file was ignored; the setting's earlier, unreleased name is not used (item 215)
 check_login_keys() {
     [ -z "$LOGIN_KEYS_IGNORED" ] || printf '%s' "$LOGIN_KEYS_IGNORED" >&2
+    [ -z "${DEVVM_SSH_EXTRA_PUBKEYS-}" ] ||
+        echo "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS: it is now DEVVM_SSH_EXTRA_PUBKEYS_FILE, the path of one file of keys (see README)" >&2
     read_login_keys || { echo "Nothing was made." >&2; exit 1; }
 }
 
