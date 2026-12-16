@@ -68,6 +68,10 @@ EOF
     git_q commit -q -m hello
     git -C "$ROOT" archive "$OLD_DEVVM" | tar -x -C "$TMP/old"
     ! sudo -n true 2> /dev/null || sudo_ok=1
+    # QEMU's user (Debian, Ubuntu: libvirt-qemu; Rocky: qemu), and the pool as it was
+    local qu=libvirt-qemu pool_before
+    getent passwd libvirt-qemu > /dev/null || qu=qemu
+    pool_before=$(getfacl -p "$pool" 2> /dev/null; stat -c %a "$pool")
 
     key_to_agent
     # shellcheck disable=SC2064  # expanded now
@@ -105,19 +109,19 @@ EOF
     assert_contains "$out" " $(id -un)"
     out=$(getfacl -p "$sockdir/devvm-ws.sock" 2> /dev/null)
     assert_contains "$out" "user::rwx"
-    assert_contains "$out" "user:libvirt-qemu:rw-"
+    assert_contains "$out" "user:$qu:rw-"
     assert_contains "$out" "other::---"
     out=$(getfacl -p "$sockdir" 2> /dev/null)
-    assert_contains "$out" "user:libvirt-qemu:--x"
+    assert_contains "$out" "user:$qu:--x"
     assert_contains "$out" "other::---"
     # Who reaches the socket: QEMU's user can open it but not list the folder; another
     # user cannot reach it; the pool itself is as it was
     if [ -n "$sudo_ok" ]; then
-        sudo -n -u libvirt-qemu test -S "$sockdir/devvm-ws.sock" || fail "libvirt-qemu cannot reach the socket"
-        if sudo -n -u libvirt-qemu ls "$sockdir" > /dev/null 2>&1; then fail "libvirt-qemu can list $sockdir"; fi
+        sudo -n -u "$qu" test -S "$sockdir/devvm-ws.sock" || fail "$qu cannot reach the socket"
+        if sudo -n -u "$qu" ls "$sockdir" > /dev/null 2>&1; then fail "$qu can list $sockdir"; fi
         if sudo -n -u nobody test -e "$sockdir/devvm-ws.sock"; then fail "user nobody reaches the socket"; fi
     fi
-    assert_not_contains "$(getfacl -p "$pool" 2> /dev/null)" "libvirt-qemu"
+    assert_eq "$(getfacl -p "$pool" 2> /dev/null; stat -c %a "$pool")" "$pool_before" "the pool's ACL and mode"
     [ ! -e "/run/user/$uid/devvm" ] || fail "something of devvm in /run/user/$uid"
     out=$("$DEVVM" status)
     assert_contains "$out" "Share:      $TMP/repo (writable), served as you, running (pid "
