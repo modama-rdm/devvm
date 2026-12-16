@@ -192,8 +192,8 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
    and for shares `memoryBacking` memfd/shared plus one virtiofs filesystem per share.
    Where devvm serves the shares itself (see "Shared folders served as the user"), each
-   filesystem names devvm's socket (`source.socket`, no `accessmode`, no `readonly`:
-   virtiofsd enforces that), the line after the list of shares is "serves them as you
+   filesystem names devvm's socket (`source.socket`, no `accessmode`; `readonly`, which
+   virtiofsd enforces with `--readonly`), the line after the list of shares is "serves them as you
    (virtiofsd VERSION, N processes)", the shares file is written and the virtiofsd
    started before `virt-install`, and a failed `create` ends them and removes the file.
    Elsewhere, right after the list of shares, a writable one gets a warning (N10): "Warning: root
@@ -482,9 +482,19 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   logouts"), and a running VM would lose its shared folders; logind keeps the session's
   processes where `KillUserProcesses=no`, the default of Debian, Ubuntu and Rocky.
   devvm finds a process again by virtiofsd's own pid file `SOCKET.pid`, which virtiofsd
-  keeps locked (`flock`) while it runs: a pid file without the lock counts for nothing,
-  and only a process whose command line names `--socket-path=SOCKET` is signalled
-  (SIGTERM, SIGKILL after 5 s).
+  keeps locked (`flock`) while it runs: a pid file without the lock counts for nothing.
+  virtiofsd is two processes, the pid file's one (the leader of the process group that
+  `setsid` makes) and its sandboxed child, which serves the VM and holds the lock too;
+  devvm signals the group, only where a member's command line names
+  `--socket-path=SOCKET` (SIGTERM and SIGCONT, SIGKILL after 5 s), and `status` reports
+  any stopped member. virtiofsd is started without devvm's open files, which it would
+  otherwise hold for the VM's life (create's lock among them). [review of the branch by
+  two agents, 2026-12-16]
+- **One devvm at a time** starts or stops shares (`flock` on `<pool>/shares.lock`):
+  `start` and `reset` take it before they read the VM's state and give it up once QEMU
+  has started, so that a second start of the same VM finds it running instead of ending
+  the virtiofsd its QEMU uses, and one VM's stop cannot take the runtime directory's ACL
+  from another's start. `reset` checks the runtime directory before it stops the VM.
 - **The socket:** `/run/user/UID/devvm/VM/TAG.sock` (shorter than 108 bytes, else
   `create` refuses the VM name). `/run/user/UID` is logind's, `0700`: no other user can
   make a path there first. devvm makes `devvm/` and `devvm/VM/` `0700`, refuses either
@@ -510,7 +520,9 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
 - **Older VMs:** a VM whose definition names folders (`<source dir>`) is switched by
   `start` while it is shut off, and by `reset`: the definition and the domain XML of
   each snapshot (`virsh snapshot-create --redefine`, the current one with `--current`)
-  then name the sockets, so that a reset to "clean" does not bring back libvirt's
+  then name the sockets (`accessmode` and `<binary>` go; `<readonly/>` stays, as libvirt
+  11.3.0 refuses the redefine without it: "Target filesystem access mode does not match
+  source", probe of 2026-12-16), so that a reset to "clean" does not bring back libvirt's
   virtiofsd; one line says so, and a snapshot that could not be changed is named with
   `snapshot -u` as the way out. A saved VM restores as it was saved and is switched at a
   later start. [the principal's rule for behaviour changes with few users: "Let's just
@@ -1308,6 +1320,15 @@ Things the sources do not settle; the answers belong here once decided.
     QEMU on the host search on `/run/user/UID` while a VM with shares runs, so a QEMU
     process reaches what others may open there: on the test host (2026-12-16) the
     session bus socket (`0666`; D-Bus authenticates the uid and refuses another), and
-    files of systemd and Podman that others may read (unit files of transient scopes).
-    Taken for now; a socket folder outside the runtime directory would need its own
-    protection against other users.
+    files of systemd and Podman that others may read (unit files of transient scopes,
+    with command lines). On a desktop, PipeWire's socket (`pipewire-0`, `0666`) would be
+    reachable too (review; not tried), and the runtime directory shows mode `710`, which
+    some programs may check (review: Qt, from memory; not tried). The ACL stays until
+    the last VM with shares stops through devvm (a guest's own poweroff leaves it until
+    the next devvm command). Taken for now; a socket folder outside the runtime
+    directory (e.g. under the pool) would need its own protection against other users:
+    the principal's choice. Also not tried: after a logout without linger the runtime
+    directory is gone while virtiofsd serves on, and `status` then calls a working share
+    not running; hosts that restrict unprivileged user namespaces (Ubuntu's
+    `kernel.apparmor_restrict_unprivileged_userns`), where virtiofsd's default sandbox
+    may not start.

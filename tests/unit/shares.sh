@@ -31,8 +31,12 @@ fcntl.flock(pidfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
 pidfile.write(str(os.getpid())); pidfile.flush()
 s = socket.socket(socket.AF_UNIX); s.bind(sock); s.listen(1)
 os.chmod(sock, 0o700)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
 print("Waiting for vhost-user socket connection...", file=sys.stderr, flush=True)
+# As virtiofsd's sandbox: a child that serves, with the socket and the pid file's lock
+if os.fork() == 0:
+    with open(os.path.join(os.environ["FAKE_VFS_LOG"], "vfs-child"), "a") as f:
+        f.write(str(os.getpid()) + "\n")
 time.sleep(60)
 EOF
     chmod +x "$TMP/bin/virtiofsd"
@@ -205,6 +209,20 @@ test_a_share_is_served_as_the_user_and_ended() {
 setfacl -b -- $TMP/run" "the last calls of setfacl"
 }
 
+# virtiofsd holds none of devvm's open files: with create's lock, a second create of the
+# name would say another runs, for the VM's life (second review, finding 1)
+test_virtiofsd_holds_no_file_of_devvm() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    : > "$TMP/some.lock"
+    exec {held}< "$TMP/some.lock"
+    flock "$held"
+    shares_start
+    exec {held}<&-
+    flock -n "$TMP/some.lock" true || fail "a virtiofsd holds devvm's lock"
+}
+
 # A stale pid file (virtiofsd ended, the lock is gone) and a pid file whose pid is
 # another process: neither counts as running, and the other process is not killed
 test_a_stale_pid_file_counts_for_nothing() {
@@ -329,7 +347,12 @@ devvm-m1 ro $TMP/data"
     assert_contains "$xml" "<source socket='$(share_socket devvm-m1)'/>"
     assert_not_contains "$xml" "accessmode"
     assert_not_contains "$xml" "<binary"
-    assert_not_contains "$xml" "<readonly/>"   # virtiofsd --readonly, from the shares file
+    # Kept, or libvirt refuses to redefine the snapshots (second review, finding 3); and
+    # virtiofsd gets --readonly, from the shares file
+    assert_contains "$xml" "<source socket='$(share_socket devvm-m1)'/>
+      <target dir='devvm-m1'/>
+      <readonly/>"
+    assert_eq "$(grep -c '<readonly/>' <<< "$xml")" 1 "read-only shares in the definition"
     assert_not_contains "$xml" "source dir"
     # Each snapshot, the current one kept current
     assert_contains "$(cat "$TMP/snap-clean")" "<source socket='$(share_socket devvm-ws)'/>"
@@ -366,7 +389,7 @@ test_status_of_shares_that_are_not_running() {
     . "$DEVVM"
     fake_virtiofsd
     stub_vm running
-    assert_contains "$(share_status_lines)" "Share:      $TMP/repo (writable), served as you, but its virtiofsd is not running: the VM cannot reach the folder; $PROG stop, then $PROG start"
+    assert_contains "$(share_status_lines)" "Share:      $TMP/repo (writable), served as you, but its virtiofsd is not running: the VM cannot reach the folder; $PROG stop (where that hangs: virsh destroy $DEVVM_VM_NAME), then $PROG start"
     echo "shut off" > "$TMP/state"
     assert_contains "$(share_status_lines)" "Share:      $TMP/data (read-only), served as you while the VM runs"
     # A stopped virtiofsd: the VM's access waits
@@ -377,7 +400,82 @@ test_status_of_shares_that_are_not_running() {
     sleep 0.2
     out=$(share_status_lines)
     kill -CONT "$pid"
-    assert_contains "$out" "its virtiofsd (pid $pid) is stopped, and the VM waits on the folder: kill -CONT $pid"
+    assert_contains "$out" "its virtiofsd (pid $pid) is stopped, and the VM waits on the folder: kill -CONT -- -$pid"
+}
+
+# virtiofsd's sandboxed child serves and holds the lock too: stopped, status names it;
+# killed parent, the child still counts; shares_stop ends both (review, finding 1)
+test_the_child_that_serves_is_watched_and_ended_too() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    shares_start
+    local sock pid child
+    sock=$(share_socket devvm-ws)
+    pid=$(share_pid "$sock")
+    child=$(pgrep -P "$pid") || fail "no child of $pid"
+    kill -STOP "$child"
+    sleep 0.2
+    assert_contains "$(share_status_lines)" "its virtiofsd (pid $child) is stopped, and the VM waits on the folder: kill -CONT -- -$pid"
+    kill -TERM "$pid"
+    sleep 0.3
+    share_pid "$sock" > /dev/null || fail "the stopped child holds the lock, but does not count"
+    shares_stop
+    if kill -0 "$child" 2> /dev/null; then fail "the stopped child $child is left"; fi
+    [ ! -e "$TMP/run/devvm" ] || fail "left: $(ls -R "$TMP/run")"
+}
+
+# A second start of the same VM waits for the first, then finds it running, and leaves its
+# virtiofsd alone (review, finding 3)
+test_a_second_start_waits_and_leaves_the_first_ones_virtiofsd() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    local f=$DEVVM_POOL_DIR/shares.lock pid
+    touch "$f"
+    exec {held}< "$f"
+    flock "$held"
+    # Without the test's copy of the lock, which would hold it for the second start too
+    ( exec {held}<&-; cmd_start > "$TMP/second.log" 2>&1 ) &
+    local second=$!
+    sleep 0.5
+    assert_contains "$(cat "$TMP/second.log")" "Waiting for another devvm that starts or stops shared folders"
+    # The first start, meanwhile, which holds the lock
+    SHARES_LOCK_FD=$held
+    shares_start
+    pid=$(share_pid "$(share_socket devvm-ws)")
+    echo running > "$TMP/state"
+    shares_unlock
+    wait "$second" || fail "the second start failed: $(cat "$TMP/second.log")"
+    assert_contains "$(cat "$TMP/second.log")" "is already running"
+    kill -0 "$pid" 2> /dev/null || fail "the second start ended the first one's virtiofsd"
+}
+
+# reset without the runtime directory refuses before it stops the VM (review, finding 5)
+test_reset_without_a_runtime_directory_leaves_the_vm_running() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    rmdir "$TMP/run"
+    assert_fails cmd_reset -y
+    assert_contains "$(cat "$TMP/out")" "is not $USER_NAME's runtime"
+    assert_eq "$(cat "$TMP/state")" running "the VM's state"
+    assert_not_contains "$(cat "$TMP/calls")" destroy
+}
+
+# create_cleanup ends the shares also on the early return of an agent machine's branch
+# (review, finding 4; an agent machine shares no folder today)
+test_create_cleanup_ends_the_shares_first() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    shares_start
+    virsh() { return 1; }   # no VM
+    remove_unmarked_vm() { :; }
+    CREATE_SHARES=1 MARK_PENDING=1 CREATE_DEFINED=1
+    create_cleanup
+    [ ! -e "$(shares_file)" ] || fail "the shares file is left"
+    [ ! -e "$TMP/run/devvm" ] || fail "left: $(ls -R "$TMP/run")"
 }
 
 test_destroy_ends_the_shares_and_removes_the_shares_file() {
@@ -422,7 +520,7 @@ test_create_serves_the_shares_as_the_user() {
   serves them as you (virtiofsd 1.13.2, 2 processes)"
     assert_not_contains "$out" "Warning"
     assert_contains "$(cat "$TMP/vi-args")" "type=mount,driver.type=virtiofs,source.socket=$(share_socket devvm-ws),target.dir=devvm-ws"
-    assert_contains "$(cat "$TMP/vi-args")" "source.socket=$(share_socket devvm-m1),target.dir=devvm-m1"
+    assert_contains "$(cat "$TMP/vi-args")" "source.socket=$(share_socket devvm-m1),target.dir=devvm-m1,readonly=yes"
     assert_not_contains "$(cat "$TMP/vi-args")" "source.dir"
     assert_eq "$(cat "$(shares_file)")" "devvm-ws rw $TMP/repo
 devvm-m1 ro $TMP/data"
