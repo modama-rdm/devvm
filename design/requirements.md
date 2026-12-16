@@ -242,7 +242,10 @@ free to do all of that, while its mistakes must not hit the host [README].
   message and abort", whose remedy is to "remove the setting or fix the path", at
   `create` and before libvirt starts or reverts the VM. [4ba05da, b9afb11, S]
 - **N7 Few dependencies**: bash, git, libvirt, `virt-install`, `qemu-img`, and
-  `virtiofsd` for shares; for `cp` (F14), GNU `tar`, `cp` and `find` on the host and
+  `virtiofsd` for shares; `setfacl` (the package `acl` of Debian, Ubuntu and Rocky), with
+  which devvm gives QEMU's user the sockets of the shares it serves (N10) [the principal
+  on uellue-bot/devvm#40, 2026-12-16, on a draft that names it: "LOVE IT! Please build
+  like this."]; for `cp` (F14), GNU `tar`, `cp` and `find` on the host and
   `tar` and `cp` in the VM, in the base system of every family of the set; `stdbuf` of GNU coreutils for
   the enrolment's output (uellue-bot/werkstatt#46). The tests are plain bash;
   `shellcheck` and `python3-yaml` are optional. The private-data check of the
@@ -280,14 +283,24 @@ free to do all of that, while its mistakes must not hit the host [README].
   `start` warns about a machine made with one earlier. A tool that cannot be asked
   (`docker info` or `podman info` fails) counts as one that does not map, and the
   messages say so.
-  **Open for libvirt VMs:** libvirt runs virtiofsd as root under `qemu:///system`, and
-  no released libvirt can map the ids of a share for it (virtiofsd refuses `--uid-map`
-  as root; libvirt passes no `--translate-uid`), so root in a VM can leave a setuid-root
-  program in a writable shared folder, the default shared checkout included. Until
-  devvm runs virtiofsd itself, unprivileged, as the host user (the later fix), `create`,
+  **libvirt VMs:** libvirt runs virtiofsd as root under `qemu:///system`, and no
+  released libvirt can map the ids of a share for it (virtiofsd refuses `--uid-map` as
+  root; libvirt passes no `--translate-uid`), so root in a VM could leave a setuid-root
+  program or a device node in a writable shared folder, the default shared checkout
+  included. devvm therefore runs one virtiofsd per shared folder itself, as the host
+  user, with the guest's ids squashed to the user's (`--translate-uid`), and libvirt
+  connects the VM to its socket: files root in the VM writes are the user's, device
+  nodes and changes to root's files are refused (spec.md, "Shared folders served as the
+  user") [the principal on uellue-bot/devvm#40, 2026-12-16, on the draft from the user's
+  side: "LOVE IT! Please build like this."; probes P-13 to P-18 of the research note
+  `design/research/shared-folders.md`, branch `share-research`]. Where devvm cannot
+  (virtiofsd before 1.13, as on Ubuntu 22.04 and 24.04; devvm run as root), and for a
+  VM made before it did until its next start while it is off, `create`,
   `start` and `reset` warn when a VM on `qemu:///system` has a writable shared folder,
   once per command, naming the folders and that `DEVVM_SHARE_WORKSPACE=0` or read-only
-  folders avoid it (a session libvirt runs virtiofsd as the user). A read-only share
+  folders avoid it (a session libvirt runs virtiofsd as the user) [the principal on
+  uellue-bot/devvm#40, 2026-12-15: "as a fallback we just warn about the setuid
+  issue"]. A read-only share
   holds against root in the VM, also after a remount read-write in the VM (virtiofsd
   `--readonly`; e2e test). A request to libvirt to map the ids is to be filed (the
   principal posts it). [probe of 2026-12-15: in a VM of `devvm create --no-agent`, root made
@@ -358,9 +371,14 @@ From the owner, in the sessions [S]:
 - With a shared checkout, the VM protects the host system, not the shared files:
   `git clean -fdx` in the VM acts on the host checkout. [README]
 - The share supports no POSIX ACLs or `chattr`; volumes cover that. [c3df199]
-- Root in a libvirt VM can leave a setuid-root program in a writable shared folder;
-  `create` and `start` warn (N10). Accepted until devvm runs virtiofsd unprivileged.
-  [the principal, 2026-12-15: "167 c then b"]
+- Where virtiofsd is older than 1.13 (Ubuntu 22.04, 24.04) or devvm runs as root, root
+  in a libvirt VM can leave a setuid-root program or a device node in a writable shared
+  folder; `create` and `start` warn (N10). [the principal, 2026-12-15: "167 c then b";
+  on uellue-bot/devvm#40: "as a fallback we just warn about the setuid issue"]
+- A libvirt VM with a shared folder starts only through devvm (`start`, `reset`,
+  `create`): libvirt alone (`virsh start`, autostart) finds no virtiofsd at its socket
+  and refuses. [uellue-bot/devvm#40, the draft the principal approved: "devvm start is
+  the way"]
 - Mounts are fixed when the VM is created. [README]
 - `devvm ssh CMD` is plain `ssh` apart from its directory: no login shell, arguments
   re-parsed; arguments that begin with an option are first checked with `ssh -G`, and

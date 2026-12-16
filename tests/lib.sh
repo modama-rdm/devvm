@@ -119,6 +119,10 @@ EOF
     # shellcheck disable=SC2317  # called by devvm
     docker() { return 127; }
     export -f podman docker
+    # Nor the host's virtiofsd or runtime directory: devvm, sourced, serves no share itself
+    # (tests/unit/shares.sh asks again, with a fake virtiofsd), and its sockets would go here
+    OWN_VIRTIOFSD=no
+    SHARE_RUN_BASE=$TMP/run
     cd "$TMP/repo"
     git_q init -q -b main
     git_q commit -q --allow-empty -m init

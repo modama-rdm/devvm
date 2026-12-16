@@ -300,19 +300,22 @@ test_create_says_what_it_shares_before_it_creates() {
     fi
 }
 
-# N10: libvirt runs virtiofsd as root without mapping ids, so root in the VM can leave a
-# setuid-root program in a writable shared folder; create warns, after the shares
+# N10: where libvirt runs virtiofsd as root without mapping ids (a virtiofsd before 1.13,
+# e.g. Ubuntu 24.04's), root in the VM can leave a setuid-root program or a device node in
+# a writable shared folder; create warns, after the shares
 test_create_warns_about_writable_shared_folders() {
     mkdir "$TMP/data" "$TMP/ro"
     . "$DEVVM"
     stub_create_in_order
+    own_virtiofsd() { return 1; }
     DEVVM_SHARE_WORKSPACE=1
     DEVVM_MOUNTS="source=$TMP/data,target=/data source=$TMP/ro,target=/ro,readonly"
     out=$(cmd_create --no-wait 2>&1) || true
     assert_contains "$out" "  shares $TMP/ro at /ro, read-only
-Warning: root in the VM can leave a program in $TMP/repo, $TMP/data that runs as root on this host"
-    assert_contains "$out" "DEVVM_SHARE_WORKSPACE=0 or
-read-only folders avoid it"
+Warning: root in the VM can leave a program in $TMP/repo, $TMP/data that runs as root on this host
+(setuid), or a device node there"
+    assert_contains "$out" "DEVVM_SHARE_WORKSPACE=0 or read-only folders avoid it"
+    assert_not_contains "$out" "serves them as you"
     assert_not_contains "$out" "$TMP/ro that runs"
     # Read-only folders only: no warning
     DEVVM_SHARE_WORKSPACE=0 DEVVM_MOUNTS="source=$TMP/ro,target=/ro,readonly"

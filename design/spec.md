@@ -191,11 +191,16 @@ Main settings: `VM_PREFIX` (default `<main repository name>-`), `VM_NAME`, `VCPU
    `--osinfo` of step 3,
    but `--video virtio` (without a display device the Debian kernel resets after GRUB),
    and for shares `memoryBacking` memfd/shared plus one virtiofs filesystem per share.
-   Right after the list of shares, a writable one gets a warning (N10): "Warning: root
+   Where devvm serves the shares itself (see "Shared folders served as the user"), each
+   filesystem names devvm's socket (`source.socket`, no `accessmode`, no `readonly`:
+   virtiofsd enforces that), the line after the list of shares is "serves them as you
+   (virtiofsd VERSION, N processes)", the shares file is written and the virtiofsd
+   started before `virt-install`, and a failed `create` ends them and removes the file.
+   Elsewhere, right after the list of shares, a writable one gets a warning (N10): "Warning: root
    in the VM can leave a program in FOLDER[, FOLDER] that runs as root on this host
-   (setuid; libvirt runs virtiofsd as root without mapping ids). DEVVM_SHARE_WORKSPACE=0
-   or read-only folders avoid it"; `start` and `reset` say the same for the writable
-   shares in the VM's definition; once per command (create may restart the VM), and
+   (setuid), or a device node there (libvirt runs virtiofsd as root without mapping
+   ids). DEVVM_SHARE_WORKSPACE=0 or read-only folders avoid it"; `start` and `reset` say
+   the same for the writable shares that libvirt serves in the VM's definition; once per command (create may restart the VM), and
    only on `qemu:///system`. No `<idmap>`: virtiofsd 1.13.2 refuses `--uid-map` when libvirt
    runs it as root ("uid_map can only be used by unprivileged user"), and libvirt passes
    no `--translate-uid`; tried with libvirt 11.3.0 on 2026-12-15.
@@ -452,6 +457,73 @@ decision its source; the principal's answers 74 and 76 there]
   orphaned root virtiofsd holding its log file, so every later start failed until root
   killed it (libvirt 11.3.0, virtiofsd 1.13.2). A running VM keeps the mount, empty and
   not writable; nothing can prevent that. [S, 2026-11-04]
+
+### Shared folders served as the user
+
+N10 for libvirt VMs [the principal on uellue-bot/devvm#40, 2026-12-16, on the draft from
+the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
+`design/research/shared-folders.md` on the branch `share-research`].
+
+- **When:** on `qemu:///system`, for a user other than root (devvm under `sudo` serves
+  as `SUDO_USER`), with a virtiofsd that has `--translate-uid` and `--migration-on-error`
+  (1.13 and later). Elsewhere libvirt runs virtiofsd as before, with the warning of
+  `create` step 6 (the principal on #40, 2026-12-15: "as a fallback we just warn").
+- **One virtiofsd per share, as the user**, started with `setsid` (it outlives the
+  command) with `--socket-path=SOCKET --shared-dir FOLDER --translate-uid
+  squash-guest:0:UID:4294967295 --translate-gid squash-guest:0:GID:4294967295
+  --migration-mode find-paths --migration-on-error guest-error
+  --migration-verify-handles`, and `--readonly` for a read-only share. Root in the VM:
+  its files are the user's, `mknod` and `chmod` of root's files fail with EPERM, setcap
+  with EOPNOTSUPP (P-14, P-15). Output goes to `SOCKET`'s folder as `TAG.log`; `start`
+  shows its last lines when virtiofsd does not come up within 10 s.
+- **Processes, not systemd user units** (the draft named units, "to decide"): without
+  linger, the default, systemd ends a user's units at the last logout (`loginctl(1)`,
+  enable-linger: "a user manager is spawned for the user at boot and kept around after
+  logouts"), and a running VM would lose its shared folders; logind keeps the session's
+  processes where `KillUserProcesses=no`, the default of Debian, Ubuntu and Rocky.
+  devvm finds a process again by virtiofsd's own pid file `SOCKET.pid`, which virtiofsd
+  keeps locked (`flock`) while it runs: a pid file without the lock counts for nothing,
+  and only a process whose command line names `--socket-path=SOCKET` is signalled
+  (SIGTERM, SIGKILL after 5 s).
+- **The socket:** `/run/user/UID/devvm/VM/TAG.sock` (shorter than 108 bytes, else
+  `create` refuses the VM name). `/run/user/UID` is logind's, `0700`: no other user can
+  make a path there first. devvm makes `devvm/` and `devvm/VM/` `0700`, refuses either
+  where it is a symlink or not the user's, and gives QEMU's user (`libvirt-qemu`, on
+  Rocky `qemu`) search on the three directories and read and write on each socket with
+  `setfacl`, after each start of virtiofsd (it makes the socket `0700`, which would mask
+  a default ACL; P-14). Who can connect: the user, root, and every QEMU process on the
+  host, the last until the VM's own QEMU has connected (virtiofsd serves one
+  connection). Without the runtime directory (no login session) `start` refuses and
+  says so.
+- **The shares file** `<pool>/<VM>.shares`, "TAG rw|ro FOLDER" per line: the definition
+  names only sockets. Written by `create` and the switch, removed by `destroy`.
+- **Life cycle:** virtiofsd exits when QEMU disconnects (P-14). `create`, `start` (also
+  the restore of a managed save) and `reset` start each share's virtiofsd before QEMU
+  starts, after ending what is left of an earlier one; a failed `virsh start` or revert
+  ends them again. `reset` first stops a running VM with `virsh destroy` (its state is
+  discarded anyway): QEMU restarts within a live revert, and the new process needs a
+  listening virtiofsd, which the end of the old one would take down. `stop`, `save` and
+  `destroy` end what is left and remove the VM's socket folder; the last VM's also
+  removes `devvm/` and the ACL on `/run/user/UID`. A live `snapshot` needs nothing: the
+  VM stays connected. libvirt alone (`virsh start`, autostart) cannot start such a VM:
+  it fails closed ("Failed to connect to ...: Connection refused").
+- **Older VMs:** a VM whose definition names folders (`<source dir>`) is switched by
+  `start` while it is shut off, and by `reset`: the definition and the domain XML of
+  each snapshot (`virsh snapshot-create --redefine`, the current one with `--current`)
+  then name the sockets, so that a reset to "clean" does not bring back libvirt's
+  virtiofsd; one line says so, and a snapshot that could not be changed is named with
+  `snapshot -u` as the way out. A saved VM restores as it was saved and is switched at a
+  later start. [the principal's rule for behaviour changes with few users: "Let's just
+  change the behavior", round 142, item 7]
+- **`status`:** one line per share, "Share: FOLDER (writable|read-only), …": "served as
+  you, running (pid N)"; "… is stopped, and the VM waits on the folder: kill -CONT N"
+  (state `T`); "… not running: the VM cannot reach the folder; stop, then start" for a
+  running VM; "served as you while the VM runs" for a VM that is off; "served by libvirt
+  as root" for an older VM, with when devvm takes over. It reads `/proc` and the pid
+  file only: a stalled virtiofsd cannot hang it.
+- **uellue-bot/devvm#51:** with `find-paths` and `guest-error`, a managed save or a
+  snapshot restores after the host deleted a file the guest had looked at; the guest
+  gets an error for that file only (e2e test, `tests/e2e/shares.sh`).
 
 ## SSH and remote execution
 
@@ -1229,3 +1301,13 @@ Things the sources do not settle; the answers belong here once decided.
     a stop, so that a host with Docker and a user outside the group docker keeps using its
     VMs (a lean; within one run the answer holds, see "Lookup"). A second long-running service in a container would need a
     supervisor; the principal named supervisord as the option then (round 137).
+12. Shared folders served as the user (uellue-bot/devvm#40), not tried: Rocky 9 and 10
+    (whether SELinux lets QEMU, `svirt_t`, connect to a socket the user made in
+    `/run/user`); Ubuntu 26.04's virtiofsd version (if below 1.13, its hosts keep the
+    warning); a logout with and without linger while a VM runs. The ACL gives every
+    QEMU on the host search on `/run/user/UID` while a VM with shares runs, so a QEMU
+    process reaches what others may open there: on the test host (2026-12-16) the
+    session bus socket (`0666`; D-Bus authenticates the uid and refuses another), and
+    files of systemd and Podman that others may read (unit files of transient scopes).
+    Taken for now; a socket folder outside the runtime directory would need its own
+    protection against other users.

@@ -1,0 +1,442 @@
+#!/bin/bash
+# Shared folders of libvirt VMs that devvm serves itself, as the user (N10;
+# uellue-bot/devvm#40): the definition with sockets, the virtiofsd processes, the switch of
+# a VM made before, and what start, stop, save, reset, destroy, create and status do with
+# them. libvirt is a stub; virtiofsd a fake that keeps a locked pid file and a listening
+# socket as the real one does; setfacl a stub that logs.
+# shellcheck disable=SC1090,SC2034,SC2317  # SC2317: stubs, called indirectly
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/../lib.sh"
+
+# The fake virtiofsd: --help and --version as 1.13.2's; otherwise it locks SOCKET.pid
+# (flock, as virtiofsd does), writes its pid there, listens on SOCKET and logs its
+# arguments to $TMP/vfs-args, until SIGTERM or 60 s. FAKE_VFS_FAIL=1: it says why and ends.
+fake_virtiofsd() {
+    mkdir -p "$TMP/bin"
+    cat > "$TMP/bin/virtiofsd" <<'EOF'
+#!/usr/bin/python3 -I
+import fcntl, os, signal, socket, sys, time
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("virtiofsd 1.13.2"); sys.exit(0)
+if args == ["--help"]:
+    print("--translate-uid <TRANSLATE_UID>\n--migration-on-error <MIGRATION_ON_ERROR>"); sys.exit(0)
+if os.environ.get("FAKE_VFS_FAIL"):
+    print("Error: the shared directory is gone", file=sys.stderr); sys.exit(1)
+sock = [a.split("=", 1)[1] for a in args if a.startswith("--socket-path=")][0]
+with open(os.path.join(os.environ["FAKE_VFS_LOG"], "vfs-args"), "a") as f:
+    f.write(" ".join(args) + "\n")
+pidfile = open(sock + ".pid", "w")
+fcntl.flock(pidfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+pidfile.write(str(os.getpid())); pidfile.flush()
+s = socket.socket(socket.AF_UNIX); s.bind(sock); s.listen(1)
+os.chmod(sock, 0o700)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("Waiting for vhost-user socket connection...", file=sys.stderr, flush=True)
+time.sleep(60)
+EOF
+    chmod +x "$TMP/bin/virtiofsd"
+    export FAKE_VFS_LOG=$TMP
+    virtiofsd_bin() { echo "$TMP/bin/virtiofsd"; }
+    OWN_VIRTIOFSD=''   # asked again, of the fake
+    mkdir -m 0700 "$TMP/run"
+    setfacl() { echo "setfacl $*" >> "$TMP/acl"; }
+    qemu_user() { echo libvirt-qemu; }
+    # The harness's own clean-up, and the fakes a test left running
+    trap 'end_fakes; rm -rf "${TMP:?}"' EXIT
+}
+# Ends what a test left running
+end_fakes() { pkill -f "^/usr/bin/python3 -I $TMP/bin/virtiofsd" 2> /dev/null || true; }
+
+# A VM in libvirt state $TMP/state whose definition shares the checkout (writable) and
+# $TMP/data (read-only); OLD=1: served by libvirt (<source dir>), as a VM made before;
+# otherwise by devvm (<source socket>), with the shares file. virsh logs its calls to
+# $TMP/calls, and define and snapshot-create keep the XML they get in $TMP/defined.
+stub_vm() {   # STATE [old]
+    echo "$1" > "$TMP/state"
+    VM_OLD=${2:-}
+    mkdir -p "$TMP/data"
+    : > "$TMP/calls"
+    require_vm() { :; }
+    vm_ssh() { :; }
+    vm_ip() { echo 192.0.2.1; }
+    await_ssh() { echo "await_ssh $1" >> "$TMP/calls"; }
+    sync_clock() { :; }
+    ensure_network() { :; }
+    unpushed_report() { :; }
+    has_managed_save() { return 1; }
+    snapshot_exists() { :; }
+    if [ -z "$VM_OLD" ]; then
+        printf 'devvm-ws rw %s\ndevvm-m1 ro %s\n' "$TMP/repo" "$TMP/data" > "$(shares_file)"
+    fi
+    virsh() {
+        echo "$*" >> "$TMP/calls"
+        case $1 in
+            dumpxml) vm_xml ;;
+            domstate) cat "$TMP/state" ;;
+            dominfo) echo "State:          $(cat "$TMP/state")"; echo "Managed save:   no" ;;
+            start)
+                # QEMU connects to each socket: it must be listening, with QEMU's ACL
+                if [ -z "$VM_OLD" ]; then
+                    for t in devvm-ws devvm-m1; do
+                        [ -S "$(share_socket "$t")" ] || { echo "Failed to connect to '$(share_socket "$t")'" >&2; return 1; }
+                    done
+                fi
+                [ -z "${START_FAILS:-}" ] || { echo "error: internal error: QEMU unexpectedly closed" >&2; return 1; }
+                echo running > "$TMP/state" ;;
+            shutdown|destroy) echo "shut off" > "$TMP/state" ;;
+            managedsave) echo "shut off" > "$TMP/state" ;;
+            undefine) ;;
+            define) cp "$2" "$TMP/defined"; VM_OLD='' ;;
+            snapshot-list) printf 'clean\ns1\n' ;;
+            snapshot-current) echo s1 ;;
+            snapshot-dumpxml) printf '<domainsnapshot>\n<name>%s</name>\n' "$4"; vm_xml; echo '</domainsnapshot>' ;;
+            snapshot-create) cp "$4" "$TMP/snap-$(sed -n 's|<name>\(.*\)</name>|\1|p' "$4")" ;;
+            snapshot-info) printf 'State:          running\n' ;;
+            snapshot-revert) echo running > "$TMP/state" ;;
+        esac
+    }
+}
+vm_xml() {
+    if [ -n "$VM_OLD" ]; then cat <<EOF
+<domain type='kvm'>
+  <devices>
+    <filesystem type='mount' accessmode='passthrough'>
+      <driver type='virtiofs'/>
+      <source dir='$TMP/repo'/>
+      <target dir='devvm-ws'/>
+      <alias name='fs0'/>
+    </filesystem>
+    <filesystem type='mount' accessmode='passthrough'>
+      <driver type='virtiofs'/>
+      <binary path='/usr/libexec/virtiofsd'/>
+      <source dir='$TMP/data'/>
+      <target dir='devvm-m1'/>
+      <readonly/>
+    </filesystem>
+  </devices>
+</domain>
+EOF
+    else cat <<EOF
+<domain type='kvm'>
+  <devices>
+    <filesystem type='mount'>
+      <driver type='virtiofs'/>
+      <source socket='$(share_socket devvm-ws)'/>
+      <target dir='devvm-ws'/>
+    </filesystem>
+    <filesystem type='mount'>
+      <driver type='virtiofs'/>
+      <source socket='$(share_socket devvm-m1)'/>
+      <target dir='devvm-m1'/>
+    </filesystem>
+  </devices>
+</domain>
+EOF
+    fi
+}
+
+test_the_shares_of_a_definition() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    assert_eq "$(libvirt_shares)" "devvm-ws rw own $TMP/repo
+devvm-m1 ro own $TMP/data"
+    assert_eq "$(vm_shares)" "devvm-ws $TMP/repo
+devvm-m1 $TMP/data"
+    assert_eq "$(writable_vm_shares)" ""   # devvm serves them: nothing to warn about
+    stub_vm "shut off" old
+    assert_eq "$(libvirt_shares)" "devvm-ws rw libvirt $TMP/repo
+devvm-m1 ro libvirt $TMP/data"
+    assert_eq "$(writable_vm_shares)" "$TMP/repo"
+}
+
+# Only on qemu:///system, for a user other than root, with a virtiofsd that maps ids by
+# itself and has the migration options of #51
+test_when_devvm_serves_the_shares() {
+    . "$DEVVM"
+    fake_virtiofsd
+    own_virtiofsd || fail "not with a virtiofsd 1.13"
+    OWN_VIRTIOFSD='' DEVVM_LIBVIRT_URI=qemu:///session
+    if own_virtiofsd; then fail "a session libvirt runs virtiofsd as the user already"; fi
+    OWN_VIRTIOFSD='' DEVVM_LIBVIRT_URI=qemu:///system
+    id() { if [ "$1" = -u ]; then echo 0; else command id "$@"; fi; }
+    if own_virtiofsd; then fail "devvm as root"; fi
+    unset -f id
+    OWN_VIRTIOFSD=''
+    printf '#!/bin/sh\necho "--fd --shared-dir"\n' > "$TMP/bin/virtiofsd"   # 1.10, Ubuntu 24.04's
+    if own_virtiofsd; then fail "a virtiofsd without --translate-uid"; fi
+}
+
+test_a_share_is_served_as_the_user_and_ended() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    shares_start || fail "shares_start failed"
+    local sock pid
+    sock=$(share_socket devvm-ws)
+    [ -S "$sock" ] || fail "no socket $sock"
+    pid=$(share_pid "$sock") || fail "no virtiofsd for $sock"
+    assert_eq "$(stat -c %a "$TMP/run/devvm") $(stat -c %a "$(share_dir)")" "700 700" "modes of the socket directories"
+    # The options: ids squashed to the user's, #51's migration options, read-only where set
+    local args
+    args=$(cat "$TMP/vfs-args")
+    assert_contains "$args" "--socket-path=$sock --shared-dir $TMP/repo --translate-uid squash-guest:0:$(id -u):4294967295 --translate-gid squash-guest:0:$(id -g):4294967295 --migration-mode find-paths --migration-on-error guest-error --migration-verify-handles
+"
+    assert_contains "$args" "--shared-dir $TMP/data "
+    assert_contains "$(grep -- "--shared-dir $TMP/data " <<< "$args")" " --readonly"
+    assert_not_contains "$(grep -- "--shared-dir $TMP/repo " <<< "$args")" "--readonly"
+    # QEMU's user: search on the directories, read and write on each socket, nobody else
+    assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:x -- $TMP/run $TMP/run/devvm $(share_dir)"
+    assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:rw -- $sock"
+    # status names it
+    assert_contains "$(share_status_lines)" "Share:      $TMP/repo (writable), served as you, running (pid $pid)"
+    assert_contains "$(share_status_lines)" "Share:      $TMP/data (read-only), served as you, running (pid "
+    # A second start ends the first one and starts anew
+    shares_start
+    if kill -0 "$pid" 2> /dev/null; then fail "the first virtiofsd still runs"; fi
+    pid=$(share_pid "$sock")
+    shares_stop
+    if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd still runs after shares_stop"; fi
+    [ ! -e "$TMP/run/devvm" ] || fail "the socket directory is left: $(ls -R "$TMP/run")"
+    # The last one takes QEMU's search on the runtime directory away again, and the mask
+    # that setfacl -x leaves
+    assert_eq "$(tail -n 2 "$TMP/acl")" "setfacl -x u:libvirt-qemu -- $TMP/run
+setfacl -b -- $TMP/run" "the last calls of setfacl"
+}
+
+# A stale pid file (virtiofsd ended, the lock is gone) and a pid file whose pid is
+# another process: neither counts as running, and the other process is not killed
+test_a_stale_pid_file_counts_for_nothing() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    mkdir -p "$(share_dir)"
+    sleep 30 &
+    local other=$!
+    echo "$other" > "$(share_socket devvm-ws).pid"
+    if share_pid "$(share_socket devvm-ws)"; then fail "an unlocked pid file counts as running"; fi
+    # Locked by another process, which is no virtiofsd of this socket
+    flock "$(share_socket devvm-ws).pid" sleep 30 &
+    sleep 0.3
+    share_pid "$(share_socket devvm-ws)" > /dev/null || fail "a locked pid file"
+    share_stop "$(share_socket devvm-ws)"
+    kill -0 "$other" 2> /dev/null || fail "share_stop killed a process that is no virtiofsd of the socket"
+    kill "$other" %2 2> /dev/null || true
+}
+
+test_a_virtiofsd_that_does_not_start_is_said_and_nothing_is_left() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    export FAKE_VFS_FAIL=1
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "Cannot serve $TMP/repo to $DEVVM_VM_NAME: its virtiofsd did not start. It said:
+    Error: the shared directory is gone"
+    [ ! -e "$TMP/run/devvm" ] || fail "left behind: $(ls -R "$TMP/run")"
+}
+
+# Paths devvm did not make are refused: no runtime directory (not logged in), a symlink
+test_the_socket_directory_must_be_the_users_own() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    mkdir "$TMP/elsewhere"
+    ln -s "$TMP/elsewhere" "$TMP/run/devvm"
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "$TMP/run/devvm is not a directory of $USER_NAME's own"
+    [ -z "$(ls "$TMP/elsewhere")" ] || fail "made something behind the symlink"
+    rm "$TMP/run/devvm"
+    rmdir "$TMP/run"
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "$TMP/run is not $USER_NAME's runtime"
+}
+
+test_a_name_too_long_for_the_socket_is_refused() {
+    . "$DEVVM"
+    fake_virtiofsd
+    DEVVM_VM_NAME=$(printf 'n%.0s' {1..90})
+    assert_fails share_socket_check devvm-ws
+    assert_contains "$(cat "$TMP/out")" "is too long for the socket of its shared folder"
+    DEVVM_VM_NAME=repo-main
+    share_socket_check devvm-ws
+}
+
+# start: the virtiofsd before QEMU; a start that fails leaves none
+test_start_serves_the_shares_before_the_vm_starts() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$out" "Warning"
+    assert_contains "$(cat "$TMP/calls")" "start $DEVVM_VM_NAME"
+    share_pid "$(share_socket devvm-ws)" > /dev/null || fail "no virtiofsd after start"
+    # stop ends them
+    cmd_stop > /dev/null
+    [ ! -e "$(share_dir)" ] || fail "left after stop: $(ls "$(share_dir)")"
+    START_FAILS=1
+    assert_fails cmd_start
+    [ ! -e "$(share_dir)" ] || fail "left after a failed start: $(ls "$(share_dir)")"
+}
+
+test_save_ends_what_is_left_and_start_restores_with_new_ones() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    shares_start
+    cmd_save > /dev/null
+    [ ! -e "$(share_dir)" ] || fail "left after save"
+    echo "shut off" > "$TMP/state"
+    vm_state() { echo saved; }
+    cmd_start > /dev/null 2>&1 || fail "the restore failed"
+    share_pid "$(share_socket devvm-m1)" > /dev/null || fail "no virtiofsd for the restore"
+}
+
+# reset of a running VM: QEMU restarts within the revert, so the VM stops first, and the
+# virtiofsd are listening before the revert
+test_reset_stops_the_vm_and_serves_the_shares_before_the_revert() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        [ "$1" != snapshot-revert ] || [ -S "$(share_socket devvm-ws)" ] || { echo "revert without a socket" >&2; return 1; }
+        stub_virsh "$@"
+    }
+    out=$(cmd_reset -y 2>&1) || fail "reset failed: $out"
+    assert_eq "$(grep -E '^(destroy|snapshot-revert)' "$TMP/calls" | cut -d' ' -f1 | paste -sd ' ')" "destroy snapshot-revert"
+    share_pid "$(share_socket devvm-ws)" > /dev/null || fail "no virtiofsd after reset"
+}
+
+# A VM made before devvm served its shares: start while it is off switches it, its
+# definition and its snapshots', with one line; no warning
+test_start_switches_a_vm_made_before() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "$DEVVM_VM_NAME: devvm serves its shared folders as you from now on, no longer libvirt as root."
+    assert_not_contains "$out" "Warning"
+    assert_eq "$(cat "$(shares_file)")" "devvm-ws rw $TMP/repo
+devvm-m1 ro $TMP/data"
+    local xml
+    xml=$(cat "$TMP/defined")
+    assert_contains "$xml" "<filesystem type='mount'>
+      <driver type='virtiofs'/>
+      <source socket='$(share_socket devvm-ws)'/>
+      <target dir='devvm-ws'/>
+      <alias name='fs0'/>"
+    assert_contains "$xml" "<source socket='$(share_socket devvm-m1)'/>"
+    assert_not_contains "$xml" "accessmode"
+    assert_not_contains "$xml" "<binary"
+    assert_not_contains "$xml" "<readonly/>"   # virtiofsd --readonly, from the shares file
+    assert_not_contains "$xml" "source dir"
+    # Each snapshot, the current one kept current
+    assert_contains "$(cat "$TMP/snap-clean")" "<source socket='$(share_socket devvm-ws)'/>"
+    assert_contains "$(cat "$TMP/snap-s1")" "<source socket='$(share_socket devvm-m1)'/>"
+    assert_contains "$(cat "$TMP/calls")" "snapshot-create $DEVVM_VM_NAME --xmlfile"
+    assert_eq "$(grep -c -- '--redefine --current' "$TMP/calls")" 1 "snapshots redefined as current"
+    share_pid "$(share_socket devvm-ws)" > /dev/null || fail "no virtiofsd after the switch"
+}
+
+# A saved VM made before is restored as it was saved: libvirt's virtiofsd, with the warning
+test_a_saved_vm_made_before_is_not_switched() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    vm_state() { echo saved; }
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_not_contains "$out" "from now on"
+    assert_contains "$out" "Warning: root in the VM can leave a program in $TMP/repo"
+    assert_not_contains "$(cat "$TMP/calls")" define
+    assert_contains "$(share_status_lines)" "Share:      $TMP/repo (writable), served by libvirt as root; devvm serves it as you from the next start of the VM while it is off"
+}
+
+# A definition devvm did not write: not switched
+test_a_binary_with_content_is_not_switched() {
+    . "$DEVVM"
+    fake_virtiofsd
+    local out
+    out=$(printf "<filesystem type='mount'>\n<driver type='virtiofs'/>\n<binary path='/x'>\n<cache mode='none'/>\n</binary>\n<source dir='/d'/>\n<target dir='t'/>\n</filesystem>\n" | fs_to_sockets) && fail "switched: $out"
+    true
+}
+
+# status: never stats a folder through virtiofsd, and says what is wrong
+test_status_of_shares_that_are_not_running() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    assert_contains "$(share_status_lines)" "Share:      $TMP/repo (writable), served as you, but its virtiofsd is not running: the VM cannot reach the folder; $PROG stop, then $PROG start"
+    echo "shut off" > "$TMP/state"
+    assert_contains "$(share_status_lines)" "Share:      $TMP/data (read-only), served as you while the VM runs"
+    # A stopped virtiofsd: the VM's access waits
+    shares_start
+    local pid
+    pid=$(share_pid "$(share_socket devvm-ws)")
+    kill -STOP "$pid"
+    sleep 0.2
+    out=$(share_status_lines)
+    kill -CONT "$pid"
+    assert_contains "$out" "its virtiofsd (pid $pid) is stopped, and the VM waits on the folder: kill -CONT $pid"
+}
+
+test_destroy_ends_the_shares_and_removes_the_shares_file() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    vm_is_agent_machine() { return 1; }
+    shares_start
+    local pid
+    pid=$(share_pid "$(share_socket devvm-ws)")
+    cmd_destroy -y > /dev/null
+    if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd runs after destroy"; fi
+    [ ! -e "$(shares_file)" ] || fail "the shares file is left"
+    [ ! -e "$TMP/run/devvm" ] || fail "the socket directory is left"
+}
+
+# create: the definition names the sockets, the shares file the folders, the virtiofsd
+# run before virt-install; no warning
+stub_create_with_shares() {
+    fake_virtiofsd
+    DEVVM_SHARE_WORKSPACE=1
+    DEVVM_MOUNTS="source=$TMP/data,target=/data,readonly"
+    mkdir -p "$TMP/data"
+    image_entry "$DEVVM_IMAGE"
+    mkdir -p "$BASE_DIR"
+    : > "$BASE_IMAGE"
+    virsh() { case "$1" in dominfo) [ -e "$TMP/defined" ] ;; net-info) echo "Active:         yes" ;; esac; }
+    qemu-img() { qemu_img_info "$@" && return; : > "$DISK"; }
+    virt-install() {
+        printf '%s\n' "$@" > "$TMP/vi-args"
+        [ -S "$(share_socket devvm-ws)" ] || { echo "virtiofsd not listening" >&2; return 1; }
+        [ -z "${VI_FAILS:-}" ] || return 1
+        : > "$TMP/defined"
+    }
+    require_ip() { echo 192.0.2.1; }
+}
+test_create_serves_the_shares_as_the_user() {
+    . "$DEVVM"
+    stub_create_with_shares
+    out=$(cmd_create --no-wait 2>&1) || fail "create failed: $out"
+    assert_contains "$out" "  shares $TMP/data at /data, read-only
+  serves them as you (virtiofsd 1.13.2, 2 processes)"
+    assert_not_contains "$out" "Warning"
+    assert_contains "$(cat "$TMP/vi-args")" "type=mount,driver.type=virtiofs,source.socket=$(share_socket devvm-ws),target.dir=devvm-ws"
+    assert_contains "$(cat "$TMP/vi-args")" "source.socket=$(share_socket devvm-m1),target.dir=devvm-m1"
+    assert_not_contains "$(cat "$TMP/vi-args")" "source.dir"
+    assert_eq "$(cat "$(shares_file)")" "devvm-ws rw $TMP/repo
+devvm-m1 ro $TMP/data"
+}
+
+test_a_failed_create_leaves_no_virtiofsd_and_no_shares_file() {
+    . "$DEVVM"
+    stub_create_with_shares
+    VI_FAILS=1
+    assert_fails cmd_create --no-wait
+    assert_contains "$(cat "$TMP/out")" "virt-install failed"
+    [ ! -e "$(shares_file)" ] || fail "the shares file is left"
+    [ ! -e "$TMP/run/devvm" ] || fail "left: $(ls -R "$TMP/run")"
+    [ -z "$(pgrep -f "^/usr/bin/python3 -I $TMP/bin/virtiofsd")" ] || fail "a virtiofsd is left"
+}
+
+run_tests
