@@ -128,3 +128,12 @@ jobs:
         run: |
           sudo virsh list --all || true
           sudo journalctl -u libvirtd --no-pager -n 100 || true
+          # Whether AppArmor refused QEMU the socket of a shared folder: the kernel's
+          # audit lines, the kernel's AppArmor features (unix: socket mediation) and the
+          # profiles of the VMs
+          sudo journalctl -k --no-pager | grep -iE 'apparmor="DENIED"|audit' | tail -n 40 || true
+          ls /sys/kernel/security/apparmor/features/ || true
+          sudo aa-status 2> /dev/null | head -n 20 || true
+          sudo sh -c 'for f in /etc/apparmor.d/libvirt/libvirt-*.files; do echo "== $f"; cat "$f"; done' 2> /dev/null | tail -n 40 || true
+          ls -la /var/lib/libvirt/images/devvm/ || true
+          sudo sh -c 'for d in /var/lib/libvirt/images/devvm/*.sockets; do getfacl -p "$d" "$d"/*.sock; done' 2> /dev/null || true
