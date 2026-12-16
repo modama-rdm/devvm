@@ -8,9 +8,9 @@
 # libvirt starts without devvm does not come up; destroy leaves nothing.
 #
 # Needs what tests/e2e/lifecycle.sh needs, plus a virtiofsd with --translate-uid (1.13 and
-# later), setfacl, the user's runtime directory /run/user/UID, and the history back to
-# OLD_DEVVM (not a shallow clone). sudo, where it asks no password, puts a root-owned file
-# into the shared folder; without it that check is left out and said so.
+# later), setfacl, and the history back to OLD_DEVVM (not a shallow clone). sudo, where
+# it asks no password, puts a root-owned file into the shared folder and tries the socket
+# as other users; without it those checks are left out and said so.
 # shellcheck disable=SC1090,SC2031  # SC2031: the runner sets HOME, TMP in a subshell
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
@@ -30,7 +30,6 @@ e2e_prerequisites() {
     [ -x "$v" ] || unmet "no virtiofsd"
     "$v" --help 2>&1 | grep -q -- --translate-uid || unmet "virtiofsd $("$v" --version) has no --translate-uid"
     command -v setfacl > /dev/null || unmet "no setfacl (package acl)"
-    [ -d "/run/user/$(id -u)" ] || unmet "no runtime directory /run/user/$(id -u)"
     id -nG | tr ' ' '\n' | grep -qx libvirt || unmet "not in the libvirt group"
     git -C "$ROOT" cat-file -e "$OLD_DEVVM^{commit}" 2> /dev/null || unmet "no commit $OLD_DEVVM here (a shallow clone)"
     if [ -z "$pool" ] && [ -f "$REAL_HOME/.config/devvm/site.env" ]; then
@@ -50,7 +49,7 @@ test_shares_served_as_the_user() {
     pool=$(e2e_prerequisites)
     name=shr-e2e-$RANDOM-main
     uid=$(id -u)
-    sockdir=/run/user/$uid/devvm/$name
+    sockdir=$pool/$name.sockets
     sed -i "s|^DEVVM_POOL_DIR=.*|DEVVM_POOL_DIR=$pool|" "$HOME/.config/devvm/site.env"
     mkdir .devvm "$TMP/data" "$TMP/old"
     cat > .devvm/config.env <<EOF
@@ -108,6 +107,18 @@ EOF
     assert_contains "$out" "user::rwx"
     assert_contains "$out" "user:libvirt-qemu:rw-"
     assert_contains "$out" "other::---"
+    out=$(getfacl -p "$sockdir" 2> /dev/null)
+    assert_contains "$out" "user:libvirt-qemu:--x"
+    assert_contains "$out" "other::---"
+    # Who reaches the socket: QEMU's user can open it but not list the folder; another
+    # user cannot reach it; the pool itself is as it was
+    if [ -n "$sudo_ok" ]; then
+        sudo -n -u libvirt-qemu test -S "$sockdir/devvm-ws.sock" || fail "libvirt-qemu cannot reach the socket"
+        if sudo -n -u libvirt-qemu ls "$sockdir" > /dev/null 2>&1; then fail "libvirt-qemu can list $sockdir"; fi
+        if sudo -n -u nobody test -e "$sockdir/devvm-ws.sock"; then fail "user nobody reaches the socket"; fi
+    fi
+    assert_not_contains "$(getfacl -p "$pool" 2> /dev/null)" "libvirt-qemu"
+    [ ! -e "/run/user/$uid/devvm" ] || fail "something of devvm in /run/user/$uid"
     out=$("$DEVVM" status)
     assert_contains "$out" "Share:      $TMP/repo (writable), served as you, running (pid "
     assert_contains "$out" "Share:      $TMP/data (writable), served as you, running (pid "

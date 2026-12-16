@@ -289,7 +289,9 @@ free to do all of that, while its mistakes must not hit the host [README].
   program or a device node in a writable shared folder, the default shared checkout
   included. devvm therefore runs one virtiofsd per shared folder itself, as the host
   user, with the guest's ids squashed to the user's (`--translate-uid`), and libvirt
-  connects the VM to its socket: files root in the VM writes are the user's, device
+  connects the VM to its socket, which lies in the pool beside the VM's disk [the
+  principal on #40, 2026-12-16, 247: "This sounds sensible to keep them together."]:
+  files root in the VM writes are the user's, device
   nodes and changes to root's files are refused (spec.md, "Shared folders served as the
   user") [the principal on uellue-bot/devvm#40, 2026-12-16, on the draft from the user's
   side: "LOVE IT! Please build like this."; probes P-13 to P-18 of the research note

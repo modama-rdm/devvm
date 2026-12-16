@@ -493,18 +493,22 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
 - **One devvm at a time** starts or stops shares (`flock` on `<pool>/shares.lock`):
   `start` and `reset` take it before they read the VM's state and give it up once QEMU
   has started, so that a second start of the same VM finds it running instead of ending
-  the virtiofsd its QEMU uses, and one VM's stop cannot take the runtime directory's ACL
-  from another's start. `reset` checks the runtime directory before it stops the VM.
-- **The socket:** `/run/user/UID/devvm/VM/TAG.sock` (shorter than 108 bytes, else
-  `create` refuses the VM name). `/run/user/UID` is logind's, `0700`: no other user can
-  make a path there first. devvm makes `devvm/` and `devvm/VM/` `0700`, refuses either
-  where it is a symlink or not the user's, and gives QEMU's user (`libvirt-qemu`, on
-  Rocky `qemu`) search on the three directories and read and write on each socket with
+  the virtiofsd its QEMU uses. `reset` checks the pool (below) before it stops the VM.
+- **The socket:** `<pool>/<VM>.sockets/TAG.sock`, beside the VM's disk (shorter than
+  108 bytes, else `create` refuses the VM name) [the principal on #40, 2026-12-16, 247:
+  "Yes, before handover please! This sounds sensible to keep them together."; first in
+  `/run/user/UID`, whose ACL gave every QEMU search on the user's runtime directory].
+  QEMU's user can search the pool already, as it must for the disks (`create` refuses a
+  pool it cannot reach); devvm adds nothing on the pool. devvm makes the VM's folder
+  `0700`, refuses it where it is a symlink or not the user's, and gives QEMU's user
+  (`libvirt-qemu`, on Rocky `qemu`) search on it and read and write on each socket with
   `setfacl`, after each start of virtiofsd (it makes the socket `0700`, which would mask
-  a default ACL; P-14). Who can connect: the user, root, and every QEMU process on the
-  host, the last until the VM's own QEMU has connected (virtiofsd serves one
-  connection). Without the runtime directory (no login session) `start` refuses and
-  says so.
+  a default ACL; P-14). The pool must be the user's, and no other user may write to it
+  (not others, nor a group other than the user's own): such a user could rename the
+  folder away and put one with their own socket in its place. A pool without POSIX ACLs
+  (NFS) is refused with that reason. Who can connect: the user, root, and every QEMU
+  process on the host, the last until the VM's own QEMU has connected (virtiofsd serves
+  one connection).
 - **The shares file** `<pool>/<VM>.shares`, "TAG rw|ro FOLDER" per line: the definition
   names only sockets. Written by `create` and the switch, removed by `destroy`.
 - **Life cycle:** virtiofsd exits when QEMU disconnects (P-14). `create`, `start` (also
@@ -513,8 +517,7 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   ends them again. `reset` first stops a running VM with `virsh destroy` (its state is
   discarded anyway): QEMU restarts within a live revert, and the new process needs a
   listening virtiofsd, which the end of the old one would take down. `stop`, `save` and
-  `destroy` end what is left and remove the VM's socket folder; the last VM's also
-  removes `devvm/` and the ACL on `/run/user/UID`. A live `snapshot` needs nothing: the
+  `destroy` end what is left and remove the VM's socket folder. A live `snapshot` needs nothing: the
   VM stays connected. libvirt alone (`virsh start`, autostart) cannot start such a VM:
   it fails closed ("Failed to connect to ...: Connection refused").
 - **Older VMs:** a VM whose definition names folders (`<source dir>`) is switched by
@@ -1314,21 +1317,14 @@ Things the sources do not settle; the answers belong here once decided.
     VMs (a lean; within one run the answer holds, see "Lookup"). A second long-running service in a container would need a
     supervisor; the principal named supervisord as the option then (round 137).
 12. Shared folders served as the user (uellue-bot/devvm#40), not tried: Rocky 9 and 10
-    (whether SELinux lets QEMU, `svirt_t`, connect to a socket the user made in
-    `/run/user`); Ubuntu 26.04's virtiofsd version (if below 1.13, its hosts keep the
-    warning); a logout with and without linger while a VM runs. The ACL gives every
-    QEMU on the host search on `/run/user/UID` while a VM with shares runs, so a QEMU
-    process reaches what others may open there: on the test host (2026-12-16) the
-    session bus socket (`0666`; D-Bus authenticates the uid and refuses another), and
-    files of systemd and Podman that others may read (unit files of transient scopes,
-    with command lines). On a desktop, PipeWire's socket (`pipewire-0`, `0666`) would be
-    reachable too (review; not tried), and the runtime directory shows mode `710`, which
-    some programs may check (review: Qt, from memory; not tried). The ACL stays until
-    the last VM with shares stops through devvm (a guest's own poweroff leaves it until
-    the next devvm command). Taken for now; a socket folder outside the runtime
-    directory (e.g. under the pool) would need its own protection against other users:
-    the principal's choice. Also not tried: after a logout without linger the runtime
-    directory is gone while virtiofsd serves on, and `status` then calls a working share
-    not running; hosts that restrict unprivileged user namespaces (Ubuntu's
-    `kernel.apparmor_restrict_unprivileged_userns`), where virtiofsd's default sandbox
-    may not start.
+    (whether SELinux lets QEMU, `svirt_t`, connect to a socket the user made in the
+    pool); Ubuntu 26.04's virtiofsd version (if below 1.13, its hosts keep the warning);
+    a logout with and without linger while a VM runs; hosts that restrict unprivileged
+    user namespaces (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns`), where
+    virtiofsd's default sandbox may not start. Decided: the sockets lie in the pool,
+    not in `/run/user/UID`, whose ACL gave every QEMU search on the user's runtime
+    directory, and with it on what others may open there (the session bus socket,
+    systemd's unit files of transient scopes, on a desktop PipeWire's socket) [the
+    principal on #40, 2026-12-16, 247: "Yes, before handover please! This sounds
+    sensible to keep them together."]; `setfacl` stays a prerequisite of every libvirt
+    command [248: "keep, good to have in any case and a core system package"].
