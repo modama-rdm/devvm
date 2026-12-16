@@ -41,7 +41,7 @@ e2e_prerequisites() {
 
 # The virtiofsd processes of this VM's shares, "USER ARGS" per line
 vfs_of() {   # NAME
-    ps -eo user:20,args | awk -v n="$1" '$2 ~ /virtiofsd$/ && index($0, "/" n "/") { print $1, $0 }' | cut -d' ' -f1 | sort | uniq -c
+    ps -eo user:20,args | awk -v n="$1" '$2 ~ /virtiofsd$/ && (index($0, "/" n ".sockets/") || index($0, "/" n "/")) { print $1, $0 }' | cut -d' ' -f1 | sort | uniq -c
 }
 
 test_shares_served_as_the_user() {
