@@ -187,9 +187,13 @@ test_create_lists_nothing_without_the_setting() {
 
 # Each refusal names the file and where the setting is; it never prints a private key
 refused() {   # TEXT: read_login_keys fails and says TEXT
+    local text=$1
+    # devvm is sourced without arguments: with TEXT as $1 it would take it for a command
+    # and, without libvirt (as on CI's runner), stop at its prerequisites
+    set --
     . "$DEVVM"
     assert_fails read_login_keys
-    assert_contains "$(cat "$TMP/out")" "$1"
+    assert_contains "$(cat "$TMP/out")" "$text"
     assert_contains "$(cat "$TMP/out")" "DEVVM_SSH_EXTRA_PUBKEYS_FILE"
 }
 
