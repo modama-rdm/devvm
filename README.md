@@ -314,10 +314,12 @@ Share:      /home/you/data (read-only), served as you, running (pid 4712)
 
 There is nothing to run by hand: `create`, `start`, `reset` and `save` start or stop the
 processes. They are not services of systemd: they keep running when you log out (as
-long as logind does not kill your processes, the default). Their sockets are in
-`/run/user/<uid>/devvm/<VM>/`, a folder only you can open; QEMU's user
-(`libvirt-qemu`, on Rocky `qemu`) gets access to it with an ACL, which is why devvm
-needs `setfacl` (Debian's and Ubuntu's package `acl`). If a process ends while the VM
+long as logind does not kill your processes, the default). Their sockets are in the
+pool beside the VM's disk, in `<pool>/<VM>.sockets/`, a folder only you can open; QEMU's
+user (`libvirt-qemu`, on Rocky `qemu`) gets access to it and to the sockets with an
+ACL, which is why devvm needs `setfacl` (Debian's and Ubuntu's package `acl`). So the
+pool must be yours, other users must not be able to write to it, and its file system
+must support POSIX ACLs (an NFS pool does not). If a process ends while the VM
 runs, the VM loses that folder; `status` says so, and `stop` and `start` bring it back.
 A VM that libvirt starts without devvm (`virsh start`, autostart) does not come up:
 start it with `devvm start`.

@@ -2248,9 +2248,8 @@ warn_writable_shares() {   # SOURCE...
 # libvirt runs it as the user already), for a user other than root, with a virtiofsd that
 # maps ids by itself and has the migration options of uellue-bot/devvm#51 (1.13 and later;
 # Ubuntu 24.04 has 1.10). Elsewhere libvirt runs it, with the warning above.
-# The answer, once asked. Like SHARE_RUN_BASE below, the unit tests set it before they
-# source devvm (no, so that no test reaches the host's virtiofsd); an exported one, from
-# the environment, is not taken.
+# The answer, once asked. The unit tests set it before they source devvm (no, so that no
+# test reaches the host's virtiofsd); an exported one, from the environment, is not taken.
 if [ -n "${OWN_VIRTIOFSD:-}" ] && [[ ${OWN_VIRTIOFSD@a} == *x* ]]; then unset OWN_VIRTIOFSD; fi
 OWN_VIRTIOFSD=${OWN_VIRTIOFSD:-}
 own_virtiofsd() {
@@ -2277,13 +2276,13 @@ virtiofsd_bin() {
 # names only their sockets. Written by create (or the switch of an older VM), removed by
 # destroy; shares are fixed when a VM is created.
 shares_file() { echo "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.shares"; }
-# The user's runtime directory (logind's, 0700): only the user and root can make a path
-# in it, so no other user can put a symlink or a socket where devvm's will be. The unit
-# tests set SHARE_RUN_BASE (not exported); it is not a setting.
-if [ -n "${SHARE_RUN_BASE:-}" ] && [[ ${SHARE_RUN_BASE@a} == *x* ]]; then unset SHARE_RUN_BASE; fi
-SHARE_RUN_BASE=${SHARE_RUN_BASE:-}
-share_run_base() { echo "${SHARE_RUN_BASE:-/run/user/$(id -u "$USER_NAME")}"; }
-share_dir() { echo "$(share_run_base)/devvm/$DEVVM_VM_NAME"; }
+# The sockets lie beside the VM's disk, in a folder of the VM in the pool, which QEMU's
+# user can search already, as it must for the disks (pool_unreachable): devvm gives it
+# nothing on the pool, only search on that folder and the sockets themselves. [the
+# principal on uellue-bot/devvm#40, 2026-12-16, 247: "Yes, before handover please! This
+# sounds sensible to keep them together."; earlier in /run/user/UID, whose ACL reached
+# more than the sockets (review of the branch)]
+share_dir() { echo "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.sockets"; }
 share_socket() { echo "$(share_dir)/$1.sock"; }   # TAG
 # QEMU and virtiofsd refuse a socket path of 108 bytes or more (sun_path)
 share_socket_check() {   # TAG
@@ -2295,33 +2294,43 @@ share_socket_check() {   # TAG
     return 1
 }
 
-# The VM's socket directory, 0700 and the user's, and search on it and the two above for
-# the user QEMU runs as; a path there that is no directory of the user's own (a symlink)
-# is refused. The socket gets its ACL after each start of virtiofsd (share_start): it
-# makes the socket 0700, so a default ACL would be masked (probe P-14).
+# The pool must be the user's, and no other user may write to it (others, or a group that
+# is not the user's own): such a user could rename the VM's socket folder away and put
+# one of their own in its place, whose socket QEMU would connect to.
 share_base_check() {
-    local base
-    base=$(share_run_base)
-    if [ ! -d "$base" ] || [ -L "$base" ] || [ "$(stat -c %u -- "$base")" != "$(id -u "$USER_NAME")" ]; then
-        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: $base is not $USER_NAME's runtime" >&2
-        echo "directory, which systemd-logind makes while $USER_NAME is logged in. Log in as $USER_NAME, then start again." >&2
+    local pool=$DEVVM_POOL_DIR mode group
+    if [ ! -d "$pool" ] || [ "$(stat -L -c %u -- "$pool")" != "$(id -u "$USER_NAME")" ]; then
+        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: the pool $pool is not $USER_NAME's" >&2
+        echo "own folder, where devvm keeps the sockets of the shares. Make it $USER_NAME's: sudo chown $USER_NAME $pool" >&2
+        return 1
+    fi
+    mode=$(stat -L -c %a -- "$pool") group=$(stat -L -c %g -- "$pool")
+    if (( 0$mode & 2 )) || { (( 0$mode & 020 )) && [ "$group" != "$(id -g "$USER_NAME")" ]; }; then
+        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: other users can write to the pool $pool" >&2
+        echo "(mode $mode), where devvm keeps the sockets of the shares. Take that away: chmod go-w $pool" >&2
         return 1
     fi
 }
+# The VM's socket folder, 0700 and the user's, with search for the user QEMU runs as; a
+# path there that is no folder of the user's own (a symlink) is refused. The socket gets
+# its ACL after each start of virtiofsd (share_start): it makes the socket 0700, so a
+# default ACL would be masked (probe P-14).
 share_dir_prepare() {
-    local base d uid
-    base=$(share_run_base) uid=$(id -u "$USER_NAME")
+    local d
+    d=$(share_dir)
     share_base_check || return 1
-    for d in "$base/devvm" "$(share_dir)"; do
-        [ -e "$d" ] || [ -L "$d" ] || as_user mkdir -m 0700 -- "$d"
-        if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u -- "$d")" != "$uid" ]; then
-            echo "Cannot serve the shared folders of $DEVVM_VM_NAME: $d is not a directory of $USER_NAME's own." >&2
-            echo "Remove it, then start again." >&2
-            return 1
-        fi
-        as_user chmod 0700 -- "$d"
-    done
-    as_user setfacl -m "u:$(qemu_user):x" -- "$base" "$base/devvm" "$(share_dir)"
+    [ -e "$d" ] || [ -L "$d" ] || as_user mkdir -m 0700 -- "$d"
+    if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u -- "$d")" != "$(id -u "$USER_NAME")" ]; then
+        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: $d is not a folder of $USER_NAME's own." >&2
+        echo "Remove it, then start again." >&2
+        return 1
+    fi
+    as_user chmod 0700 -- "$d"
+    if ! as_user setfacl -m "u:$(qemu_user):x" -- "$d"; then
+        echo "Cannot serve the shared folders of $DEVVM_VM_NAME: setfacl could not give $(qemu_user) search on $d." >&2
+        echo "The pool's file system needs POSIX ACLs (an NFS pool has none)." >&2
+        return 1
+    fi
 }
 
 # The pid of the virtiofsd of SOCKET, from the pid file that virtiofsd keeps locked while
@@ -2404,9 +2413,8 @@ share_start() {   # TAG rw|ro SOURCE
     return 1
 }
 # One devvm at a time starts or ends the virtiofsd of shares, until it ends: so that a
-# second start of the same VM does not end those its running QEMU uses, and one VM's
-# shares_stop does not take the runtime directory's ACL from another's start (review of
-# the branch, finding 3). start and reset take it before they read the VM's state.
+# second start of the same VM does not end those its running QEMU uses (review of the
+# branch, finding 3). start and reset take it before they read the VM's state.
 shares_lock() {
     local f=$DEVVM_POOL_DIR/shares.lock
     [ -z "${SHARES_LOCK_FD:-}" ] || return 0
@@ -2449,11 +2457,10 @@ shares_start() {   # [LINES]
     done
 }
 # After QEMU has ended (stop, save, destroy, a failed start): ends what is left of the
-# VM's virtiofsd and removes its socket directory; the last VM's also takes the search on
-# the runtime directory away from QEMU's user again
+# VM's virtiofsd and removes its socket folder
 shares_stop() {
-    local dir base pidfile acl
-    dir=$(share_dir) base=$(share_run_base)
+    local dir pidfile
+    dir=$(share_dir)
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
     shares_lock
     for pidfile in "$dir"/*.sock.pid; do
@@ -2461,13 +2468,6 @@ shares_stop() {
         share_stop "${pidfile%.pid}"
     done
     as_user rm -rf -- "${dir:?}"
-    if as_user rmdir -- "$base/devvm" 2> /dev/null; then
-        as_user setfacl -x "u:$(qemu_user)" -- "$base" 2> /dev/null || true
-        # setfacl -x leaves the mask; without another named entry the folder goes back to
-        # its plain mode
-        acl=$(getfacl -cp -- "$base" 2> /dev/null) || acl=''
-        grep -qE '^(user|group):[^:]' <<< "$acl" || as_user setfacl -b -- "$base" 2> /dev/null || true
-    fi
 }
 
 # A VM made before devvm served its shares, while it is off: its definition and those of
@@ -4650,8 +4650,8 @@ cmd_reset() {
     # first (its state is discarded anyway), and a VM made before devvm served its shares
     # is switched as start does (probe P-14)
     if [[ $(libvirt_shares) == *" own "* ]] || { [[ $(libvirt_shares) == *" libvirt "* ]] && own_virtiofsd; }; then
-        # Before the VM is stopped: without a runtime directory it would stay off,
-        # not reverted (review of the branch, finding 5)
+        # Before the VM is stopped: with a pool devvm cannot keep sockets in, it would
+        # stay off, not reverted (review of the branch, finding 5)
         share_base_check || exit 1
         shares_lock
         case $(vm_state) in

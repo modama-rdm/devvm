@@ -43,7 +43,6 @@ EOF
     export FAKE_VFS_LOG=$TMP
     virtiofsd_bin() { echo "$TMP/bin/virtiofsd"; }
     OWN_VIRTIOFSD=''   # asked again, of the fake
-    mkdir -m 0700 "$TMP/run"
     setfacl() { echo "setfacl $*" >> "$TMP/acl"; }
     qemu_user() { echo libvirt-qemu; }
     # The harness's own clean-up, and the fakes a test left running
@@ -181,7 +180,9 @@ test_a_share_is_served_as_the_user_and_ended() {
     sock=$(share_socket devvm-ws)
     [ -S "$sock" ] || fail "no socket $sock"
     pid=$(share_pid "$sock") || fail "no virtiofsd for $sock"
-    assert_eq "$(stat -c %a "$TMP/run/devvm") $(stat -c %a "$(share_dir)")" "700 700" "modes of the socket directories"
+    # In the pool, beside the disk (the principal, 247)
+    assert_eq "$(share_dir)" "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.sockets" "the socket folder"
+    assert_eq "$(stat -c %a "$(share_dir)")" 700 "mode of the socket folder"
     # The options: ids squashed to the user's, #51's migration options, read-only where set
     local args
     args=$(cat "$TMP/vfs-args")
@@ -190,9 +191,12 @@ test_a_share_is_served_as_the_user_and_ended() {
     assert_contains "$args" "--shared-dir $TMP/data "
     assert_contains "$(grep -- "--shared-dir $TMP/data " <<< "$args")" " --readonly"
     assert_not_contains "$(grep -- "--shared-dir $TMP/repo " <<< "$args")" "--readonly"
-    # QEMU's user: search on the directories, read and write on each socket, nobody else
-    assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:x -- $TMP/run $TMP/run/devvm $(share_dir)"
+    # QEMU's user: search on the socket folder and read and write on each socket; nothing
+    # on the pool, which it can search already, as for the disks
+    assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:x -- $(share_dir)"
     assert_contains "$(cat "$TMP/acl")" "setfacl -m u:libvirt-qemu:rw -- $sock"
+    assert_not_contains "$(cat "$TMP/acl")" " -- $DEVVM_POOL_DIR
+"
     # status names it
     assert_contains "$(share_status_lines)" "Share:      $TMP/repo (writable), served as you, running (pid $pid)"
     assert_contains "$(share_status_lines)" "Share:      $TMP/data (read-only), served as you, running (pid "
@@ -202,11 +206,7 @@ test_a_share_is_served_as_the_user_and_ended() {
     pid=$(share_pid "$sock")
     shares_stop
     if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd still runs after shares_stop"; fi
-    [ ! -e "$TMP/run/devvm" ] || fail "the socket directory is left: $(ls -R "$TMP/run")"
-    # The last one takes QEMU's search on the runtime directory away again, and the mask
-    # that setfacl -x leaves
-    assert_eq "$(tail -n 2 "$TMP/acl")" "setfacl -x u:libvirt-qemu -- $TMP/run
-setfacl -b -- $TMP/run" "the last calls of setfacl"
+    [ ! -e "$(share_dir)" ] || fail "the socket folder is left: $(ls "$(share_dir)")"
 }
 
 # virtiofsd holds none of devvm's open files: with create's lock, a second create of the
@@ -251,23 +251,44 @@ test_a_virtiofsd_that_does_not_start_is_said_and_nothing_is_left() {
     assert_fails shares_start
     assert_contains "$(cat "$TMP/out")" "Cannot serve $TMP/repo to $DEVVM_VM_NAME: its virtiofsd did not start. It said:
     Error: the shared directory is gone"
-    [ ! -e "$TMP/run/devvm" ] || fail "left behind: $(ls -R "$TMP/run")"
+    [ ! -e "$(share_dir)" ] || fail "left behind: $(ls "$(share_dir)")"
 }
 
-# Paths devvm did not make are refused: no runtime directory (not logged in), a symlink
-test_the_socket_directory_must_be_the_users_own() {
+# Paths devvm did not make are refused: a symlink or a file where the socket folder goes;
+# a pool that others can write to, where one could swap the folder for theirs
+test_the_socket_folder_must_be_the_users_own() {
     . "$DEVVM"
     fake_virtiofsd
     stub_vm "shut off"
     mkdir "$TMP/elsewhere"
-    ln -s "$TMP/elsewhere" "$TMP/run/devvm"
+    ln -s "$TMP/elsewhere" "$(share_dir)"
     assert_fails shares_start
-    assert_contains "$(cat "$TMP/out")" "$TMP/run/devvm is not a directory of $USER_NAME's own"
+    assert_contains "$(cat "$TMP/out")" "$(share_dir) is not a folder of $USER_NAME's own"
     [ -z "$(ls "$TMP/elsewhere")" ] || fail "made something behind the symlink"
-    rm "$TMP/run/devvm"
-    rmdir "$TMP/run"
+    rm "$(share_dir)"
+    : > "$(share_dir)"
     assert_fails shares_start
-    assert_contains "$(cat "$TMP/out")" "$TMP/run is not $USER_NAME's runtime"
+    assert_contains "$(cat "$TMP/out")" "is not a folder of $USER_NAME's own"
+    rm "$(share_dir)"
+    chmod 0777 "$DEVVM_POOL_DIR"
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "other users can write to the pool $DEVVM_POOL_DIR
+(mode 777)"
+    [ ! -e "$(share_dir)" ] || fail "made the socket folder in a pool others can write to"
+    chmod 0751 "$DEVVM_POOL_DIR"
+    shares_start || fail "a pool of mode 751"
+}
+
+# A pool whose file system has no POSIX ACLs (NFS): said, nothing left running
+test_a_pool_without_acls_is_said() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off"
+    setfacl() { echo "setfacl: Operation not supported" >&2; return 1; }
+    assert_fails shares_start
+    assert_contains "$(cat "$TMP/out")" "setfacl could not give libvirt-qemu search on $(share_dir)"
+    assert_contains "$(cat "$TMP/out")" "an NFS pool has none"
+    [ -z "$(pgrep -f "^/usr/bin/python3 -I $TMP/bin/virtiofsd")" ] || fail "a virtiofsd is left"
 }
 
 test_a_name_too_long_for_the_socket_is_refused() {
@@ -422,7 +443,7 @@ test_the_child_that_serves_is_watched_and_ended_too() {
     share_pid "$sock" > /dev/null || fail "the stopped child holds the lock, but does not count"
     shares_stop
     if kill -0 "$child" 2> /dev/null; then fail "the stopped child $child is left"; fi
-    [ ! -e "$TMP/run/devvm" ] || fail "left: $(ls -R "$TMP/run")"
+    [ ! -e "$(share_dir)" ] || fail "left: $(ls "$(share_dir)")"
 }
 
 # A second start of the same VM waits for the first, then finds it running, and leaves its
@@ -451,14 +472,15 @@ test_a_second_start_waits_and_leaves_the_first_ones_virtiofsd() {
     kill -0 "$pid" 2> /dev/null || fail "the second start ended the first one's virtiofsd"
 }
 
-# reset without the runtime directory refuses before it stops the VM (review, finding 5)
-test_reset_without_a_runtime_directory_leaves_the_vm_running() {
+# reset with a pool that cannot hold the sockets refuses before it stops the VM (review,
+# finding 5)
+test_reset_with_an_unusable_pool_leaves_the_vm_running() {
     . "$DEVVM"
     fake_virtiofsd
     stub_vm running
-    rmdir "$TMP/run"
+    chmod 0777 "$DEVVM_POOL_DIR"
     assert_fails cmd_reset -y
-    assert_contains "$(cat "$TMP/out")" "is not $USER_NAME's runtime"
+    assert_contains "$(cat "$TMP/out")" "other users can write to the pool"
     assert_eq "$(cat "$TMP/state")" running "the VM's state"
     assert_not_contains "$(cat "$TMP/calls")" destroy
 }
@@ -475,7 +497,7 @@ test_create_cleanup_ends_the_shares_first() {
     CREATE_SHARES=1 MARK_PENDING=1 CREATE_DEFINED=1
     create_cleanup
     [ ! -e "$(shares_file)" ] || fail "the shares file is left"
-    [ ! -e "$TMP/run/devvm" ] || fail "left: $(ls -R "$TMP/run")"
+    [ ! -e "$(share_dir)" ] || fail "left: $(ls "$(share_dir)")"
 }
 
 test_destroy_ends_the_shares_and_removes_the_shares_file() {
@@ -489,7 +511,7 @@ test_destroy_ends_the_shares_and_removes_the_shares_file() {
     cmd_destroy -y > /dev/null
     if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd runs after destroy"; fi
     [ ! -e "$(shares_file)" ] || fail "the shares file is left"
-    [ ! -e "$TMP/run/devvm" ] || fail "the socket directory is left"
+    [ ! -e "$(share_dir)" ] || fail "the socket directory is left"
 }
 
 # create: the definition names the sockets, the shares file the folders, the virtiofsd
@@ -533,7 +555,7 @@ test_a_failed_create_leaves_no_virtiofsd_and_no_shares_file() {
     assert_fails cmd_create --no-wait
     assert_contains "$(cat "$TMP/out")" "virt-install failed"
     [ ! -e "$(shares_file)" ] || fail "the shares file is left"
-    [ ! -e "$TMP/run/devvm" ] || fail "left: $(ls -R "$TMP/run")"
+    [ ! -e "$(share_dir)" ] || fail "left: $(ls "$(share_dir)")"
     [ -z "$(pgrep -f "^/usr/bin/python3 -I $TMP/bin/virtiofsd")" ] || fail "a virtiofsd is left"
 }
 
