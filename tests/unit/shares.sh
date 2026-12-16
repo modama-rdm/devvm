@@ -48,6 +48,15 @@ EOF
     # The harness's own clean-up, and the fakes a test left running
     trap 'end_fakes; rm -rf "${TMP:?}"' EXIT
 }
+# Whether PID runs: it exists and is no zombie. kill -0 counts a zombie as running, and
+# where the PID 1 of a container reaps no orphans (GitHub's job containers), every ended
+# virtiofsd stays one (CI of modama-rdm/devvm#38, unit-hosts)
+alive() {   # PID
+    local s
+    s=$(cat "/proc/$1/stat" 2> /dev/null) || return 1
+    s=${s##*) }
+    [ "${s%% *}" != Z ]
+}
 # Ends what a test left running
 end_fakes() { pkill -f "^/usr/bin/python3 -I $TMP/bin/virtiofsd" 2> /dev/null || true; }
 
@@ -205,10 +214,10 @@ setfacl --set u::rwx,g::---,o::---,u:libvirt-qemu:--x -- $(share_dir)"
     assert_contains "$(share_status_lines)" "Share:      $TMP/data (read-only), served as you, running (pid "
     # A second start ends the first one and starts anew
     shares_start
-    if kill -0 "$pid" 2> /dev/null; then fail "the first virtiofsd still runs"; fi
+    if alive "$pid"; then fail "the first virtiofsd still runs"; fi
     pid=$(share_pid "$sock")
     shares_stop
-    if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd still runs after shares_stop"; fi
+    if alive "$pid"; then fail "virtiofsd still runs after shares_stop"; fi
     [ ! -e "$(share_dir)" ] || fail "the socket folder is left: $(ls "$(share_dir)")"
 }
 
@@ -242,7 +251,7 @@ test_a_stale_pid_file_counts_for_nothing() {
     sleep 0.3
     share_pid "$(share_socket devvm-ws)" > /dev/null || fail "a locked pid file"
     share_stop "$(share_socket devvm-ws)"
-    kill -0 "$other" 2> /dev/null || fail "share_stop killed a process that is no virtiofsd of the socket"
+    alive "$other" || fail "share_stop killed a process that is no virtiofsd of the socket"
     kill "$other" %2 2> /dev/null || true
 }
 
@@ -319,7 +328,7 @@ test_a_pool_path_with_pattern_characters_is_no_pattern() {
     local pid
     pid=$(share_pid "$(share_socket devvm-ws)")
     shares_stop
-    if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd $pid is left in a pool named c++pool[1]"; fi
+    if alive "$pid"; then fail "virtiofsd $pid is left in a pool named c++pool[1]"; fi
 }
 
 # create refuses a pool it cannot keep sockets in before the download (both reviewers)
@@ -516,7 +525,7 @@ test_the_child_that_serves_is_watched_and_ended_too() {
     sleep 0.3
     share_pid "$sock" > /dev/null || fail "the stopped child holds the lock, but does not count"
     shares_stop
-    if kill -0 "$child" 2> /dev/null; then fail "the stopped child $child is left"; fi
+    if alive "$child"; then fail "the stopped child $child is left"; fi
     [ ! -e "$(share_dir)" ] || fail "left: $(ls "$(share_dir)")"
 }
 
@@ -543,7 +552,7 @@ test_a_second_start_waits_and_leaves_the_first_ones_virtiofsd() {
     shares_unlock
     wait "$second" || fail "the second start failed: $(cat "$TMP/second.log")"
     assert_contains "$(cat "$TMP/second.log")" "is already running"
-    kill -0 "$pid" 2> /dev/null || fail "the second start ended the first one's virtiofsd"
+    alive "$pid" || fail "the second start ended the first one's virtiofsd"
 }
 
 # reset with a pool that cannot hold the sockets refuses before it stops the VM (review,
@@ -583,7 +592,7 @@ test_destroy_ends_the_shares_and_removes_the_shares_file() {
     local pid
     pid=$(share_pid "$(share_socket devvm-ws)")
     cmd_destroy -y > /dev/null
-    if kill -0 "$pid" 2> /dev/null; then fail "virtiofsd runs after destroy"; fi
+    if alive "$pid"; then fail "virtiofsd runs after destroy"; fi
     [ ! -e "$(shares_file)" ] || fail "the shares file is left"
     [ ! -e "$(share_dir)" ] || fail "the socket directory is left"
 }

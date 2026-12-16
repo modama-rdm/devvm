@@ -308,6 +308,8 @@ test_create_warns_about_writable_shared_folders() {
     . "$DEVVM"
     stub_create_in_order
     own_virtiofsd() { return 1; }
+    # A virtiofsd, also on a host without one (CI's job containers)
+    virtiofsd_bin() { echo /usr/libexec/virtiofsd; }
     DEVVM_SHARE_WORKSPACE=1
     DEVVM_MOUNTS="source=$TMP/data,target=/data source=$TMP/ro,target=/ro,readonly"
     out=$(cmd_create --no-wait 2>&1) || true
