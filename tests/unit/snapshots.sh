@@ -124,6 +124,7 @@ stub_reset() {   # STATE of the snapshot (running or shutoff)
     snapshot_exists() { :; }
     check_shares() { :; }
     warn_shares() { :; }   # tested in mounts.sh
+    libvirt_shares() { :; }   # a VM without shares; with them: shares.sh
     unpushed_report() { :; }
     has_managed_save() { return 1; }
     ensure_network() { :; }   # tested in save.sh

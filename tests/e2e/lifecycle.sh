@@ -106,8 +106,17 @@ EOF
 
     assert_contains "$(cat "$TMP/create.log")" "Creating $name: 2 vCPUs, 2048 MB RAM, 10 GB disk"
     assert_not_contains "$(cat "$TMP/create.log")" "reconnect to the console"
-    # N10: the writable shares, the checkout and ../data, are named in a warning
-    assert_contains "$(cat "$TMP/create.log")" "Warning: root in the VM can leave a program in $TMP/repo, $TMP/data that runs as root on this host"
+    # N10: devvm serves the shares as the user, where virtiofsd can map ids (1.13 and
+    # later); with an older one libvirt does, and the writable ones are named in a warning
+    if /usr/libexec/virtiofsd --help 2>&1 | grep -q -- --translate-uid ||
+        /usr/lib/qemu/virtiofsd --help 2>&1 | grep -q -- --translate-uid; then
+        assert_contains "$(cat "$TMP/create.log")" "  serves them as you (virtiofsd "
+        assert_not_contains "$(cat "$TMP/create.log")" "Warning: root in the VM"
+        local own=1
+    else
+        assert_contains "$(cat "$TMP/create.log")" "Warning: root in the VM can leave a program in $TMP/repo, $TMP/data that runs as root on this host"
+        local own=''
+    fi
     out=$("$DEVVM" status)
     assert_contains "$out" "State:      running"
     assert_contains "$out" "Size:       2 vCPUs, 2048 MB RAM"
@@ -147,6 +156,12 @@ EOF
     assert_eq "$("$DEVVM" ssh pwd)" /workspaces/repo "ssh CMD runs in the workspace"
     "$DEVVM" ssh "touch from-vm"
     [ -O from-vm ] || fail "file from the VM missing or not owned by $(id -un)"
+    if [ -n "$own" ]; then
+        # N10: root's copy of a shell, setuid, is the user's on the host (more: shares.sh)
+        "$DEVVM" ssh 'sudo sh -c "cp /bin/sh suid; chown root:root suid; chmod 4755 suid"' || true
+        no_setuid_root suid
+        rm -f suid
+    fi
 
     # N10, review M2: a read-only share holds against root in the VM, also after a remount
     # read-write in the VM (virtiofsd --readonly on the host)
@@ -250,7 +265,11 @@ EOF
     assert_contains "$("$DEVVM" status)" "State:      shut off"
     "$DEVVM" start 2>&1 | tee "$TMP/start.log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || fail "start failed"
-    assert_contains "$(cat "$TMP/start.log")" "Warning: root in the VM can leave a program in $TMP/repo, $TMP/data"
+    if [ -n "$own" ]; then
+        assert_not_contains "$(cat "$TMP/start.log")" "Warning: root in the VM"
+    else
+        assert_contains "$(cat "$TMP/start.log")" "Warning: root in the VM can leave a program in $TMP/repo, $TMP/data"
+    fi
     assert_eq "$("$DEVVM" ssh echo up)" up "ssh right after start"
 
     step "save keeps the memory, start restores it and sets the clock; reset drops it"

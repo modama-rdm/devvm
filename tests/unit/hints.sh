@@ -201,9 +201,10 @@ test_missing_packages_are_named_before_the_group() {
     assert_contains "$out" "virsh"
     assert_contains "$out" "qemu-img"
     assert_contains "$out" "the group libvirt"
-    assert_not_contains "$out" "virt-install,"
+    assert_contains "$out" "setfacl"   # the package acl, for the sockets of the shares (N10)
+    assert_contains "$out" "(missing: virsh, qemu-img, setfacl, the group libvirt)"
     # qemu-img is in qemu-utils, which qemu-system-x86 only recommends (review of the field-test fixes)
-    assert_contains "$out" "    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd"
+    assert_contains "$out" "    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd acl"
     assert_contains "$out" "sudo usermod -aG libvirt $USER_NAME"
     # The install first, the group after it
     install=$(grep -n "apt install" <<< "$out" | cut -d: -f1)
@@ -223,12 +224,12 @@ test_the_install_line_follows_the_hosts_family() {
         printf '%b' "$text" > "$OS_RELEASE"
         assert_eq "$(prerequisites_hint 2>&1 | grep -x '    sudo [a-z]* install .*')" "$line" "$text"
     done <<'EOF'
-ID=debian\nVERSION_ID="13"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
-ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
-ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst
-ID=ubuntu\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst
-ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.3"\n|    sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd
-ID=arch\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd
+ID=debian\nVERSION_ID="13"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd acl
+ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd acl
+ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst acl
+ID=ubuntu\nVERSION_ID="22.04"\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst acl
+ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.3"\n|    sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd acl
+ID=arch\n|    sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd acl
 EOF
     printf 'ID=arch\n' > "$OS_RELEASE"
     assert_contains "$(prerequisites_hint 2>&1)" "Install them first (on Debian):"
@@ -238,7 +239,7 @@ EOF
 
 test_with_the_packages_only_the_group_is_named() {
     . "$DEVVM"
-    stub_system virsh virt-install qemu-img
+    stub_system virsh virt-install qemu-img setfacl
     getent() { echo "libvirt:x:120:"; }
     local out
     out=$(prerequisites_hint 2>&1)
@@ -279,7 +280,7 @@ test_without_site_settings_setup_is_the_last_step() {
 
 test_nothing_missing_is_said_by_nothing() {
     . "$DEVVM"
-    stub_system virsh virt-install qemu-img
+    stub_system virsh virt-install qemu-img setfacl
     getent() { echo "libvirt:x:120:"; }
     in_libvirt_group() { return 0; }
     if prerequisites_missing; then fail "nothing is missing"; fi

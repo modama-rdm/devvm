@@ -89,8 +89,10 @@ test_missing_mount_source_says_where_it_is_set() {
     assert_contains "$(cat "$TMP/out")" "set in the environment."
 }
 
-# A VM whose definition shares the checkout and $TMP/data; virsh logs what it is asked
+# A VM whose definition shares the checkout and $TMP/data, served by libvirt (a virtiofsd
+# before 1.13; the shares devvm serves: shares.sh); virsh logs what it is asked
 stub_vm_with_shares() {
+    own_virtiofsd() { return 1; }
     require_vm() { :; }
     vm_ssh() { :; }
     vm_ip() { echo 192.0.2.1; }

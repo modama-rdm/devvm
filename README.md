@@ -20,16 +20,16 @@ can carry its own settings, provisioning and commands in a `.devvm/` folder, see
 
 ## Prerequisites
 
-- KVM, libvirt, `virt-install` and `qemu-img` on the host, and `virtiofsd` for shared
-  folders. Hosts of Debian 13, Ubuntu 22.04, 24.04 and 26.04 and Rocky 9 and 10 are
-  supported:
-  - Debian and Ubuntu: `sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd`
+- KVM, libvirt, `virt-install`, `qemu-img` and `setfacl` on the host, and `virtiofsd`
+  for shared folders. Hosts of Debian 13, Ubuntu 22.04, 24.04 and 26.04 and Rocky 9 and
+  10 are supported:
+  - Debian and Ubuntu: `sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system virtinst virtiofsd acl`
     (`qemu-img` is in `qemu-utils`, which `qemu-system-x86` only recommends; Ubuntu
     22.04 has no `virtiofsd` package, its QEMU brings the old one: leave it out there).
     On Ubuntu 24.04 (22.04 not tried), QEMU cannot take a live snapshot of a VM with a
     shared folder: `snapshot` refuses and names the commands to take it while the VM is off,
     and `create` leaves the VM without "clean" and says so.
-  - Rocky: `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd`, then
+  - Rocky: `sudo dnf install qemu-kvm qemu-img libvirt virt-install virtiofsd acl`, then
     `sudo systemctl start virtqemud.socket virtnetworkd.socket virtstoraged.socket`
     (the install enables them for the next boot only). With SELinux enforcing, keep
     the pool under `/var/lib/libvirt/images`; elsewhere `devvm setup` prints the
@@ -272,9 +272,8 @@ in a running VM, but empty and not writable; `status` flags it, and `start`, `re
 `test` refuse until the folder is back or the VM is re-created without it. libvirt
 could not start the VM's virtiofsd without the folder, and a failed `reset` could leave
 the VM off with an orphaned virtiofsd that blocks every later start. The share does
-not support POSIX ACLs (`setfacl`) or `chattr`: libvirt starts virtiofsd without
-`--posix-acl`, and AppArmor does not allow another binary. Put what needs them on a
-volume. The guest memory is shared with virtiofsd, which libvirt sets up
+not support POSIX ACLs (`setfacl`) or `chattr`: virtiofsd runs without `--posix-acl`,
+which its id mapping (`--translate-uid`) rules out. Put what needs them on a volume. The guest memory is shared with virtiofsd, which libvirt sets up
 (`memoryBacking` memfd); live snapshots and `reset` work as without shares, given a
 recent virtiofsd and QEMU: with older ones (Ubuntu 24.04's) QEMU refuses a live snapshot
 of a VM with a share ("vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"), and
@@ -301,18 +300,44 @@ the host through the checkout. For such work use a VM without a shared checkout
 (`DEVVM_SHARE_WORKSPACE=0`, see "Without a shared checkout: push and fetch"), or read
 what changed in these files before you run anything on the host.
 
-**Known limitation: root in a VM can leave a program in a writable shared folder that
-runs as root on the host.** libvirt runs virtiofsd, which serves the shared folders, as
-root, and cannot yet map the VM's ids to yours. So root in the VM (any process with
-`sudo`) can create a file owned by root there, a setuid one too: whoever runs it on the
-host, or a git hook that runs it, gets root. `create`, `start` and `reset` warn when a
-VM has a writable shared folder, the shared checkout included. To avoid it, make the VM
+**Shared folders are served as you.** devvm starts one `virtiofsd` per shared folder
+itself, as your user, before the VM starts, and stops it after the VM stops; libvirt
+connects the VM to its socket. So whatever root in the VM writes into a shared folder
+belongs to you on the host: a setuid bit makes a program run as you, device nodes are
+refused, and root's own files there cannot be changed. `create` says "serves them as
+you", and `status` has a line per folder:
+
+```
+Share:      /home/you/src/p (writable), served as you, running (pid 4711)
+Share:      /home/you/data (read-only), served as you, running (pid 4712)
+```
+
+There is nothing to run by hand: `create`, `start`, `reset` and `save` start or stop the
+processes. They are not services of systemd: they keep running when you log out (as
+long as logind does not kill your processes, the default). Their sockets are in
+`/run/user/<uid>/devvm/<VM>/`, a folder only you can open; QEMU's user
+(`libvirt-qemu`, on Rocky `qemu`) gets access to it with an ACL, which is why devvm
+needs `setfacl` (Debian's and Ubuntu's package `acl`). If a process ends while the VM
+runs, the VM loses that folder; `status` says so, and `stop` and `start` bring it back.
+A VM that libvirt starts without devvm (`virsh start`, autostart) does not come up:
+start it with `devvm start`.
+
+A VM made with an earlier devvm still has libvirt's virtiofsd, as root, and `start` and
+`reset` warn about its writable folders. Its next `devvm start` while it is off (or a
+`reset`) switches it, and its snapshots, with one line saying so; a VM saved to disk is
+switched at a later start, once it has been shut off.
+
+**Known limitation where virtiofsd is older than 1.13 (Ubuntu 22.04 and 24.04), and for
+devvm run as root itself (not through `sudo`):** libvirt runs virtiofsd as root there and cannot map the VM's ids to
+yours. So root in the VM (any process with `sudo`) can create a file owned by root in a
+writable shared folder, a setuid one or a device node too: whoever runs it on the host,
+or a git hook that runs it, gets root. `create`, `start` and `reset` warn when such a VM
+has a writable shared folder, the shared checkout included. To avoid it, make the VM
 without the shared checkout (`DEVVM_SHARE_WORKSPACE=0`) and share other folders
 `readonly` (root in the VM cannot write them, not even after remounting them), or use
 `--backend podman` as your user (rootless), which maps root of the machine to one of
-your subordinate ids. Under `qemu:///session`, virtiofsd runs as you, and devvm does not
-warn.
-A later devvm is to run virtiofsd itself, as you, which closes this.
+your subordinate ids. Under `qemu:///session`, libvirt runs virtiofsd as you, and devvm
+does not warn.
 
 ## VM names: one per branch or worktree by default
 
