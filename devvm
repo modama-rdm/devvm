@@ -2384,7 +2384,7 @@ share_stop() {   # SOCKET
     pid=$(share_pid "$1") || return 0
     # Compared as text: the pool's path may hold characters of a regular expression
     # (second double review, both reviewers)
-    for p in $(pgrep -g "$pid" || true); do
+    for p in $(share_group "$pid"); do
         [[ "$({ tr '\0' ' ' < "/proc/$p/cmdline"; } 2> /dev/null || true) " != *" --socket-path=$1 "* ]] || ours=1
     done
     [ -n "$ours" ] || return 0
@@ -2400,13 +2400,25 @@ share_stop() {   # SOCKET
         sleep 0.2
     done
 }
+# The processes of group PGID that have not ended (no zombies), "PID STATE" per line, read
+# from /proc: pgrep (procps) is no dependency of devvm (N7), and it lists zombies, of which
+# a container whose PID 1 reaps no orphans keeps every ended virtiofsd (CI of
+# modama-rdm/devvm#38)
+share_group_states() {   # PGID
+    local f line s
+    for f in /proc/[0-9]*/stat; do
+        { read -r line < "$f"; } 2> /dev/null || continue
+        line=${line##*) }   # after the command name, which may hold spaces and parentheses
+        read -r -a s <<< "$line"   # state ppid pgrp ...
+        if [ "${s[2]}" != "$1" ] || [ "${s[0]}" = Z ]; then continue; fi
+        f=${f#/proc/}
+        echo "${f%/stat} ${s[0]}"
+    done
+}
+share_group() { share_group_states "$1" | cut -d' ' -f1; }   # PGID
 # The members of the virtiofsd group PID that are stopped (SIGSTOP), space-separated
 share_stopped() {   # PID
-    local p out=''
-    for p in $(pgrep -g "$1" || true); do
-        [ "$(awk '{ print $3 }' "/proc/$p/stat" 2> /dev/null)" != T ] || out+="$p "
-    done
-    echo "${out% }"
+    share_group_states "$1" | awk '$2 == "T" { printf "%s%s", sep, $1; sep = " " }'
 }
 # Starts the virtiofsd of one share as the user, and gives QEMU's user its socket. The
 # options: ids of the guest all squashed to the user's (only the user's own files can be
