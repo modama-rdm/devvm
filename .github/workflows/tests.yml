@@ -73,6 +73,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          # tests/e2e/shares.sh makes a VM with the devvm of an earlier commit
+          fetch-depth: 0
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -84,8 +86,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck python3-yaml libvirt-daemon-system libvirt-clients virtinst \
-              qemu-system-x86 qemu-utils virtiofsd genisoimage
+              qemu-system-x86 qemu-utils virtiofsd genisoimage acl
           sudo usermod -aG libvirt "$USER"
+          # devvm puts the sockets of the shares it serves into the user's runtime
+          # directory, which logind makes for a login; the runner's user has none
+          sudo loginctl enable-linger "$USER"
+          for i in $(seq 20); do [ -d "/run/user/$(id -u)" ] && break; sleep 1; done
+          ls -ld "/run/user/$(id -u)"
           /usr/libexec/virtiofsd --version || /usr/lib/qemu/virtiofsd --version
           qemu-system-x86_64 --version | head -1
           virsh --version
