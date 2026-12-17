@@ -338,7 +338,11 @@ echo '/var/lib/libvirt/images/devvm/*.sockets/*.sock rw,' | sudo tee /etc/apparm
 
 What the line allows: every QEMU on the host, of any VM, may connect to every socket
 of devvm's shared folders in that pool, as long as the socket's own permissions let it
-(devvm gives them only to QEMU's user). It allows nothing else. devvm runs no sudo
+(devvm gives them only to QEMU's user). It allows nothing else. An administrator who
+wants a compromised VM's QEMU kept from the other VMs' sockets can write one rule per
+VM instead, with `<pool>/<VM>.sockets/*.sock` in place of `*.sockets/*.sock`, at the
+cost of a sudo step for every new VM; then set `DEVVM_APPARMOR_CHECK=0`, since devvm
+looks for the pool's line. devvm runs no sudo
 itself. Where an administrator wrote a rule of their own that devvm does not recognise,
 `DEVVM_APPARMOR_CHECK=0` in `site.env` skips the check; a pool whose path holds spaces,
 quotes or characters such as `*`, `?`, `[`, `{`, `,` or `#` gets no printed rule.
