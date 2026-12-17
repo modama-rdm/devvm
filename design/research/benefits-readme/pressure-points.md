@@ -1,0 +1,31 @@
+# Pressure points for devvm's README
+
+Benefit statements rated by two independent raters (compelling x relevance, 0 to 9 each), built items only, doubted ones and later duplicates left out (`ratings-combined.md`, made by `combine.py`). Fourteen scored 9 with both raters; the skill asks for 10 to 12, and all fourteen are kept because they tie. The disputed ones (one rater at 6 or more, the other at 4 or less) are listed in `ratings-combined.md` and belong in the body, not the opening.
+
+Two of the fourteen (S049, S066) are statements about the current README's opening itself: what it says about devcontainers and about host credentials. They count for what they say, not for where it stood.
+
+| id | stakeholder | desire | statement | scores |
+|---|---|---|---|---|
+| S001 | Developer | convenience | Developer achieves convenience through the shared checkout when they edit in the host's editor and run the services in the VM, because the checkout is shared read-write at `/workspaces/<folder>` and commits made in the VM are commits in the host repository, with no push or fetch. | 9, 9 |
+| S002 | Developer | safety | A developer achieves safety through Docker in the VM when the project's services run with Docker Compose, because membership in the host's `docker` group is effectively root on the host, and with devvm Docker runs inside the VM, so that membership is not needed. | 9, 9 |
+| S009 | Developer with a coding agent | time saving | Developer with a coding agent achieves time saving through passwordless `sudo` and Docker in the VM when the agent needs a system package in the middle of a task, because the VM user may install, build and run inside without a password, so the task does not wait for the person. | 9, 9 |
+| S017 | Principal running agent machines | safety | The principal running agent machines achieves safety through agent machines when an agent with `sudo` pushes by itself, because the machine holds nothing of the person: no shared folder, no forwarded SSH agent, no git identity, no shared Claude token. | 9, 9 |
+| S025 | Developer | flexibility | A developer achieves flexibility through a whole machine when the project needs kernel settings, privileged containers or system-wide installs, because the VM is a machine of its own where these work as on a server, which a devcontainer does not offer. | 9, 9 |
+| S049 | First visitor | insights and understanding | First visitor achieves understanding through the README's opening when they compare devvm with the devcontainer they know, because it names the cases a devcontainer does not cover: Docker Compose orchestration, privileged containers, kernel and system settings, system-wide installs, and a coding agent free to do all of that. | 9, 9 |
+| S066 | First visitor | insights and understanding | First visitor achieves understanding through the README's second paragraph when they ask whether it is safe to let an agent loose in a VM, because it says what the VM gets: the shared checkout, or commits by push, and no host credentials except a Claude Code token on opt-in. | 9, 9 |
+| S071 | Test runner | simplicity | Test runner achieves simplicity through `devvm test` in a script or CI job, because it is one command that exits with the test command's status. | 9, 9 |
+| S073 | Developer with a coding agent | safety | Developer with a coding agent achieves safety through a VM without host credentials when a package the agent installs runs code of its own, because nothing of the host's keys or logins is in the VM, apart from a Claude token on opt-in. | 9, 9 |
+| S085 | Developer with a long-lived VM | stability | Developer with a long-lived VM achieves stability through `devvm use` after `git switch -c` to the next branch, because the checkout keeps its VM under a name of its own, with the installed tools, containers, volumes and Claude Code login, and the name is kept per worktree and never committed. | 9, 9 |
+| S136 | Developer with a coding agent | safety | A developer with a coding agent achieves safety through pushes from the host when the agent in the VM tries to push upstream, because commits travel through the host repository and the VM holds no upstream credentials, so an agent cannot push with the person's keys. | 9, 9 |
+| S186 | Developer | time saving | Developer achieves time saving through `devvm create` when starting on a new branch, because one command downloads and checks the base image, makes and boots the VM, installs the packages, runs the project's provisioning and takes the snapshot "clean". | 9, 9 |
+| S262 | First visitor | simplicity | A first visitor achieves simplicity through `devvm create` when trying whether devvm fits their project, because between a git checkout and a VM ready for `devvm ssh` there is one command. | 9, 9 |
+| S264 | Developer with a coding agent | control | A developer with a coding agent achieves control through the workflow the README teaches when the agent finishes a change, because the agent commits in the VM and the person reviews in the worktree on the host and pushes upstream from there, so every upstream change passes their review. | 9, 9 |
+
+## The person's check `[stand-in]`
+
+The principal was not available; a stand-in (a fresh sub-agent that saw this file, the stakeholders, the disputed and doubted lists and the principal's earlier words) checked the list. Its answers are in `standin-pressure-points.md`; applied here, for the principal to confirm:
+
+- Keep all fourteen; S186 and S262 (one `devvm create` from a checkout to a ready VM) are one point.
+- Pair S136 (pushes go from the host) with the risk the raters doubted in S232: with a shared checkout, code in the VM can change files the host runs later (git hooks, `.devvm/`); say how an unshared VM avoids it (S058).
+- Also in the body, each in its function's section: `reset` that lists unpushed work and asks (S218), a test run from "clean" (S061), membership in `libvirt` instead of `sudo` (S065), the site's size limits (S120), the unshared VM for one commit (S089), `fetch` and the person deciding what goes upstream (S043), read-only shares against root (S036), the checks of `cp` out of a VM (S184).
+- No second round: profit had no statement from either writer, and the principal's rule is to include it only if independent raters find it convincing.
