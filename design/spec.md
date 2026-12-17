@@ -503,7 +503,10 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   and `save` give up the shares lock once they have ended the shares, and a `start` that
   finds the VM running gives up both: create's restart of an EL guest (`stop`, then
   `start` in one devvm) would otherwise take the snapshots lock while it holds the shares
-  lock. [seventh double review]
+  lock. [seventh double review] `stop` reads the VM's state again once it holds the
+  shares lock, and leaves the virtiofsd and sockets of a VM that a `start` holding the
+  lock has started meanwhile; `reset` looks for its snapshot again once it holds the
+  snapshots lock, before it stops the VM. [eighth double review]
 - **The socket:** `<pool>/<VM>.sockets/TAG.sock`, beside the VM's disk (shorter than
   108 bytes, else `create` refuses the VM name) [the principal on #40, 2026-12-16, 247:
   "Yes, before handover please! This sounds sensible to keep them together."; first in
@@ -550,9 +553,12 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   whose definition or snapshots carry `<readonly/>` beside a socket (made by an earlier
   devvm of this branch), so that a reset to "clean" does not bring back libvirt's
   virtiofsd, nor fail; one line says what was done (the switch, `<readonly/>` taken out
-  of the definition, or only the snapshots defined again). A definition or snapshot
+  of the definition, or only the snapshots defined again; a resumed repair that also
+  defines the definition again says that the VM and its snapshots were defined again
+  [eighth double review]). A definition or snapshot
   counts as changed only where its text differs, not its blank line at the end, which
-  `virsh` prints [seventh double review: otherwise every start redefined].
+  `virsh` prints [seventh double review: otherwise every start redefined]; a file devvm
+  cannot read counts as changed [eighth double review].
   It is resumable [fourth double review, 270]: once libvirt has taken the new
   definition, every snapshot is saved in
   `<pool>/<VM>.snapshots-before/` (the user's, `0700`; dumped with `--security-info`):
@@ -561,12 +567,15 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   work files lie in `<pool>/<VM>.snapshots-work` (`0700`), not in `/tmp`. Each step
   until then is checked (the definition and each snapshot dumped, not empty, the list of
   snapshots, which one is current, where `virsh` fails with anything but "has no current
-  snapshot", the shares file, the folder saved whole): a failure says what failed and
+  snapshot" (its error output read apart from its answer, so that lines such as
+  `LIBVIRT_DEBUG=1` adds neither lose the current mark nor stand for the reason [eighth
+  double review]), the shares file, the folder saved whole): a failure says what failed and
   that nothing was removed, and leaves no folder; where the folder could not be saved
   after libvirt took the definition, it says so instead, and that the next `start`
   repairs the snapshots; a definition libvirt refuses is said with where to look
   (`virsh edit`) or to make the VM anew, and in a resumed repair that the snapshots
-  removed earlier are kept in the folder [sixth and seventh double review]. With the list,
+  an earlier `start` or `reset` may have removed are kept in the folder [sixth, seventh
+  and eighth double review]. With the list,
   devvm removes the metadata of every listed snapshot libvirt still has (`--metadata`,
   each checked), defines all again, and removes the folder only when libvirt lists every
   one. A refusal says "Cannot start" or "Cannot reset" (and for reset that the VM is
@@ -615,8 +624,16 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   virt-aa-helper 12.0.0), and all QEMUs run as one user [sixth review; the principal,
   303: "ok"]. Nor would pools of their own, for the same reasons: AppArmor does not keep
   VMs apart here, and the README says to keep VMs that must not reach each other on
-  different hosts; `qemu:///session` is not checked for it [seventh double review, both
-  reviewers: it corrects the README's advice of separate pools, which 303 accepted].
+  different hosts [seventh double review, both reviewers: it corrects the README's
+  advice of separate pools, which 303 accepted]. What stays open is a window: virtiofsd
+  takes one connection, refuses every later one while it serves (connection refused,
+  the socket file left in place), and ends when that one closes, so a QEMU that is
+  taken over can connect to another VM's socket only from the start of that VM's
+  virtiofsd (`create`, `start`, `reset`) until its own QEMU connects, and then gets that
+  VM's shared folders while that VM's start fails. [eighth double review: tried with
+  virtiofsd 1.13.2 as the user, two clients on its socket] Under `qemu:///session`
+  devvm serves no folders itself (`own_virtiofsd`): libvirt runs virtiofsd as the user,
+  and this rule does not apply.
   devvm runs no sudo: `create`
   (before the download), `start` and `reset` stop where no file in that folder (nor
   `local/abstractions/libvirt-qemu`) holds the line, compared without comments and
