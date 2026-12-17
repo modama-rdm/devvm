@@ -2599,16 +2599,20 @@ shares_start() {   # [LINES]
 }
 # After QEMU has ended (stop, save, destroy, a failed start): ends what is left of the
 # VM's virtiofsd and removes its socket folder
+# The shares lock, where it was not held before, is given up again: stop and save end, but
+# create's restart starts the VM next, which takes the snapshots lock (seventh review)
 shares_stop() {
-    local dir pidfile
+    local dir pidfile took=''
     dir=$(share_dir)
     [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+    [ -n "${SHARES_LOCK_FD:-}" ] || took=1
     shares_lock
     for pidfile in "$dir"/*.sock.pid; do
         [ -e "$pidfile" ] || continue
         share_stop "${pidfile%.pid}"
     done
     as_user rm -rf -- "${dir:?}"
+    [ -z "$took" ] || shares_unlock
 }
 
 # The definition and the snapshots of a VM, while it is off, in the one form that every
@@ -2650,7 +2654,7 @@ shares_stop() {
 # refused definition leaves no folder that would make every later command refuse. [sixth
 # double review of the branch, 2026-12-17]
 shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the reason said
-    local what=$1 tmp dir n name current out stale='' err switched='' resumed='' list=''
+    local what=$1 tmp dir n name current out stale='' err switched='' resumed='' list='' defined=''
     local -a names
     dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
     tmp=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work
@@ -2684,7 +2688,16 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
             return 1
         fi
         mapfile -t names <<< "$out"
-        current=$(virsh snapshot-current "$DEVVM_VM_NAME" --name 2> /dev/null) || current=''
+        # None is current: virsh fails, with only this line (virsh 11.3.0); any other
+        # failure stops, as the redefine would lose the mark (seventh review)
+        if current=$(LC_ALL=C virsh snapshot-current "$DEVVM_VM_NAME" --name 2>&1); then
+            :
+        elif [ "$(grep -v '^[[:space:]]*$' <<< "$current" || true)" = "error: domain '$DEVVM_VM_NAME' has no current snapshot" ]; then
+            current=''
+        else
+            shares_fix_stop "$what" "libvirt did not say which snapshot is current: $(grep -v '^[[:space:]]*$' <<< "$current" | head -n 1 || true)"
+            return 1
+        fi
         n=0
         for name in "${names[@]}"; do
             [ -n "$name" ] || continue
@@ -2699,7 +2712,7 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
             else
                 as_user cp -- "$tmp/$n.xml" "$tmp/$n.new.xml"
             fi || { shares_fix_stop "$what" "devvm could not write $tmp/$n.new.xml"; return 1; }
-            cmp -s "$tmp/$n.xml" "$tmp/$n.new.xml" || stale=1
+            xml_same "$tmp/$n.xml" "$tmp/$n.new.xml" || stale=1
             list+="$n"$'\t'"$([ "$name" = "$current" ] && echo 1 || echo 0)"$'\t'"$name"$'\n'
         done
         if [ -n "$stale" ] && ! printf '%s' "$list" | as_user tee -- "$tmp/list" > /dev/null; then
@@ -2707,11 +2720,11 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
             return 1
         fi
     fi
-    if cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml" && [ -z "$stale" ] && [ -z "$resumed" ]; then
+    if xml_same "$tmp/vm.xml" "$tmp/vm-new.xml" && [ -z "$stale" ] && [ -z "$resumed" ]; then
         as_user rm -rf -- "${tmp:?}"
         return 0
     fi
-    if ! cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml"; then
+    if ! xml_same "$tmp/vm.xml" "$tmp/vm-new.xml"; then
         # The shares libvirt served, beside those devvm serves already (a mixed definition);
         # through a new file, not read and written at once
         if [ -s "$tmp/shares" ] && ! { { cat "$tmp/shares"; [ ! -f "$(shares_file)" ] ||
@@ -2722,11 +2735,19 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
         fi
         if ! err=$(virsh define "$tmp/vm-new.xml" 2>&1 > /dev/null); then
             echo "Cannot $what $DEVVM_VM_NAME: libvirt refused its definition with devvm's sockets: $err" >&2
-            echo "Nothing was removed, and its snapshots are as they were. See the definition (virsh -c $(printf %q "$DEVVM_LIBVIRT_URI") edit $DEVVM_VM_NAME)," >&2
+            if [ -n "$resumed" ]; then
+                # Said as it is: an earlier run removed snapshots (seventh review)
+                echo "An earlier $PROG start removed the metadata of snapshots, which are kept in $dir;" >&2
+                echo "they are defined again once libvirt takes the definition: the next $PROG start carries it on." >&2
+                echo "See the definition (virsh -c $(printf %q "$DEVVM_LIBVIRT_URI") edit $DEVVM_VM_NAME)," >&2
+            else
+                echo "Nothing was removed, and its snapshots are as they were. See the definition (virsh -c $(printf %q "$DEVVM_LIBVIRT_URI") edit $DEVVM_VM_NAME)," >&2
+            fi
             echo "or make the VM anew ($PROG -n $DEVVM_VM_NAME destroy, then create)." >&2
             as_user rm -rf -- "${tmp:?}"
             return 1
         fi
+        defined=1
     fi
     [ -s "$tmp/shares" ] && switched=1
     # Saved after the define: before that nothing would have to be resumed. Removed again
@@ -2735,7 +2756,13 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
             as_user cp -- "$tmp"/[0-9]*.xml "$dir/" && as_user sync -- "$dir"/[0-9]*.xml &&
             as_user cp -- "$tmp/list" "$dir/list.tmp" && as_user sync -- "$dir/list.tmp" &&
             as_user mv -- "$dir/list.tmp" "$dir/list" && as_user sync -- "$dir"; }; then
-        echo "Cannot $what $DEVVM_VM_NAME: devvm could not save its snapshots in $dir; nothing was removed." >&2
+        if [ -n "$defined" ]; then
+            # The definition stays as taken; the next start finds the snapshots stale
+            echo "Cannot $what $DEVVM_VM_NAME: devvm could not save its snapshots in $dir." >&2
+            echo "Its definition names devvm's sockets now; its snapshots are as they were, and the next $PROG start repairs them." >&2
+        else
+            echo "Cannot $what $DEVVM_VM_NAME: devvm could not save its snapshots in $dir; nothing was removed." >&2
+        fi
         as_user rm -rf -- "${tmp:?}" "${dir:?}"
         return 1
     fi
@@ -2743,13 +2770,20 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
     if [ -f "$dir/list" ] && ! shares_fix_snapshots "$what" "$dir"; then
         return 1
     fi
+    # What was done: the switch from libvirt's virtiofsd; <readonly/> taken out of the
+    # definition; else only the snapshots, as in a resumed or retried repair (seventh review)
     if [ -n "$switched" ]; then
         echo "$DEVVM_VM_NAME: devvm serves its shared folders as you from now on, no longer libvirt as root."
-    elif [ -n "$resumed" ]; then
-        echo "$DEVVM_VM_NAME: devvm has defined its snapshots again for the shared folders it serves as you."
-    else
+    elif [ -n "$defined" ]; then
         echo "$DEVVM_VM_NAME: its definition and snapshots no longer mark devvm's shares read-only for libvirt (virtiofsd does)."
+    else
+        echo "$DEVVM_VM_NAME: devvm has defined its snapshots again for the shared folders it serves as you."
     fi
+}
+# Whether two XML files say the same: virsh ends a dump with a blank line, which $(...)
+# takes off the form devvm writes (seventh review)
+xml_same() {   # FILE FILE
+    [ "$(cat -- "$1")" = "$(cat -- "$2")" ]
 }
 # shares_fix's refusal where nothing was removed: the reason, and the work files gone
 shares_fix_stop() {   # WHAT REASON
@@ -4431,13 +4465,21 @@ cmd_create() {
     libvirt_required
     create_lock
     create_name_free
-    local no_domain='' err
-    if err=$(LC_ALL=C virsh dominfo "$DEVVM_VM_NAME" 2>&1 > /dev/null); then
+    local no_domain='' names
+    if virsh dominfo "$DEVVM_VM_NAME" &> /dev/null; then
         echo "VM $DEVVM_VM_NAME already exists" >&2
         exit 1
     fi
-    # No such VM: virsh (11.3.0) says only this, where another failure adds libvirt's reason
-    [ "$(grep -v '^[[:space:]]*$' <<< "$err" || true)" != "error: failed to get domain '$DEVVM_VM_NAME'" ] || no_domain=1
+    # Whether no such VM exists: from the list, as virsh says the same line for any failed
+    # lookup (virshLookupDomainInternal, 11.3.0 and 12.0.0); unknown where libvirt does not
+    # list its VMs (seventh review)
+    if names=$(virsh list --all --name 2> /dev/null); then
+        if grep -qxF -- "$DEVVM_VM_NAME" <<< "$names"; then
+            echo "VM $DEVVM_VM_NAME already exists" >&2
+            exit 1
+        fi
+        no_domain=1
+    fi
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
     create_size
     check_limits
@@ -5005,8 +5047,10 @@ cmd_reset() {
         [ -n "$yes" ] || confirm "Revert $DEVVM_VM_NAME to snapshot ${1:-clean}?" "$PROG ${asked_by:-reset} -y skips the question"
     fi
     # After the question, before the VM is stopped: not while a snapshot is taken or the
-    # snapshots are repaired; before shares_lock, as everywhere (sixth review)
+    # snapshots are repaired; before shares_lock, as everywhere (sixth review). Looked for
+    # again under it: a start may have begun a repair meanwhile (seventh review)
     snapshots_lock
+    shares_fix_pending reset
     # A save image would survive the revert, and the next start would restore the old
     # memory over the reverted disk: a corrupted file system
     if has_managed_save; then
@@ -5246,8 +5290,11 @@ cmd_start() {
             await_ssh resumed
             sync_clock
             return ;;
-        running) echo "$DEVVM_VM_NAME is already running"; return ;;
-        *) echo "$DEVVM_VM_NAME is $state, not shut off"; return ;;
+        # Both locks given up: create's restart goes on in this devvm (seventh review)
+        running) shares_unlock; snapshots_unlock
+                 echo "$DEVVM_VM_NAME is already running"; return ;;
+        *) shares_unlock; snapshots_unlock
+           echo "$DEVVM_VM_NAME is $state, not shut off"; return ;;
     esac
     check_shares start
     # While it is off (a saved one restores as it was saved): a VM made before devvm

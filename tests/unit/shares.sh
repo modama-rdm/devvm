@@ -92,11 +92,12 @@ stub_vm() {   # STATE [old]
     # As libvirt 12.0.0 does, and 11.3.0 but for the first point: a domain with
     # <readonly/> beside a socket does not start (qemu_validate.c), and a redefine of an
     # existing snapshot that changes <readonly/> is refused (ABI check, domain_conf.c);
-    # a redefine validates nothing else (snapshot_conf.c)
+    # a redefine validates nothing else (snapshot_conf.c). Each dump ends with a blank
+    # line, as virsh 11.3.0 prints it (seventh double review)
     virsh() {
         echo "$*" >> "$TMP/calls"
         case $1 in
-            dumpxml) cat "$TMP/def.xml" ;;
+            dumpxml) cat "$TMP/def.xml"; echo ;;
             domstate) cat "$TMP/state" ;;
             dominfo) echo "State:          $(cat "$TMP/state")"; echo "Managed save:   no" ;;
             start) stub_start "$TMP/def.xml" ;;
@@ -107,8 +108,10 @@ stub_vm() {   # STATE [old]
             snapshot-list)   # in the order made, which is parents first
                 local s
                 while read -r s; do [ ! -e "$TMP/snaps/$s.xml" ] || echo "$s"; done < "$TMP/snap-order" ;;
-            snapshot-current) cat "$TMP/snap-current" ;;
-            snapshot-dumpxml) cat "$TMP/snaps/$4.xml" ;;
+            snapshot-current)   # as virsh 11.3.0 says it where there is none
+                [ -s "$TMP/snap-current" ] || { printf "error: domain '%s' has no current snapshot\n\n" "$2" >&2; return 1; }
+                cat "$TMP/snap-current" ;;
+            snapshot-dumpxml) cat "$TMP/snaps/$4.xml"; echo ;;
             snapshot-delete) rm "$TMP/snaps/$4.xml" ;;
             snapshot-create)
                 local name
@@ -649,16 +652,23 @@ test_start_and_reset_take_readonly_out_of_a_vm_with_sockets() {
     out=$(cmd_start 2>&1) || fail "start failed: $out"
     assert_contains "$out" "no longer mark devvm's shares read-only for libvirt (virtiofsd does)"
     assert_not_contains "$(cat "$TMP/def.xml" "$TMP"/snaps/*.xml)" "<readonly/>"
-    # Again: nothing to do
+    # Again: nothing to do, nothing defined again (seventh review: virsh's blank line at
+    # the end of a dump made every start redefine)
     cmd_stop > /dev/null
+    : > "$TMP/calls"
     out=$(cmd_start 2>&1) || fail "start failed: $out"
     assert_not_contains "$out" "read-only for libvirt"
+    assert_not_contains "$(cat "$TMP/calls")" "define"
+    assert_not_contains "$(cat "$TMP/calls")" "snapshot-delete"
     # reset of a running VM whose snapshots carry it
     cmd_stop > /dev/null
     stub_vm_with_readonly_sockets running
     out=$(cmd_reset -y clean 2>&1) || fail "reset failed: $out"
     assert_contains "$out" "Reverted $DEVVM_VM_NAME to snapshot clean"
     assert_not_contains "$(cat "$TMP/def.xml")" "<readonly/>"
+    : > "$TMP/calls"
+    out=$(cmd_reset -y clean 2>&1) || fail "reset failed: $out"
+    assert_not_contains "$(cat "$TMP/calls")" "define"
 }
 
 # A snapshot libvirt does not take again: said, with where the old ones are kept, and the
@@ -751,15 +761,19 @@ test_a_failed_step_of_the_repair_stops_and_removes_nothing() {
         case "$1 ${4:-}" in
             "snapshot-dumpxml s1") [ -z "${FAIL_DUMP:-}" ] || { echo "error: stub: libvirtd went away" >&2; return 1; } ;;
             "snapshot-list --topological") [ -z "${FAIL_LIST:-}" ] || { echo "error: stub list" >&2; return 1; } ;;
+            "snapshot-current ") [ -z "${FAIL_CURRENT:-}" ] || { echo "error: stub: libvirtd went away" >&2; return 1; } ;;
         esac
         stub_virsh "$@"
     }
     for c in "FAIL_DUMP:libvirt did not give the definition of snapshot \"s1\"" \
-        "FAIL_LIST:libvirt did not list its snapshots" "NEW_DIR:devvm could not write $(shares_file)"; do
-        FAIL_DUMP='' FAIL_LIST=''
+        "FAIL_LIST:libvirt did not list its snapshots" \
+        "FAIL_CURRENT:libvirt did not say which snapshot is current: error: stub: libvirtd went away" \
+        "NEW_DIR:devvm could not write $(shares_file)"; do
+        FAIL_DUMP='' FAIL_LIST='' FAIL_CURRENT=''
         case ${c%%:*} in
             FAIL_DUMP) FAIL_DUMP=1 ;;
             FAIL_LIST) FAIL_LIST=1 ;;
+            FAIL_CURRENT) FAIL_CURRENT=1 ;;
             NEW_DIR) mkdir "$(shares_file).new" ;;
         esac
         : > "$TMP/calls"
@@ -772,8 +786,12 @@ test_a_failed_step_of_the_repair_stops_and_removes_nothing() {
         [ ! -e "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work" ] || fail "${c%%:*}: the work files are left"
     done
     rmdir "$(shares_file).new"
+    # No current snapshot: virsh fails with that, and the repair goes on
+    : > "$TMP/snap-current"
+    : > "$TMP/calls"
     out=$(cmd_start 2>&1) || fail "start failed: $out"
     for c in clean s1; do assert_contains "$(cat "$TMP/snaps/$c.xml")" "<source socket="; done
+    assert_not_contains "$(cat "$TMP/calls")" "--current"
 }
 
 # A definition libvirt refuses: no folder is saved, so nothing else refuses after it, and
@@ -823,6 +841,46 @@ test_a_resumed_repair_carries_on_where_the_definition_is_not_taken_over() {
     [ ! -e "$dir" ] || fail "the folder is left"
 }
 
+# The words of a repair that is retried or resumed say what was done: a definition taken
+# before the snapshots could be saved, the snapshots repaired at the next start; a
+# definition refused while snapshots are already removed (seventh review)
+test_a_retried_or_resumed_repair_says_what_was_done() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm "shut off" old
+    local dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
+    # The definition is taken, the snapshots cannot be saved
+    sync() { return 1; }
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "Cannot start $DEVVM_VM_NAME: devvm could not save its snapshots in $dir."
+    assert_contains "$(cat "$TMP/out")" "Its definition names devvm's sockets now; its snapshots are as they were, and the next $PROG start repairs them."
+    assert_not_contains "$(cat "$TMP/out")" "nothing was removed"
+    unset -f sync
+    out=$(cmd_start 2>&1) || fail "start failed: $out"
+    assert_contains "$out" "$DEVVM_VM_NAME: devvm has defined its snapshots again for the shared folders it serves as you."
+    assert_not_contains "$out" "read-only for libvirt"
+    # A resumed repair whose definition libvirt refuses: the snapshots removed are kept
+    cmd_stop > /dev/null
+    stub_vm "shut off" old
+    eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    virsh() {
+        if [ "$1" = snapshot-create ] && grep -q '<name>s1</name>' "$4" && [ -z "${REDEFINES:-}" ]; then
+            echo "error: stub refusal" >&2; return 1
+        fi
+        if [ "$1" = define ] && [ -n "${REDEFINES:-}" ]; then echo "error: stub define refusal" >&2; return 1; fi
+        stub_virsh "$@"
+    }
+    assert_fails cmd_start
+    [ -f "$dir/list" ] || fail "no folder to resume from"
+    VM_OLD=1 vm_xml > "$TMP/def.xml"   # the definition as it was, changed outside devvm
+    REDEFINES=1
+    assert_fails cmd_start
+    assert_contains "$(cat "$TMP/out")" "Cannot start $DEVVM_VM_NAME: libvirt refused its definition with devvm's sockets: error: stub define refusal"
+    assert_contains "$(cat "$TMP/out")" "An earlier $PROG start removed the metadata of snapshots, which are kept in $dir;"
+    assert_not_contains "$(cat "$TMP/out")" "Nothing was removed"
+    [ -f "$dir/list" ] || fail "the folder is gone"
+}
+
 # One lock order, the VM's snapshots lock before the pool's shares lock: start and reset
 # wait for the first without holding the second, which destroy takes in shares_stop while
 # it holds the first; reset stops the VM only once it holds the first; neither lock is
@@ -855,6 +913,59 @@ test_start_and_reset_wait_for_the_snapshots_lock_holding_nothing_else() {
     }
     cmd_start > /dev/null
     assert_not_contains "$(cat "$TMP/calls")" "lock held"
+}
+
+# A repair begun while reset waited for the snapshots lock: reset looks again under it and
+# refuses, also for a VM without shares devvm serves (seventh review)
+test_reset_looks_for_a_repair_again_under_the_lock() {
+    . "$DEVVM"
+    stub_vm running
+    libvirt_shares() { :; }
+    local f=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots.lock held pid rc=0
+    local dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
+    touch "$f"
+    exec {held}< "$f"
+    flock "$held"
+    ( exec {held}<&-; cmd_reset -y clean > "$TMP/reset.log" 2>&1 ) &
+    pid=$!
+    sleep 0.5
+    assert_contains "$(cat "$TMP/reset.log")" "Waiting for another devvm that works on the snapshots of $DEVVM_VM_NAME"
+    mkdir -p "$dir"
+    printf '1\t1\ts1\n' > "$dir/list"
+    exec {held}<&-
+    wait "$pid" || rc=$?
+    [ "$rc" != 0 ] || fail "reset went on: $(cat "$TMP/reset.log")"
+    assert_contains "$(cat "$TMP/reset.log")" "Cannot reset $DEVVM_VM_NAME: devvm has not finished defining its snapshots again"
+    assert_not_contains "$(cat "$TMP/calls")" "snapshot-revert"
+}
+
+# create's restart (stop, then start in the same devvm): stop gives the shares lock up
+# again, so that start waits for the snapshots lock holding nothing; a start that finds
+# the VM running gives both up (seventh review)
+test_the_restart_in_create_keeps_the_lock_order() {
+    . "$DEVVM"
+    fake_virtiofsd
+    stub_vm running
+    shares_start
+    shares_unlock
+    local f=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots.lock held pid
+    IMAGE_FAMILY=el
+    vm_ssh() { echo yes; }
+    touch "$f"
+    exec {held}< "$f"
+    flock "$held"
+    ( exec {held}<&-; image_restart_if_needed > "$TMP/restart.log" 2>&1 ) &
+    pid=$!
+    sleep 1
+    assert_contains "$(cat "$TMP/restart.log")" "Waiting for another devvm that works on the snapshots of $DEVVM_VM_NAME"
+    flock -n "$DEVVM_POOL_DIR/shares.lock" true || fail "the restart holds the shares lock while it waits for the snapshots lock"
+    exec {held}<&-
+    wait "$pid" || fail "the restart failed: $(cat "$TMP/restart.log")"
+    # Already running: both locks given up
+    cmd_start > "$TMP/start.log" 2>&1   # here, not in a subshell, which would end with its locks
+    assert_contains "$(cat "$TMP/start.log")" "is already running"
+    flock -n "$f" true || fail "start holds the snapshots lock after \"already running\""
+    flock -n "$DEVVM_POOL_DIR/shares.lock" true || fail "start holds the shares lock after \"already running\""
 }
 
 # Without a list, the way back comes in the order saved, with the names as libvirt has
@@ -974,13 +1085,20 @@ test_create_keeps_the_folders_where_it_stops_or_libvirt_cannot_tell() {
     [ -e "$dir" ] || fail "removed by a create that stopped"
     DEVVM_SSH_PUBKEY_FILE=$key
     eval "$(declare -f virsh | sed 's/^virsh ()/stub_virsh ()/')"
+    # virsh says the same for any failed lookup (virshLookupDomainInternal, 11.3.0 and
+    # 12.0.0): whether the VM exists comes from the list (seventh review)
     virsh() {
-        if [ "$1" = dominfo ]; then
-            printf "error: failed to get domain '%s'\nerror: Cannot recv data: Connection reset by peer\n" "$2" >&2
-            return 1
-        fi
+        case $1 in
+            dominfo) printf "error: failed to get domain '%s'\n\n" "$2" >&2; return 1 ;;
+            list) [ -z "${LIST_FAILS:-}" ] || { echo "error: failed to connect to the hypervisor" >&2; return 1; }
+                  printf '%s\n' other ${LISTED:+"$DEVVM_VM_NAME"}; echo ;;
+        esac
         stub_virsh "$@"
     }
+    LISTED=1
+    assert_fails cmd_create --no-wait
+    assert_contains "$(cat "$TMP/out")" "VM $DEVVM_VM_NAME already exists"
+    LISTED='' LIST_FAILS=1
     out=$(cmd_create --no-wait 2>&1) || fail "create failed: $out"
     [ -e "$dir" ] || fail "removed where libvirt could not say whether the VM exists"
 }

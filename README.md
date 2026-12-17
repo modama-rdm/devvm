@@ -337,11 +337,15 @@ echo '/var/lib/libvirt/images/devvm/*.sockets/*.sock rw,' | sudo tee /etc/apparm
 ```
 
 What the line allows: every QEMU on the host, of any VM, may connect to every socket
-of devvm's shared folders in that pool, as long as the socket's own permissions let it
-(devvm gives them only to QEMU's user). It allows nothing else. A rule per VM would
-not narrow it: every QEMU's profile includes the same abstraction, so each would get
-every VM's rule, and all QEMUs run as the same user. To keep VMs that do not trust each
-other apart, give them pools of their own. devvm runs no sudo
+of devvm's shared folders that such a line names, in this pool and in every other pool
+with one, as long as the socket's own permissions let it (devvm gives them to QEMU's
+user, as which every QEMU runs). It allows nothing else. Neither a rule per VM nor a
+pool of its own would narrow it: every QEMU's profile includes the same abstraction, so
+each gets every line, and all QEMUs run as the same user. So AppArmor does not keep VMs
+apart here: a VM whose QEMU is taken over can reach the shared folders of every other
+VM on the host that devvm serves. Keep VMs that must not reach each other on different
+hosts. (devvm's shared folders are tested under `qemu:///system` only; whether
+`qemu:///session` keeps them apart is not checked.) devvm runs no sudo
 itself. Where an administrator wrote a rule of their own that devvm does not recognise,
 `DEVVM_APPARMOR_CHECK=0` skips the check; it is a setting like any other, usually in
 `site.env`, and switched off elsewhere (a project's `config.env`, the environment) it
