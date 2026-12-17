@@ -106,6 +106,13 @@ jobs:
       - name: Pool for the VM disks
         run: |
           sudo install -d -o "$USER" -g "$(id -gn)" -m 0751 /var/lib/libvirt/images/devvm
+      - name: AppArmor rule for devvm's sockets
+        # Ubuntu's AppArmor mediates unix sockets, and libvirt names no virtiofsd socket in
+        # QEMU's profile: the line devvm prints where it is missing (README, "Shared
+        # folders are served as you")
+        run: |
+          sudo install -d -m 0755 /etc/apparmor.d/abstractions/libvirt-qemu.d
+          echo '/var/lib/libvirt/images/devvm/*.sockets/*.sock rw,' | sudo tee /etc/apparmor.d/abstractions/libvirt-qemu.d/devvm-var-lib-libvirt-images-devvm
       - name: e2e test
         env:
           DEVVM_E2E_POOL_DIR: /var/lib/libvirt/images/devvm
