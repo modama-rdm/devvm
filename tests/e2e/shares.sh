@@ -184,7 +184,12 @@ EOF
     cat "$TMP/virsh-start.log"
     [ "$rc" -ne 0 ] || fail "virsh start without devvm's virtiofsd started the VM"
     assert_eq "$(virsh -c qemu:///system domstate "$name")" "shut off" "state after virsh start"
-    "$DEVVM" start > /dev/null
+    # A second start of the switched VM defines nothing again, so says no such line (seventh
+    # double review: virsh's blank line at the end of a dump made every start redefine)
+    "$DEVVM" start > "$TMP/start2.log" 2>&1 || fail "start failed: $(cat "$TMP/start2.log")"
+    assert_not_contains "$(cat "$TMP/start2.log")" "from now on"
+    assert_not_contains "$(cat "$TMP/start2.log")" "read-only for libvirt"
+    assert_not_contains "$(cat "$TMP/start2.log")" "defined its snapshots again"
     assert_eq "$("$DEVVM" ssh cat vm.txt)" from-vm "the share after start"
 
     step "managed save and restore"

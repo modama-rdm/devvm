@@ -499,7 +499,11 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   `start` and `reset` take the first too, `reset` before it stops the VM, and both give
   them up before they wait for SSH. In the other order, `destroy` (which holds the first
   when it ends the shares) and a `start` or `reset` of the same VM would wait for each
-  other, and every start in the pool with them. [sixth double review, 2026-12-17]
+  other, and every start in the pool with them. [sixth double review, 2026-12-17] `stop`
+  and `save` give up the shares lock once they have ended the shares, and a `start` that
+  finds the VM running gives up both: create's restart of an EL guest (`stop`, then
+  `start` in one devvm) would otherwise take the snapshots lock while it holds the shares
+  lock. [seventh double review]
 - **The socket:** `<pool>/<VM>.sockets/TAG.sock`, beside the VM's disk (shorter than
   108 bytes, else `create` refuses the VM name) [the principal on #40, 2026-12-16, 247:
   "Yes, before handover please! This sounds sensible to keep them together."; first in
@@ -545,7 +549,10 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   and 12.0.0]. The same runs, at `start` while the VM is off and at `reset`, for a VM
   whose definition or snapshots carry `<readonly/>` beside a socket (made by an earlier
   devvm of this branch), so that a reset to "clean" does not bring back libvirt's
-  virtiofsd, nor fail; one line says so.
+  virtiofsd, nor fail; one line says what was done (the switch, `<readonly/>` taken out
+  of the definition, or only the snapshots defined again). A definition or snapshot
+  counts as changed only where its text differs, not its blank line at the end, which
+  `virsh` prints [seventh double review: otherwise every start redefined].
   It is resumable [fourth double review, 270]: once libvirt has taken the new
   definition, every snapshot is saved in
   `<pool>/<VM>.snapshots-before/` (the user's, `0700`; dumped with `--security-info`):
@@ -553,9 +560,13 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   the current one, name; parents first), through `list.tmp`, synced and renamed. The
   work files lie in `<pool>/<VM>.snapshots-work` (`0700`), not in `/tmp`. Each step
   until then is checked (the definition and each snapshot dumped, not empty, the list of
-  snapshots, the shares file, the folder saved whole): a failure says what failed and
-  that nothing was removed, and leaves no folder; a definition libvirt refuses is said
-  with where to look (`virsh edit`) or to make the VM anew [sixth double review]. With the list,
+  snapshots, which one is current, where `virsh` fails with anything but "has no current
+  snapshot", the shares file, the folder saved whole): a failure says what failed and
+  that nothing was removed, and leaves no folder; where the folder could not be saved
+  after libvirt took the definition, it says so instead, and that the next `start`
+  repairs the snapshots; a definition libvirt refuses is said with where to look
+  (`virsh edit`) or to make the VM anew, and in a resumed repair that the snapshots
+  removed earlier are kept in the folder [sixth and seventh double review]. With the list,
   devvm removes the metadata of every listed snapshot libvirt still has (`--metadata`,
   each checked), defines all again, and removes the folder only when libvirt lists every
   one. A refusal says "Cannot start" or "Cannot reset" (and for reset that the VM is
@@ -566,7 +577,8 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   `snapshot -d`. The next `start` carries on from the folder, also where the definition
   has meanwhile gained a share devvm cannot take over, and says so in a line of its own;
   `reset`, `snapshot`,
-  `snapshot -u` and `snapshot -d` refuse while it is there and name `stop`, `start`. A
+  `snapshot -u` and `snapshot -d` refuse while it is there and name `stop`, `start`
+  (each looks again once it holds the VM's snapshots lock [seventh double review]). A
   folder without `list` (cut short, or left by an earlier devvm of this branch) is not
   removed by the repair: `start`, `reset` and `snapshot` (also `-u`, `-d`) refuse and
   name the way back, with the names read from the files (as libvirt has them, not
@@ -574,8 +586,10 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   `snapshot -d`, `start`, `reset` and `destroy` (these two after their question) and the repair
   take a lock per VM (`<pool>/<VM>.snapshots.lock`); `destroy` removes both folders, and
   `create` removes those of an earlier VM of that name removed outside devvm, saying so,
-  only where libvirt answered that no such VM exists and once create goes on (after its
-  last refusal) [fifth and sixth double review]. A snapshot deleted with plain `virsh`
+  only where libvirt listed its VMs without that name (`virsh list --all --name`: `virsh`
+  says the same line for any failed lookup of one VM, so its `dominfo` cannot tell) and
+  once create goes on (after its last refusal); where the list fails, the folders stay
+  [fifth, sixth and seventh double review]. A snapshot deleted with plain `virsh`
   while a folder with `list` is there comes back at the next `start` (open question
   13). A saved VM restores as it
   was saved and is switched at a later start. [the principal's rule for behaviour
@@ -591,14 +605,19 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   name per path [sixth double review]), so that pools or users do not overwrite each
   other's: `<pool>/*.sockets/*.sock rw,` (`w`
   alone is not enough). Its reach: every QEMU of the host may connect to every devvm
-  socket in that pool, as far as the socket's ACL lets it (only QEMU's user). Decided
+  socket that such a line names, in every pool with one, as far as the socket's ACL
+  lets it (QEMU's user, as which every QEMU runs). Decided
   per pool [fifth review; the principal, 2026-12-17, 282: "let's keep per pool and
   document the alternative. That keeps creating VMs simpler without permanent admin
   intervention. I have sudo, but not every other user."]. A rule per VM
   (`<pool>/<VM>.sockets/*.sock`) would not narrow it: the line goes into the
   abstraction every QEMU profile includes (libvirt builds each from `TEMPLATE.qemu`,
-  virt-aa-helper 12.0.0), and all QEMUs run as one user; so the README names separate
-  pools as the way to keep VMs apart [sixth review; the principal, 303: "ok"]. devvm runs no sudo: `create`
+  virt-aa-helper 12.0.0), and all QEMUs run as one user [sixth review; the principal,
+  303: "ok"]. Nor would pools of their own, for the same reasons: AppArmor does not keep
+  VMs apart here, and the README says to keep VMs that must not reach each other on
+  different hosts; `qemu:///session` is not checked for it [seventh double review, both
+  reviewers: it corrects the README's advice of separate pools, which 303 accepted].
+  devvm runs no sudo: `create`
   (before the download), `start` and `reset` stop where no file in that folder (nor
   `local/abstractions/libvirt-qemu`) holds the line, compared without comments and
   extra blanks and skipping the files AppArmor's include skips (dotfiles, `README`, and
