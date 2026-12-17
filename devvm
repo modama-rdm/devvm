@@ -2688,14 +2688,16 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
             return 1
         fi
         mapfile -t names <<< "$out"
-        # None is current: virsh fails, with only this line (virsh 11.3.0); any other
-        # failure stops, as the redefine would lose the mark (seventh review)
-        if current=$(LC_ALL=C virsh snapshot-current "$DEVVM_VM_NAME" --name 2>&1); then
+        # None is current: virsh fails with this line (virsh 11.3.0); any other failure
+        # stops, as the redefine would lose the mark (seventh review). stderr apart: it may
+        # hold more than the error, on a success too (LIBVIRT_DEBUG=1; eighth review)
+        if current=$(LC_ALL=C virsh snapshot-current "$DEVVM_VM_NAME" --name 2> "$tmp/current.err"); then
             :
-        elif [ "$(grep -v '^[[:space:]]*$' <<< "$current" || true)" = "error: domain '$DEVVM_VM_NAME' has no current snapshot" ]; then
+        elif grep -qxF -- "error: domain '$DEVVM_VM_NAME' has no current snapshot" "$tmp/current.err"; then
             current=''
         else
-            shares_fix_stop "$what" "libvirt did not say which snapshot is current: $(grep -v '^[[:space:]]*$' <<< "$current" | head -n 1 || true)"
+            shares_fix_stop "$what" "libvirt did not say which snapshot is current: $({ grep -m 1 '^error:' "$tmp/current.err" ||
+                grep -m 1 -v '^[[:space:]]*$' "$tmp/current.err"; } 2> /dev/null || true)"
             return 1
         fi
         n=0
@@ -2736,8 +2738,9 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
         if ! err=$(virsh define "$tmp/vm-new.xml" 2>&1 > /dev/null); then
             echo "Cannot $what $DEVVM_VM_NAME: libvirt refused its definition with devvm's sockets: $err" >&2
             if [ -n "$resumed" ]; then
-                # Said as it is: an earlier run removed snapshots (seventh review)
-                echo "An earlier $PROG start removed the metadata of snapshots, which are kept in $dir;" >&2
+                # Said as it is: an earlier start or reset may have removed snapshots, or
+                # stopped before it did (seventh and eighth review)
+                echo "An earlier $PROG start or reset may have removed the metadata of snapshots, which are kept in $dir;" >&2
                 echo "they are defined again once libvirt takes the definition: the next $PROG start carries it on." >&2
                 echo "See the definition (virsh -c $(printf %q "$DEVVM_LIBVIRT_URI") edit $DEVVM_VM_NAME)," >&2
             else
@@ -2771,9 +2774,12 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
         return 1
     fi
     # What was done: the switch from libvirt's virtiofsd; <readonly/> taken out of the
-    # definition; else only the snapshots, as in a resumed or retried repair (seventh review)
+    # definition; else only the snapshots, as in a resumed or retried repair (seventh review);
+    # a resumed one that defined the definition too, changed outside devvm (eighth review)
     if [ -n "$switched" ]; then
         echo "$DEVVM_VM_NAME: devvm serves its shared folders as you from now on, no longer libvirt as root."
+    elif [ -n "$defined" ] && [ -n "$resumed" ]; then
+        echo "$DEVVM_VM_NAME: devvm has defined the VM and its snapshots again for the shared folders it serves as you."
     elif [ -n "$defined" ]; then
         echo "$DEVVM_VM_NAME: its definition and snapshots no longer mark devvm's shares read-only for libvirt (virtiofsd does)."
     else
@@ -2781,9 +2787,11 @@ shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the rea
     fi
 }
 # Whether two XML files say the same: virsh ends a dump with a blank line, which $(...)
-# takes off the form devvm writes (seventh review)
+# takes off the form devvm writes (seventh review). A file that cannot be read differs
+# (eighth review)
 xml_same() {   # FILE FILE
-    [ "$(cat -- "$1")" = "$(cat -- "$2")" ]
+    local a b
+    a=$(cat -- "$1") && b=$(cat -- "$2") && [ "$a" = "$b" ]
 }
 # shares_fix's refusal where nothing was removed: the reason, and the work files gone
 shares_fix_stop() {   # WHAT REASON
@@ -5051,6 +5059,9 @@ cmd_reset() {
     # again under it: a start may have begun a repair meanwhile (seventh review)
     snapshots_lock
     shares_fix_pending reset
+    # And the snapshot: deleted meanwhile, the revert would fail once the VM is stopped
+    # (eighth review)
+    snapshot_exists "${1:-clean}" || { echo "No snapshot \"${1:-clean}\" (see: $PROG snapshot -l)" >&2; exit 1; }
     # A save image would survive the revert, and the next start would restore the old
     # memory over the reverted disk: a corrupted file system
     if has_managed_save; then
@@ -5381,7 +5392,18 @@ cmd_stop() {
     echo "Shutting down $DEVVM_VM_NAME ..."
     for i in $(seq 60); do
         if [ "$(virsh domstate "$DEVVM_VM_NAME")" = "shut off" ]; then
-            shares_stop
+            # The state again under the shares lock: a start of the VM may have held it,
+            # and the virtiofsd and sockets are then its QEMU's (eighth review)
+            if [ -d "$(share_dir)" ]; then
+                shares_lock
+                if [ "$(vm_state)" != "shut off" ]; then
+                    shares_unlock
+                    echo "$DEVVM_VM_NAME was shut off; another $PROG has started it again since"
+                    return
+                fi
+                shares_stop
+                shares_unlock
+            fi
             echo "$DEVVM_VM_NAME is shut off"
             return
         fi

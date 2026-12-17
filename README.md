@@ -342,11 +342,14 @@ with one, as long as the socket's own permissions let it (devvm gives them to QE
 user, as which every QEMU runs). It allows nothing else. Neither a rule per VM nor a
 pool of its own would narrow it: every QEMU's profile includes the same abstraction, so
 each gets every line, and all QEMUs run as the same user. So AppArmor does not keep VMs
-apart here: a VM whose QEMU is taken over can reach the shared folders of every other
-VM on the host that devvm serves. Keep VMs that must not reach each other on different
-hosts. (devvm's shared folders are tested under `qemu:///system` only; whether
-`qemu:///session` keeps them apart is not checked.) devvm runs no sudo
-itself. Where an administrator wrote a rule of their own that devvm does not recognise,
+apart here. What limits the reach is that virtiofsd serves one connection: once a VM's
+QEMU has connected, its virtiofsd refuses every other. A VM whose QEMU is taken over
+can still connect to the socket of another VM that devvm is starting (`create`,
+`start`, `reset`), from the start of that VM's virtiofsd until its own QEMU connects,
+and then reach that VM's shared folders; that VM's start then fails. Keep VMs that
+must not reach each other on different hosts. (Under `qemu:///session` devvm serves no
+folders itself: libvirt runs virtiofsd as you, and this rule does not apply.) devvm
+runs no sudo itself. Where an administrator wrote a rule of their own that devvm does not recognise,
 `DEVVM_APPARMOR_CHECK=0` skips the check; it is a setting like any other, usually in
 `site.env`, and switched off elsewhere (a project's `config.env`, the environment) it
 changes nothing but the check: QEMU is still refused without a rule. A pool whose path
