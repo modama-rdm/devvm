@@ -1,0 +1,1 @@
+variant-1=draft-2 variant-2=draft-1; draft-1 by Opus (drafter 1), draft-2 by Fable (drafter 2)

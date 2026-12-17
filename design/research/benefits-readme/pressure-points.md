@@ -20,3 +20,12 @@ Two of the fourteen (S049, S066) are statements about the current README's openi
 | S186 | Developer | time saving | Developer achieves time saving through `devvm create` when starting on a new branch, because one command downloads and checks the base image, makes and boots the VM, installs the packages, runs the project's provisioning and takes the snapshot "clean". | 9, 9 |
 | S262 | First visitor | simplicity | A first visitor achieves simplicity through `devvm create` when trying whether devvm fits their project, because between a git checkout and a VM ready for `devvm ssh` there is one command. | 9, 9 |
 | S264 | Developer with a coding agent | control | A developer with a coding agent achieves control through the workflow the README teaches when the agent finishes a change, because the agent commits in the VM and the person reviews in the worktree on the host and pushes upstream from there, so every upstream change passes their review. | 9, 9 |
+
+## The person's check `[stand-in]`
+
+The principal was not available; a stand-in (a fresh sub-agent that saw this file, the stakeholders, the disputed and doubted lists and the principal's earlier words) checked the list. Its answers are in `standin-pressure-points.md`; applied here, for the principal to confirm:
+
+- Keep all fourteen; S186 and S262 (one `devvm create` from a checkout to a ready VM) are one point.
+- Pair S136 (pushes go from the host) with the risk the raters doubted in S232: with a shared checkout, code in the VM can change files the host runs later (git hooks, `.devvm/`); say how an unshared VM avoids it (S058).
+- Also in the body, each in its function's section: `reset` that lists unpushed work and asks (S218), a test run from "clean" (S061), membership in `libvirt` instead of `sudo` (S065), the site's size limits (S120), the unshared VM for one commit (S089), `fetch` and the person deciding what goes upstream (S043), read-only shares against root (S036), the checks of `cp` out of a VM (S184).
+- No second round: profit had no statement from either writer, and the principal's rule is to include it only if independent raters find it convincing.

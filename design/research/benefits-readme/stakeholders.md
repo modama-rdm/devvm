@@ -47,3 +47,7 @@ Wants: the tests, the hooks and CI explained in one place.
 
 Who: lands on the GitHub page from a search, a link in Werkstatt's README, or a colleague; has not decided to read on. Knows devcontainers, Vagrant or plain `virsh` perhaps.
 Wants: in the first screen, what devvm is, how it differs from a devcontainer, and whether it is safe to let an agent loose in it.
+
+## Remarks of the stand-in `[stand-in]`
+
+The list is right enough to write the README from. Suggested: call the agent-machine stakeholder "a person running agent machines"; the long-lived VM is a way the developer works, not a separate reader (keep the point that a VM may live for months); first visitors often arrive from Werkstatt's README at `#prerequisites`. Not applied to the entries above; for the principal to decide.
