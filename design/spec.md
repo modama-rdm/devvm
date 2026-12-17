@@ -572,8 +572,13 @@ the user's side: "LOVE IT! Please build like this."; probes P-13 to P-18 of
   (`/etc/apparmor.d/abstractions/libvirt-qemu.d/devvm<pool path, / as ->`), so that
   pools or users do not overwrite each other's: `<pool>/*.sockets/*.sock rw,` (`w`
   alone is not enough). Its reach: every QEMU of the host may connect to every devvm
-  socket in that pool, as far as the socket's ACL lets it (only QEMU's user); built per
-  pool, per VM is the principal's to decide (fifth review). devvm runs no sudo: `create`
+  socket in that pool, as far as the socket's ACL lets it (only QEMU's user). Decided
+  per pool, not per VM: a rule per VM (`<pool>/<VM>.sockets/*.sock`) would keep a
+  compromised VM's QEMU from another VM's sockets, but needs an administrator for
+  every new VM; the README names it as the alternative [fifth review; the principal,
+  2026-12-17, 282: "let's keep per pool and document the alternative. That keeps
+  creating VMs simpler without permanent admin intervention. I have sudo, but not
+  every other user."]. devvm runs no sudo: `create`
   (before the download), `start` and `reset` stop where no file in that folder (nor
   `local/abstractions/libvirt-qemu`) holds the line, compared without comments and
   extra blanks and skipping the files AppArmor's include skips (dotfiles, `*~`,
