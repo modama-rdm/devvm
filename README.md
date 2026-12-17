@@ -85,7 +85,7 @@ Linux x86_64 hosts and is released under the MIT licence (see [License](#license
     `sudo iptables -I DOCKER-USER -i virbr0 -j ACCEPT` and
     `sudo iptables -I DOCKER-USER -o virbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`
     (Docker's documentation, docs.docker.com/engine/network/firewall-iptables/,
-    "Allow forwarding between host interfaces", read 2026-12-12).
+    "Allow forwarding between host interfaces").
 - Membership in the `libvirt` group, so that `devvm` needs no `sudo`:
   `sudo usermod -aG libvirt $USER`, then log in again. Running `devvm` with `sudo` works
   as well; files and SSH then still belong to the invoking user.
@@ -132,8 +132,8 @@ A command over ssh (`ssh HOST devvm …`) reads no `~/.profile`; call
 `devvm version` shows the installed one. `devvm --version` prints the commit devvm runs
 from, that commit's date, and whether it is a release (the tip of `stable` of `origin`
 or an ancestor of it) or a candidate, from the clone's own refs and without the network:
-the release `werkstatt-update` took last, else `origin/stable` as the clone last fetched
-it (`werkstatt-update --status` asks GitHub). For a fixed version, check out a tag in the
+`origin/stable` as the clone last fetched it, or under Werkstatt the release
+`werkstatt-update` took last. For a fixed version, check out a tag in the
 clone. `devvm` finds its own files (`defaults.env`, `cloud-init/`, `guest/`) next to
 itself, also through the symlink; it acts on the repository of the current directory,
 not on its own clone.
@@ -226,9 +226,8 @@ commits on no branch") and stashes ("N stashes") are listed as well. If the VM i
 off, saved or paused, or git fails in a repository, `reset` says so and asks as well.
 The VM has 30 seconds and 64 KiB to answer; if it does not, that is "cannot look" and
 `reset` asks. Nothing found: no question. Without a terminal the question fails, so
-scripts say `devvm reset -y`. Names from the VM are shown as printable ASCII, every
-other character (an umlaut, say) as `?`, runs of spaces squeezed and each line cut at
-200 characters.
+scripts say `devvm reset -y`. Names from the VM are shown in printable ASCII, every
+other character (an umlaut, say) as `?`.
 
 Not looked at: files outside any repository, and the shared checkout, which is the
 host's. So if no repository has unpushed work, such files are lost without a question;
@@ -299,17 +298,12 @@ refuses a mount whose source folder does not exist and says where `DEVVM_MOUNTS`
 A shared folder removed on the host later (a mount source, or the checkout itself) stays
 mounted in a running VM, but empty and not writable; `status` flags it, and `start`,
 `reset` and `test` (through its reset) refuse until the folder is back or the VM is re-created without it.
-libvirt could not start the VM's virtiofsd without the folder, and a failed `reset`
-could leave the VM off with an orphaned virtiofsd that blocks every later start.
 
-The share does not support POSIX ACLs (`setfacl`) or `chattr`: libvirt starts virtiofsd
-without `--posix-acl`, and AppArmor does not allow another binary. Put what needs them
-on a volume. The guest memory is shared with virtiofsd, which libvirt sets up
-(`memoryBacking` memfd); live snapshots and `reset` work as without shares, given a
-recent virtiofsd and QEMU: with older ones (Ubuntu 24.04's) QEMU refuses a live snapshot
-of a VM with a share ("vhost-user backend lacks VHOST_USER_PROTOCOL_F_LOG_SHMFD"), and
-devvm refuses it, with the commands to take it while the VM is off (see "Usage").
-Debian 13, Ubuntu 26.04 and Rocky 9 take them live.
+The share does not support POSIX ACLs (`setfacl`) or `chattr`; put what needs them on a
+volume. Live snapshots and `reset` work as without shares on Debian 13, Ubuntu 26.04 and
+Rocky 9. With an older virtiofsd and QEMU (Ubuntu 24.04's), QEMU refuses a live snapshot
+of a VM with a share, and devvm refuses it, with the commands to take it while the VM is
+off (see "Usage").
 
 ### What a shared folder lets through
 
@@ -588,8 +582,7 @@ devvm enforces this for its own connections. Every connection it makes (`ssh`, `
 `push`, `fetch` and the rest) sets `ForwardAgent=no`, `ForwardX11=no` and
 `PermitLocalCommand=no` first, so a `ForwardAgent yes` in `~/.ssh/config` does not reach
 a VM. Every connection also sets `ControlMaster=no` and `ControlPath=none`: connection
-sharing set up in `~/.ssh/config` is not used for the VMs, so a
-`devvm ssh ... tail -f` in another terminal cannot hold up `create`. A `ForwardAgent`
+sharing set up in `~/.ssh/config` is not used for the VMs. A `ForwardAgent`
 with a socket path or a variable name there (`ForwardAgent $SSH_AUTH_SOCK`) would win
 over devvm's option, so devvm asks `ssh -G` before each connection and refuses it,
 naming the line; change it to `no` or limit it to other hosts.
@@ -609,10 +602,6 @@ What this does not cover:
 - devvm guards its own connections only: a plain `ssh` to the VM's address takes
   whatever `~/.ssh/config` says, and that is accepted.
 - `-K` (GSSAPI delegation) is not covered either.
-- The line in `site.env` is read from the file of the account that runs devvm; a `HOME`
-  set to a folder with another `site.env`, or an exported shell function in that
-  account's environment that changes what `ssh` does, is its owner's own doing and is
-  accepted.
 - A plain assignment of the line in a project's `commands.sh` stops devvm, but
   `commands.sh` is code that devvm runs and can do anything else, such as define its own
   `ssh`.
@@ -715,9 +704,8 @@ a `.devvm/` folder) matters. A copy out of a VM should not go into a folder that
 shares (`DEVVM_MOUNTS`, the shared checkout): the VM can change it between the check and
 the copy. `cp` sets no limit on size or time: only the free space of the disk bounds a
 copy, and a VM can send as much as that disk takes, twice for a while (the new folder
-and the destination). A file from a VM can also claim any size: a stream of 10 KB can
-leave a sparse file of 1 TB apparent size, which takes little space until something
-reads or copies it in full.
+and the destination). A file from a VM can also be sparse: small on disk, but as large as
+it claims (a terabyte, say) once something reads or copies it in full.
 
 ## A VM from a remote
 
@@ -771,8 +759,7 @@ settings." and goes on.
 
 The question names the remote's owner as far as its address shows. When the owner is
 the agent account that `DEVVM_AGENT_ACCOUNT=<login>` in `site.env` names, it also says
-that agents write that repository's branches, and that the session's rules and what
-counts as "from upstream" then come from it. No remote is refused for its owner.
+that agents write that repository's branches. No remote is refused for its owner.
 
 **What the VM keeps.** The trusted `.devvm/` is stored for the VM in
 `DEVVM_POOL_DIR/<vm>.definition/`, with a file `source` that names the remote, commit,
@@ -824,11 +811,7 @@ For an agent machine:
   is told to address it with `-n`.
 - `destroy` also removes the VM's host key, so that a machine made again under the same
   name gets a new one; `create` never takes a host key left by an earlier VM of that
-  name. The file `DEVVM_POOL_DIR/<vm>.create.lock` stays in the pool after `destroy`; it
-  is harmless: a running `create` of that name holds it, which is why `destroy` does not
-  remove it. Likewise `DEVVM_POOL_DIR/virt-install.lock`: creates run at once, but
-  their `virt-install` steps one after the other, since two at once fail in libvirt's
-  pool `boot-scratch`.
+  name.
 
 ### The mark
 
@@ -846,8 +829,7 @@ ordinary VM; if libvirt does not answer at all when the command starts, its VMs 
 seen for the whole command, which then stops with "No VM".
 
 What holds against a project's files: a plain assignment in the stored definition or a
-checkout's `.devvm/` (`config.env`, `commands.sh`) cannot change the mark, its
-namespace (`META_URI`), or a line that counts from `site.env` alone
+checkout's `.devvm/` (`config.env`, `commands.sh`) cannot change the mark or a line that counts from `site.env` alone
 (`DEVVM_SSH_FORWARD_AGENT`, `DEVVM_AGENT_*`, `DEVVM_ENROL_*`, the shared token's line);
 devvm stops with bash's "readonly variable" error instead, or, for the mark in
 `config.env`, does not use the value. `DEVVM_LIBVIRT_URI` in `config.env` does choose
@@ -1024,12 +1006,10 @@ then neither asks it nor lists its machines.
   `docker.io/rockylinux/rockylinux:9`), or an OCI image reference of a Debian, Ubuntu or
   Rocky image (`--image docker.io/library/debian:13`) is used as it is; a cloud image's
   URL is for VMs only. devvm builds the machine's image on it with
-  `container/Containerfile` (openssh-server, sudo, cloud-init, tini, iproute2, curl, xz;
-  cloud-init set to leave the network and the package sources to the image),
-  once per version of that file and base, as `localhost/devvm-<name>:<hash>` (e.g.
-  `localhost/devvm-rocky-9:<hash>`, or `localhost/devvm-oci:<hash>` for a reference), with
-  the backend's own tool. On Rocky 9, tini comes from EPEL, which the image then has
-  enabled; Rocky 10 has no tini, and catatonit from its AppStream takes its place. `prune`
+  `container/Containerfile`, once per version of that file and base, as
+  `localhost/devvm-<name>:<hash>` (e.g. `localhost/devvm-rocky-9:<hash>`, or
+  `localhost/devvm-oci:<hash>` for a reference), with the backend's own tool; on Rocky 9
+  the image has EPEL enabled. `prune`
   removes devvm's images that no container uses, but for the image of the current
   `DEVVM_IMAGE`, which it keeps as it keeps the current base image of VMs. The base is
   taken by its tag, not a checksum, and the image stays as built: like a VM's base image,
@@ -1113,8 +1093,7 @@ network helper pasta), so it reaches what the host reaches, and the host itself 
 that listens on all interfaces or on the address of one of its networks (libvirt's
 bridge, for example), but not one that listens on `127.0.0.1` only. It also reaches
 the ports of Docker machines (above) and of libvirt's VMs, as the host does. Inside, the
-host's LAN address is the machine's own. (Tried with Podman 5.4.2 on Debian 13,
-2026-12-12.) An [agent machine](#agent-machines) made with Podman reaches the same.
+host's LAN address is the machine's own. (Tried with Podman 5.4.2 on Debian 13.) An [agent machine](#agent-machines) made with Podman reaches the same.
 
 ### GPU
 
@@ -1175,6 +1154,9 @@ user and traversable by the `libvirt-qemu` user, which includes every folder abo
 a home folder of mode 0700, `chmod o+x` on that folder is needed, or a pool outside the
 home folder (`setup` names the first folder that others cannot search, and `create`
 stops there before it downloads anything). `setup` creates the pool or says how.
+`destroy` leaves the file `DEVVM_POOL_DIR/<vm>.create.lock` in the pool, and
+`DEVVM_POOL_DIR/virt-install.lock` stays there too; both are harmless. Creates run at
+once, but their `virt-install` steps one after the other.
 
 ### The size of a VM and the site's limits
 
@@ -1184,8 +1166,7 @@ will make: cores, memory and disk, each with where its value comes from (site se
 the project's definition, the environment, or the default). At a terminal it asks for
 each value (Enter keeps it, a value above a limit is asked again) and then whether to
 make the VM with that size (`[Y/n]`): Enter or `y` makes it, any other answer makes nothing. Without a terminal it takes
-the values as shown and says so. `werkstatt create` runs `devvm create` with its own
-terminal, so the question comes once, from devvm.
+the values as shown and says so.
 
 The exception to the order above are the site's limits: `DEVVM_MAX_VCPUS`,
 `DEVVM_MAX_RAM_MB` and `DEVVM_MAX_DISK_GB` in `site.env` (or the environment) cap the
@@ -1315,9 +1296,7 @@ pre-push hook: before every push it runs the same check on the commits the push 
 publish, then `tests/run.sh`. A person who decided that a finding may go public pushes
 with `git push --no-verify`.
 
-The unit tests source `devvm`, which then defines its functions and settings without
-running a command, in a throw-away HOME and repository, and replace libvirt and SSH by
-stubs. The end-to-end tests need KVM and libvirt; they create a small VM of a throw-away
+The unit tests replace libvirt and SSH by stubs, in a throw-away HOME and repository. The end-to-end tests need KVM and libvirt; they create a small VM of a throw-away
 project, with a fresh key, in `DEVVM_POOL_DIR` (or `DEVVM_E2E_POOL_DIR`), and
 remove it afterwards. The key needs a passphrase, as a person's does: one step runs
 `ssh`, `wait` and `setup-dev` without ssh-agent at a pseudo terminal

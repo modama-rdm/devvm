@@ -31,3 +31,7 @@ Two blind checkers (`factcheck-1.md`, Opus; `factcheck-2.md`, Fable) checked `RE
 Anchors checked by script after the edits: none broken. Checks the checkers could not make: behaviour with real VMs and containers, Werkstatt's commands, external links, Claude Code's own behaviour.
 
 The passages true but possibly irrelevant (8 from checker 1, 16 from checker 2, overlapping) went to the stand-in for the drops: `standin-drops.md`.
+
+## Drops `[stand-in]`
+
+The stand-in for the principal decided on 19 passages (`standin-drops.md`): 3 dropped (`werkstatt create` with its own terminal; why `start` and `reset` refuse without the folder; the `HOME` and exported-function cases), 11 shortened with the wording given there, 5 kept (the `werkstatt-claude` hint, the `commands.sh` limit, Docker's address pools, the variables no longer read, the section on upgrading from the modama version). All applied as decided; the lock files moved from "For an agent machine" to the pool paragraph under "Configuration", as the stand-in said. What was dropped is still true and stays in `design/spec.md`.
