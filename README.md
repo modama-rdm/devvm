@@ -344,8 +344,11 @@ VM instead, with `<pool>/<VM>.sockets/*.sock` in place of `*.sockets/*.sock`, at
 cost of a sudo step for every new VM; then set `DEVVM_APPARMOR_CHECK=0`, since devvm
 looks for the pool's line. devvm runs no sudo
 itself. Where an administrator wrote a rule of their own that devvm does not recognise,
-`DEVVM_APPARMOR_CHECK=0` in `site.env` skips the check; a pool whose path holds spaces,
-quotes or characters such as `*`, `?`, `[`, `{`, `,` or `#` gets no printed rule.
+`DEVVM_APPARMOR_CHECK=0` skips the check; it is a setting like any other, usually in
+`site.env`, and switched off elsewhere (a project's `config.env`, the environment) it
+changes nothing but the check: QEMU is still refused without a rule. A pool whose path
+holds any character other than `A-Z`, `a-z`, `0-9`, `/`, `.`, `_`, `+` and `-` (spaces,
+quotes, `*`, `~`, `@`, `:`, and others) gets no printed rule.
 
 A VM made with an earlier devvm still has libvirt's virtiofsd, as root, and `start` and
 `reset` warn about its writable folders. Its next `devvm start` while it is off (or a

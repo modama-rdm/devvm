@@ -2348,8 +2348,26 @@ SHARE_AA_DIR=${SHARE_AA_DIR:-/etc/apparmor.d}
 share_aa_pool() { realpath -m -- "$DEVVM_POOL_DIR"; }
 share_aa_rule() { echo "$(share_aa_pool)/*.sockets/*.sock rw,"; }
 # A file per pool, so that two pools or users on one host do not overwrite each other's
-# line (fifth review); its name from the pool's path
-share_aa_file() { echo "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/devvm$(share_aa_pool | tr '/' '-')"; }
+# line (fifth review); its name from the pool's path, one name per path: / as -, - as +-,
+# + as ++, and a + at the end where AppArmor would skip the name (sixth review)
+share_aa_file() {
+    local name
+    name=devvm$(share_aa_pool | sed -e 's/+/++/g' -e 's/-/+-/g' -e 's|/|-|g')
+    ! share_aa_skipped "$name" || name+=+
+    echo "$SHARE_AA_DIR/abstractions/libvirt-qemu.d/$name"
+}
+# Whether AppArmor's include of a folder skips the file NAME: an empty name, a dotfile,
+# README, and these suffixes where their first occurrence ends the name (_aa_is_blacklisted
+# in libraries/libapparmor/src/private.c, used by the parser's include through
+# is_blacklisted in parser/parser_misc.c; AppArmor's master at cd1650f9, read 2026-12-17)
+share_aa_skipped() {   # NAME
+    local s
+    { [ -n "$1" ] && [[ $1 != .* ]] && [ "$1" != README ]; } || return 0
+    for s in .dpkg-new .dpkg-old .dpkg-dist .dpkg-bak .dpkg-remove .pacsave .pacnew .rpmnew .rpmsave .orig .rej '~'; do
+        [[ $1 != *"$s"* || -n ${1#*"$s"} ]] || return 0
+    done
+    return 1
+}
 # A rule's words, without comments and with single spaces, to compare
 share_aa_words() { sed -e 's/#.*//' -e 's/[[:space:]]\+/ /g' -e 's/^ //' -e 's/ $//' -e 's/ ,$/,/'; }
 # Once per command: create, start and reset call it from share_base_check
@@ -2371,8 +2389,7 @@ share_aa_check() {
     fi
     rule=$(share_aa_rule)
     for f in "$SHARE_AA_DIR"/abstractions/libvirt-qemu.d/* "$SHARE_AA_DIR/local/abstractions/libvirt-qemu"; do
-        # AppArmor's include of a folder skips these
-        case ${f##*/} in .*|*~|*.dpkg-*|*.rpmnew|*.rpmsave) continue ;; esac
+        ! share_aa_skipped "${f##*/}" || continue
         [ -f "$f" ] || continue
         if share_aa_words < "$f" 2> /dev/null | grep -qxF -- "$rule"; then SHARE_AA_DONE=1; return 0; fi
     done
@@ -2516,6 +2533,9 @@ share_start() {   # TAG rw|ro SOURCE
 # One devvm at a time starts or ends the virtiofsd of shares, until it ends: so that a
 # second start of the same VM does not end those its running QEMU uses (review of the
 # branch, finding 3). start and reset take it before they read the VM's state.
+# Taken after the VM's snapshots lock (snapshots_lock), never before it: destroy holds that
+# one when shares_stop takes this one, and two devvm that took them in the other order
+# would wait for each other, the second with every start in the pool (sixth review).
 shares_lock() {
     local f=$DEVVM_POOL_DIR/shares.lock
     [ -z "${SHARES_LOCK_FD:-}" ] || return 0
@@ -2545,6 +2565,11 @@ snapshots_lock() {
         echo "Waiting for another devvm that works on the snapshots of $DEVVM_VM_NAME"
         flock "$SNAPSHOTS_LOCK_FD" || exit 1
     fi
+}
+# Once QEMU has started, before waiting for SSH (sixth review)
+snapshots_unlock() {
+    [ -z "${SNAPSHOTS_LOCK_FD:-}" ] || exec {SNAPSHOTS_LOCK_FD}<&-
+    SNAPSHOTS_LOCK_FD=''
 }
 # Before QEMU starts: a virtiofsd for each share devvm serves, those of the VM's definition
 # or, for create, the lines of libvirt_shares given; on a failure, those started are ended
@@ -2618,74 +2643,118 @@ shares_stop() {
 # The work files, which may hold passwords (--security-info), lie in <pool>/<VM>.snapshots-
 # work (0700), not in /tmp, and an earlier run's are removed first. [third, fourth and
 # fifth double review of the branch, 2026-12-16]
+#
+# Each step is checked on its own: errexit is off here, since the callers test the result
+# (shares_fix start || exit 1). A failure before the folder is saved stops with the reason
+# and removes nothing. The definition is defined before the snapshots are saved, so that a
+# refused definition leaves no folder that would make every later command refuse. [sixth
+# double review of the branch, 2026-12-17]
 shares_fix() {   # WHAT (start, reset): for the messages; fails (1) with the reason said
-    local what=$1 tmp dir n name current stale='' err switched=''
+    local what=$1 tmp dir n name current out stale='' err switched='' resumed='' list=''
     local -a names
     dir=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before
     tmp=$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work
     snapshots_lock
     shares_fix_pending "$what" start || return 1
-    [ ! -e "$tmp" ] || as_user rm -rf -- "${tmp:?}"
-    as_user mkdir -m 0700 -- "$tmp"
-    as_user touch -- "$tmp/vm.xml" "$tmp/shares"
-    virsh dumpxml --inactive --security-info "$DEVVM_VM_NAME" > "$tmp/vm.xml"
-    libvirt_shares | awk '$3 == "libvirt" { print $1, $2, $4 }' > "$tmp/shares"
-    if ! fs_to_sockets < "$tmp/vm.xml" | as_user tee -- "$tmp/vm-new.xml" > /dev/null; then
+    [ ! -f "$dir/list" ] || resumed=1
+    if ! { { { [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; } || as_user rm -rf -- "${tmp:?}"; } &&
+            as_user mkdir -m 0700 -- "$tmp" && as_user touch -- "$tmp/vm.xml" "$tmp/shares"; }; then
+        shares_fix_stop "$what" "devvm could not make its work folder $tmp"
+        return 1
+    fi
+    if ! virsh dumpxml --inactive --security-info "$DEVVM_VM_NAME" > "$tmp/vm.xml" || [ ! -s "$tmp/vm.xml" ] ||
+        ! libvirt_shares | awk '$3 == "libvirt" { print $1, $2, $4 }' > "$tmp/shares"; then
+        shares_fix_stop "$what" "libvirt did not give its definition"
+        return 1
+    fi
+    if ! out=$(fs_to_sockets < "$tmp/vm.xml"); then
         echo "$DEVVM_VM_NAME: its definition has a shared folder devvm cannot take over; libvirt keeps serving it." >&2
         as_user rm -rf -- "${tmp:?}"
+        # A repair under way carries on: its snapshots were saved before (sixth review)
+        [ -z "$resumed" ] || shares_fix_snapshots "$what" "$dir" || return 1
         return 0
     fi
-    if [ ! -e "$dir" ]; then
-        mapfile -t names < <(virsh snapshot-list "$DEVVM_VM_NAME" --name --topological | grep -v '^$')
+    if ! printf '%s\n' "$out" | as_user tee -- "$tmp/vm-new.xml" > /dev/null; then
+        shares_fix_stop "$what" "devvm could not write $tmp/vm-new.xml"
+        return 1
+    fi
+    if [ -z "$resumed" ]; then
+        if ! out=$(virsh snapshot-list "$DEVVM_VM_NAME" --name --topological); then
+            shares_fix_stop "$what" "libvirt did not list its snapshots"
+            return 1
+        fi
+        mapfile -t names <<< "$out"
         current=$(virsh snapshot-current "$DEVVM_VM_NAME" --name 2> /dev/null) || current=''
         n=0
         for name in "${names[@]}"; do
+            [ -n "$name" ] || continue
             n=$((n + 1))
-            virsh snapshot-dumpxml "$DEVVM_VM_NAME" --snapshotname "$name" --security-info | as_user tee -- "$tmp/$n.xml" > /dev/null
-            fs_to_sockets < "$tmp/$n.xml" | as_user tee -- "$tmp/$n.new.xml" > /dev/null || as_user cp -- "$tmp/$n.xml" "$tmp/$n.new.xml"
+            if ! virsh snapshot-dumpxml "$DEVVM_VM_NAME" --snapshotname "$name" --security-info |
+                as_user tee -- "$tmp/$n.xml" > /dev/null || [ ! -s "$tmp/$n.xml" ]; then
+                shares_fix_stop "$what" "libvirt did not give the definition of snapshot \"$name\""
+                return 1
+            fi
+            if out=$(fs_to_sockets < "$tmp/$n.xml"); then
+                printf '%s\n' "$out" | as_user tee -- "$tmp/$n.new.xml" > /dev/null
+            else
+                as_user cp -- "$tmp/$n.xml" "$tmp/$n.new.xml"
+            fi || { shares_fix_stop "$what" "devvm could not write $tmp/$n.new.xml"; return 1; }
             cmp -s "$tmp/$n.xml" "$tmp/$n.new.xml" || stale=1
-            printf '%s\t%s\t%s\n' "$n" "$([ "$name" = "$current" ] && echo 1 || echo 0)" "$name"
-        done | as_user tee -- "$tmp/list" > /dev/null
-        # (the loop ran in a pipeline: stale is known by comparing again)
-        for n in $(seq "$(wc -l < "$tmp/list")"); do cmp -s "$tmp/$n.xml" "$tmp/$n.new.xml" || stale=1; done
-        # Checked as one: errexit is off where the caller tests the result
-        if [ -n "$stale" ] && ! { as_user mkdir -m 0700 -- "$dir" &&
-                { [ ! -s "$tmp/list" ] || as_user cp -- "$tmp"/[0-9]*.xml "$dir/"; } &&
-                { [ ! -s "$tmp/list" ] || as_user sync -- "$dir"/[0-9]*.xml; } &&
-                as_user cp -- "$tmp/list" "$dir/list.tmp" && as_user sync -- "$dir/list.tmp" &&
-                as_user mv -- "$dir/list.tmp" "$dir/list" && as_user sync -- "$dir"; }; then
-            echo "Cannot $what $DEVVM_VM_NAME: devvm could not save its snapshots in $dir; nothing was removed." >&2
-            as_user rm -rf -- "${tmp:?}"
+            list+="$n"$'\t'"$([ "$name" = "$current" ] && echo 1 || echo 0)"$'\t'"$name"$'\n'
+        done
+        if [ -n "$stale" ] && ! printf '%s' "$list" | as_user tee -- "$tmp/list" > /dev/null; then
+            shares_fix_stop "$what" "devvm could not write $tmp/list"
             return 1
         fi
+    fi
+    if cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml" && [ -z "$stale" ] && [ -z "$resumed" ]; then
+        as_user rm -rf -- "${tmp:?}"
+        return 0
     fi
     if ! cmp -s "$tmp/vm.xml" "$tmp/vm-new.xml"; then
         # The shares libvirt served, beside those devvm serves already (a mixed definition);
         # through a new file, not read and written at once
-        if [ -s "$tmp/shares" ]; then
-            { cat "$tmp/shares"; [ ! -f "$(shares_file)" ] || awk 'NR == FNR { t[$1]; next } !($1 in t)' "$tmp/shares" "$(shares_file)"; } |
-                as_user tee -- "$(shares_file).new" > /dev/null
-            as_user mv -- "$(shares_file).new" "$(shares_file)"
+        if [ -s "$tmp/shares" ] && ! { { cat "$tmp/shares"; [ ! -f "$(shares_file)" ] ||
+                awk 'NR == FNR { t[$1]; next } !($1 in t)' "$tmp/shares" "$(shares_file)"; } |
+                as_user tee -- "$(shares_file).new" > /dev/null && as_user mv -- "$(shares_file).new" "$(shares_file)"; }; then
+            shares_fix_stop "$what" "devvm could not write $(shares_file)"
+            return 1
         fi
         if ! err=$(virsh define "$tmp/vm-new.xml" 2>&1 > /dev/null); then
             echo "Cannot $what $DEVVM_VM_NAME: libvirt refused its definition with devvm's sockets: $err" >&2
+            echo "Nothing was removed, and its snapshots are as they were. See the definition (virsh -c $(printf %q "$DEVVM_LIBVIRT_URI") edit $DEVVM_VM_NAME)," >&2
+            echo "or make the VM anew ($PROG -n $DEVVM_VM_NAME destroy, then create)." >&2
             as_user rm -rf -- "${tmp:?}"
             return 1
         fi
-    elif [ ! -f "$dir/list" ]; then
-        as_user rm -rf -- "${tmp:?}"
-        return 0
     fi
     [ -s "$tmp/shares" ] && switched=1
+    # Saved after the define: before that nothing would have to be resumed. Removed again
+    # where it could not be saved whole; no metadata was removed yet.
+    if [ -n "$stale" ] && ! { as_user mkdir -m 0700 -- "$dir" &&
+            as_user cp -- "$tmp"/[0-9]*.xml "$dir/" && as_user sync -- "$dir"/[0-9]*.xml &&
+            as_user cp -- "$tmp/list" "$dir/list.tmp" && as_user sync -- "$dir/list.tmp" &&
+            as_user mv -- "$dir/list.tmp" "$dir/list" && as_user sync -- "$dir"; }; then
+        echo "Cannot $what $DEVVM_VM_NAME: devvm could not save its snapshots in $dir; nothing was removed." >&2
+        as_user rm -rf -- "${tmp:?}" "${dir:?}"
+        return 1
+    fi
     as_user rm -rf -- "${tmp:?}"
     if [ -f "$dir/list" ] && ! shares_fix_snapshots "$what" "$dir"; then
         return 1
     fi
     if [ -n "$switched" ]; then
         echo "$DEVVM_VM_NAME: devvm serves its shared folders as you from now on, no longer libvirt as root."
+    elif [ -n "$resumed" ]; then
+        echo "$DEVVM_VM_NAME: devvm has defined its snapshots again for the shared folders it serves as you."
     else
         echo "$DEVVM_VM_NAME: its definition and snapshots no longer mark devvm's shares read-only for libvirt (virtiofsd does)."
     fi
+}
+# shares_fix's refusal where nothing was removed: the reason, and the work files gone
+shares_fix_stop() {   # WHAT REASON
+    echo "Cannot $1 $DEVVM_VM_NAME: $2; nothing was removed." >&2
+    as_user rm -rf -- "${DEVVM_POOL_DIR:?}/${DEVVM_VM_NAME:?}.snapshots-work"
 }
 # A repair of the snapshots that is under way (its folder exists): reset, snapshot and
 # snapshot -d refuse, so that a later resume neither redefines old XML over a newer
@@ -2750,10 +2819,15 @@ shares_fix_way_back() {   # DIR
     if [ -f "$dir/list" ]; then
         mapfile -t saved < "$dir/list"
     else
-        for f in "$dir"/[0-9]*.xml; do
-            [[ $f == *.new.xml ]] || [ ! -f "$f" ] && continue
-            n=${f##*/} n=${n%.xml}
-            saved+=("$n	?	$(sed -n 's|^ *<name>\(.*\)</name>.*|\1|p' "$f" | head -n 1)")
+        # In the order saved, parents first (1, 2, 10, not 1, 10, 2); the name as libvirt
+        # has it, not as XML escapes it (sixth review)
+        for n in $(for f in "$dir"/[0-9]*.xml; do
+                f=${f##*/}
+                [[ ! $f =~ ^[0-9]+\.xml$ ]] || [ ! -f "$dir/$f" ] || echo "${f%.xml}"
+            done | sort -n); do
+            name=$(sed -n '/^ *<name>/{s|^ *<name>\(.*\)</name>.*|\1|p;q}' "$dir/$n.xml" |
+                sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\&/g')
+            saved+=("$n	?	$name")
         done
     fi
     for f in "${saved[@]}"; do
@@ -4357,19 +4431,13 @@ cmd_create() {
     libvirt_required
     create_lock
     create_name_free
-    if virsh dominfo "$DEVVM_VM_NAME" &>/dev/null; then
+    local no_domain='' err
+    if err=$(LC_ALL=C virsh dominfo "$DEVVM_VM_NAME" 2>&1 > /dev/null); then
         echo "VM $DEVVM_VM_NAME already exists" >&2
         exit 1
     fi
-    # A repair's folder of a VM of this name removed outside devvm: its snapshots are gone
-    # with that VM, and the new one could not take them (another uuid); said and removed
-    # (fifth review)
-    local stale
-    for stale in "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work"; do
-        [ -e "$stale" ] || [ -L "$stale" ] || continue
-        echo "Removed $stale: left by an earlier VM $DEVVM_VM_NAME, which no longer exists."
-        as_user rm -rf -- "${stale:?}"
-    done
+    # No such VM: virsh (11.3.0) says only this, where another failure adds libvirt's reason
+    [ "$(grep -v '^[[:space:]]*$' <<< "$err" || true)" != "error: failed to get domain '$DEVVM_VM_NAME'" ] || no_domain=1
     [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
     create_size
     check_limits
@@ -4427,6 +4495,17 @@ cmd_create() {
         echo "$DISK exists; run '$PROG -n $DEVVM_VM_NAME destroy' first" >&2
         exit 1
     fi
+    # A repair's folder of a VM of this name removed outside devvm: its snapshots are gone
+    # with that VM, and the new one could not take them (another uuid); said and removed
+    # (fifth review). Only where libvirt said that no such VM exists (not where it could not
+    # answer), and once create goes on (sixth review).
+    local stale
+    for stale in "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-before" "$DEVVM_POOL_DIR/$DEVVM_VM_NAME.snapshots-work"; do
+        [ -n "$no_domain" ] || break
+        [ -e "$stale" ] || [ -L "$stale" ] || continue
+        echo "Removed $stale: left by an earlier VM $DEVVM_VM_NAME, which no longer exists."
+        as_user rm -rf -- "${stale:?}"
+    done
 
     local ci_dir
     ci_dir=$(mktemp -d)
@@ -4925,6 +5004,9 @@ cmd_reset() {
         printf '%s\n' "$list"
         [ -n "$yes" ] || confirm "Revert $DEVVM_VM_NAME to snapshot ${1:-clean}?" "$PROG ${asked_by:-reset} -y skips the question"
     fi
+    # After the question, before the VM is stopped: not while a snapshot is taken or the
+    # snapshots are repaired; before shares_lock, as everywhere (sixth review)
+    snapshots_lock
     # A save image would survive the revert, and the next start would restore the old
     # memory over the reverted disk: a corrupted file system
     if has_managed_save; then
@@ -4966,6 +5048,7 @@ cmd_reset() {
         warn_shares
     fi
     shares_unlock
+    snapshots_unlock
     if [ -n "$offline" ]; then
         echo "Reverted $DEVVM_VM_NAME to snapshot ${1:-clean}, taken while it was off; it starts, waiting for SSH ..."
         await_ssh started
@@ -5134,8 +5217,9 @@ cmd_destroy() {
 cmd_start() {
     local state
     require_vm
-    # A second start of the same VM waits, then finds it running (review, finding 3)
-    is_container || shares_lock
+    # A second start of the same VM waits, then finds it running (review, finding 3); the
+    # VM's snapshots lock first, which the repair of its snapshots needs (shares_lock)
+    is_container || { snapshots_lock; shares_lock; }
     state=$(vm_state)
     if is_container; then
         case $state in
@@ -5156,6 +5240,8 @@ cmd_start() {
         saved|"shut off") ;;
         paused)   # by virsh suspend, or by libvirt, e.g. on a full disk
             virsh resume "$DEVVM_VM_NAME" > /dev/null
+            shares_unlock
+            snapshots_unlock
             echo "Resumed $DEVVM_VM_NAME, which was paused"
             await_ssh resumed
             sync_clock
@@ -5181,6 +5267,7 @@ cmd_start() {
         exit 1
     fi
     shares_unlock
+    snapshots_unlock
     if [ "$state" = saved ]; then
         echo "Restored $DEVVM_VM_NAME from its saved state, waiting for SSH ..."
         await_ssh restored
