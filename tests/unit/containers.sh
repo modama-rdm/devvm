@@ -319,6 +319,21 @@ test_a_backend_that_is_not_installed_is_named() {
 
 # --- create (decisions 3 to 8, 10)
 
+# A linked worktree is bound at its host path, as in a VM [uellue-bot/devvm#42]
+test_a_podman_container_binds_a_linked_worktree_at_its_host_path() {
+    ctr_stub podman
+    libvirt_stub
+    git_q worktree add -q -b other ../wt
+    cd ../wt
+    . "$DEVVM" -n $VM
+    create_stubs
+    DEVVM_SHARE_WORKSPACE=1
+    out=$(cmd_create --backend podman 2>&1) || fail "create failed: $out"
+    local c=$TMP/ctr/podman/c/$VM
+    assert_contains "$(cat "$c/args")" "-v $TMP/wt:$TMP/wt -v $TMP/repo/.git:$TMP/repo/.git"
+    assert_contains "$(cat "$c/labels")" "devvm.workspace.guest=$TMP/wt"
+}
+
 test_create_makes_a_podman_container() {
     ctr_stub podman
     libvirt_stub
