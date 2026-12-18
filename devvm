@@ -1044,6 +1044,23 @@ for enrol_name in DEVVM_ENROL_REMOTE DEVVM_ENROL_COMMIT DEVVM_ENROL_SCRIPT DEVVM
     printf -v "$enrol_name" '%s' "$enrol_site"
 done
 unset enrol_name enrol_site enrol_from
+# The keys that may log in: the main key (uellue-bot/devvm#41) and further keys
+# (modama-rdm/devvm#24), from the environment, else site.env; a project's file, a stored
+# definition from a remote included, names none. create says that it ignored such a line
+# (LOGIN_KEYS_IGNORED). Without site.env only usage runs (NO_COMMAND).
+LOGIN_KEYS_IGNORED=''
+for key_name in DEVVM_SSH_PUBKEY_FILE DEVVM_SSH_EXTRA_PUBKEYS_FILE; do
+    if grep -q "^declare -x $key_name=" <<< "$saved_env" || [ ! -f "$SITE_ENV" ]; then continue; fi
+    key_site=$(site_value "$key_name" '')
+    [ "${!key_name-}" = "$key_site" ] ||
+        LOGIN_KEYS_IGNORED+="devvm ignored $key_name from ${PROJECT_DIR:+$PROJECT_DIR/config.env}: the keys that may log in count from $SITE_ENV or the environment only"$'\n'
+    printf -v "$key_name" '%s' "$key_site"
+done
+unset key_name key_site
+# Where a key setting comes from, for messages
+key_origin() {   # NAME
+    if grep -q "^declare -x $1=" <<< "$saved_env"; then echo "the environment"; else echo "$SITE_ENV"; fi
+}
 # The shared token's line as site.env has it, whatever else set or unset it: setup-dev
 # on an agent machine says that it does not use it (the owner, 2026-12-09)
 SITE_CLAUDE_TOKEN_FILE=$(site_value DEVVM_CLAUDE_TOKEN_FILE '')
@@ -1052,6 +1069,7 @@ SITE_CLAUDE_TOKEN_FILE=$(site_value DEVVM_CLAUDE_TOKEN_FILE '')
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     # shellcheck disable=SC2034  # DEVVM_ENROL_*: read by name in setup_dev_agent
     readonly DEVVM_SSH_FORWARD_AGENT DEVVM_AGENT_ACCOUNT DEVVM_AGENT_DEFAULT SITE_CLAUDE_TOKEN_FILE ENROL_IGNORED \
+        DEVVM_SSH_PUBKEY_FILE DEVVM_SSH_EXTRA_PUBKEYS_FILE LOGIN_KEYS_IGNORED \
         DEVVM_ENROL_REMOTE DEVVM_ENROL_COMMIT DEVVM_ENROL_SCRIPT DEVVM_ENROL_PARAMS
 fi
 if [ -n "$REPO_ROOT" ]; then
@@ -1933,13 +1951,110 @@ vm_git() {
 
 # Placeholder substitution. The key is a single-quoted YAML scalar in the template
 # (a " #" in its comment would otherwise start a YAML comment), so ' is doubled;
-# then the sed replacement specials are escaped.
+# then the sed replacement specials are escaped. The line @SSH_EXTRA_PUBKEYS@ becomes one
+# item per further key, at its indentation, or nothing; awk takes the keys from its
+# environment, which it does not unescape as it does -v. Fails, printing nothing, where
+# the keys cannot be read.
 render() {
-    local pubkey
-    pubkey=$(head -1 "$DEVVM_SSH_PUBKEY_FILE" | sed "s/'/''/g; s/[|&\\\\]/\\\\&/g")
+    local pubkey extra=''
+    read_login_keys || return 1
+    pubkey=$(sed "s/'/''/g; s/[|&\\\\]/\\\\&/g" <<< "${LOGIN_KEYS[0]}")
+    [ ${#LOGIN_KEYS[@]} -lt 2 ] || extra=$(printf '%s\n' "${LOGIN_KEYS[@]:1}")
     sed -e "s|@VM_NAME@|$DEVVM_VM_NAME|g" -e "s|@VM_USER@|$DEVVM_VM_USER|g" \
         -e "s|@VM_UID@|$VM_UID|g" -e "s|@VM_GID@|$VM_GID|g" -e "s|@ADMIN_GROUP@|$(image_admin_group)|g" \
-        -e "s|@SSH_PUBKEY@|$pubkey|g" "$1"
+        -e "s|@SSH_PUBKEY@|$pubkey|g" "$1" |
+        EXTRA_KEYS=${extra//\'/\'\'} awk '
+            $1 == "@SSH_EXTRA_PUBKEYS@" {
+                match($0, /^ */); ind = substr($0, 1, RLENGTH)
+                n = split(ENVIRON["EXTRA_KEYS"], k, "\n")
+                for (i = 1; i <= n; i++) if (k[i] != "") print ind "- '\''" k[i] "'\''"
+                next
+            }
+            { print }'
+}
+
+# The keys of one public key file, one per line, for the setting NAME (modama-rdm/devvm#24,
+# uellue-bot/devvm#41). The file is read as the user, must be a regular file of at most
+# 64 KiB (a FIFO would block, /dev/zero never end) and hold public keys only, one per
+# line as ssh-keygen writes them (type, key, comment); as sshd does in authorized_keys,
+# lines that are blank (spaces and tabs only) or start with # after spaces and tabs are
+# skipped (item 215). A private key, a line with a control character (it would break the
+# user-data's YAML, and cloud-init would make no user), a line ssh-keygen does not take
+# as a key, or one with authorized_keys options in front is refused, naming the file and
+# line but not printing the line.
+pubkey_file() {   # NAME FILE
+    local name=$1 f=$2 content line n=0 i=0 size where
+    where="in $name (set in $(key_origin "$name"))"
+    case $f in
+        /*) ;;
+        *) echo "$name takes the absolute path of a public key file, not: $(vm_text "$(fit "$f")") (set in $(key_origin "$name"))" >&2; return 1 ;;
+    esac
+    if ! as_user test -f "$f"; then
+        if as_user test -e "$f"; then echo "$f is not a regular file, $where" >&2
+        else echo "Cannot read $f, $where" >&2; fi
+        return 1
+    fi
+    size=$(as_user stat -c %s -- "$f" 2> /dev/null) || { echo "Cannot read $f, $where" >&2; return 1; }
+    [ "$size" -le 65536 ] || { echo "$f is larger than 64 KiB, $where: a public key file is a few hundred bytes" >&2; return 1; }
+    if ! content=$(as_user head -c 65536 -- "$f" 2> /dev/null); then
+        echo "Cannot read $f, $where" >&2
+        return 1
+    fi
+    if grep -q "PRIVATE KEY" <<< "$content"; then
+        echo "$f holds a private key, $where: name the public key (usually the same path with .pub)" >&2
+        return 1
+    fi
+    while IFS= read -r line; do
+        i=$((i + 1))
+        [[ ! $line =~ ^[[:blank:]]*(#|$) ]] || continue
+        if [[ $line == *[[:cntrl:]]* || $line == *$'\177'* ]]; then
+            echo "$f, line $i, holds a control character, $where" >&2
+            return 1
+        fi
+        if ! [[ $line =~ ^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9.@-]+)\ [A-Za-z0-9+/]+=*(\ .*)?$ ]] ||
+            ! ssh-keygen -l -f - <<< "$line" > /dev/null 2>&1; then
+            echo "$f, line $i, is not a public key, $where: each line must be one as ssh-keygen writes it (type, key, comment), without options" >&2
+            return 1
+        fi
+        printf '%s\n' "$line"
+        n=$((n + 1))
+    done <<< "$content"
+    [ "$n" -gt 0 ] || { echo "$f holds no public key, $where" >&2; return 1; }
+}
+
+# The keys that may log in, read once: LOGIN_KEYS[0] the first key of
+# DEVVM_SSH_PUBKEY_FILE, then every key of the file DEVVM_SSH_EXTRA_PUBKEYS_FILE (one
+# file in the authorized_keys format, so that a path may hold spaces: item 215);
+# LOGIN_KEY_FROM the file of each.
+LOGIN_KEYS=() LOGIN_KEY_FROM=() LOGIN_KEYS_READ=''
+read_login_keys() {
+    [ -z "$LOGIN_KEYS_READ" ] || return 0
+    local keys=() key_files=() f=$DEVVM_SSH_EXTRA_PUBKEYS_FILE out line
+    out=$(pubkey_file DEVVM_SSH_PUBKEY_FILE "$DEVVM_SSH_PUBKEY_FILE") || return 1
+    keys+=("${out%%$'\n'*}") key_files+=("$DEVVM_SSH_PUBKEY_FILE")
+    if [ -n "$f" ]; then
+        out=$(pubkey_file DEVVM_SSH_EXTRA_PUBKEYS_FILE "$f") || return 1
+        while IFS= read -r line; do keys+=("$line") key_files+=("$f"); done <<< "$out"
+    fi
+    LOGIN_KEYS=("${keys[@]}") LOGIN_KEY_FROM=("${key_files[@]}") LOGIN_KEYS_READ=1
+}
+
+# Before anything is made: the keys can be read and are public keys; a line of a
+# project's file was ignored; the setting's earlier, unreleased name is not used (item 215)
+check_login_keys() {
+    [ -z "$LOGIN_KEYS_IGNORED" ] || printf '%s' "$LOGIN_KEYS_IGNORED" >&2
+    [ -z "${DEVVM_SSH_EXTRA_PUBKEYS-}" ] ||
+        echo "devvm ignored DEVVM_SSH_EXTRA_PUBKEYS: it is now DEVVM_SSH_EXTRA_PUBKEYS_FILE, the path of one file of keys (see README)" >&2
+    read_login_keys || { echo "Nothing was made." >&2; exit 1; }
+}
+
+# What create prints about the further keys, beside print_shares: each by its fingerprint
+print_extra_pubkeys() {
+    local i
+    read_login_keys || return 1
+    for ((i = 1; i < ${#LOGIN_KEYS[@]}; i++)); do
+        echo "  lets log in as well: $(vm_text "$(ssh-keygen -l -f - <<< "${LOGIN_KEYS[i]}")") (from ${LOGIN_KEY_FROM[i]})"
+    done
 }
 
 # Shared folders (virtiofs) and VM-local volumes, from DEVVM_SHARE_WORKSPACE and DEVVM_MOUNTS;
@@ -4098,6 +4213,7 @@ container_image() {   # TOOL: the image's tag on stdout, the build's words on st
 # the entry has the host's login name, which is the guest user's only where both are
 # DEVVM_VM_USER (GPU runbook of 2026-12-14: host user weber, "UID 20335 is not unique")
 container_user_data() {
+    read_login_keys || return 1
     render "$HERE/cloud-init/user-data.tmpl" | awk -v id="$VM_UID" '
         /^hostname:/ { print "preserve_hostname: true"; next }
         { print }
@@ -4179,7 +4295,7 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
     fi
     create_lock
     create_name_free
-    [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
+    check_login_keys
     plan_mounts
     # -v SRC:DST[:ro] splits at ':', and a target ending in :U or :z would be read as the
     # tool's options (Podman's U chowns the source on the host): such paths are refused
@@ -4217,6 +4333,7 @@ container_create() {   # TOOL NO_WAIT GPU IMAGE_SPEC
     check_limits
     echo "Creating $DEVVM_VM_NAME as a $(tool_word "$tool") container: $DEVVM_VCPUS cores, $DEVVM_RAM_MB MB memory (no disk size: its files live in $(tool_word "$tool")'s storage)"
     print_shares
+    print_extra_pubkeys
     # No Docker inside a container (decision 10)
     for pkg in $DEVVM_PACKAGES; do
         case $pkg in
@@ -4488,7 +4605,7 @@ cmd_create() {
         fi
         no_domain=1
     fi
-    [ -r "$DEVVM_SSH_PUBKEY_FILE" ] || { echo "Cannot read $DEVVM_SSH_PUBKEY_FILE" >&2; exit 1; }
+    check_login_keys
     create_size
     check_limits
     # Before the download, not at virt-install's "Permission denied" after it; under
@@ -4503,6 +4620,7 @@ cmd_create() {
     echo "Creating $DEVVM_VM_NAME: $DEVVM_VCPUS vCPUs, $DEVVM_RAM_MB MB RAM, $DEVVM_DISK_GB GB disk"
     plan_mounts
     print_shares
+    print_extra_pubkeys
     local fs_opts=() i writable=() own=''
     if [ ${#FS_TAG[@]} -gt 0 ]; then
         # libvirt starts virtiofsd per share, or devvm does; both look in these places
@@ -4582,7 +4700,7 @@ cmd_create() {
     if [ ! -f "$HOSTKEY" ]; then
         as_user ssh-keygen -q -t ed25519 -N '' -C "$DEVVM_VM_NAME host key" -f "$HOSTKEY"
     fi
-    { render "$HERE/cloud-init/user-data.tmpl"; user_data_extra; } > "$ci_dir/user-data"
+    { render "$HERE/cloud-init/user-data.tmpl" || exit 1; user_data_extra; } > "$ci_dir/user-data"
     render "$HERE/cloud-init/meta-data.tmpl" > "$ci_dir/meta-data"
     write_known_hosts
 

@@ -44,8 +44,10 @@ test_container_user_data_removes_podmans_entry_of_any_name() {
 
 test_user_data() {
     python3 -c 'import yaml' 2> /dev/null || skip "no python3-yaml"
-    # A key comment with characters that are special in YAML and in sed replacements
-    echo "ssh-ed25519 AAAAC3Nz it's a|b&c\\d #x" > "$TMP/key.pub"
+    # A key comment with characters that are special in YAML and in sed replacements, on
+    # the test's real key: create takes only a valid one (uellue-bot/devvm#41)
+    echo "$(cut -d' ' -f1,2 "$TMP/key.pub") it's a|b&c\\d #x" > "$TMP/key.pub.new"
+    mv "$TMP/key.pub.new" "$TMP/key.pub"
     mkdir .devvm
     echo 'echo provisioned' > .devvm/provision.sh
     . "$DEVVM"
